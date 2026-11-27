@@ -1105,6 +1105,12 @@ function agyI18nBootstrap() {
         "Show Whitespace Changes": "Показать изменения пробелов",
         "Collapse All": "Свернуть все",
         "Expand All": "Развернуть все",
+        "Expand Diffs": "Развернуть диффы",
+        "Collapse Diffs": "Свернуть диффы",
+        "Expand Diff": "Развернуть дифф",
+        "Collapse Diff": "Свернуть дифф",
+        "Expand All Diffs": "Развернуть все диффы",
+        "Collapse All Diffs": "Свернуть все диффы",
         "No Results": "Нет результатов",
         "No results": "Нет результатов",
         "Match Whole Word": "Слово целиком",
@@ -1223,6 +1229,11 @@ function agyI18nBootstrap() {
         "Installed": "Установлено",
         "Needs re-auth": "Нужен повторный вход",
         "No sign-in needed": "Вход не требуется",
+        "Drive": "Диск",
+        "Google Drive": "Google Диск",
+        "Set up": "Настроить",
+        "Set up authentication": "Настроить авторизацию",
+        "Setup required": "Требуется настройка",
         "Enable": "Включить",
         "Disable": "Выключить",
         "Install": "Установить",
@@ -1304,6 +1315,14 @@ function agyI18nBootstrap() {
         "Branch": "Ветка",
         "Sent": "Отправлено",
         "Agent": "Агент",
+        "Main Agent": "Основной агент",
+        "Parent Agent": "Родительский агент",
+        "Message from Parent Agent": "Сообщение от родительского агента",
+        "Message to Parent Agent": "Сообщение родительскому агенту",
+        "Message from Subagent": "Сообщение от субагента",
+        "Message to Subagent": "Сообщение субагенту",
+        "Message from Coordinator": "Сообщение от координатора",
+        "Message from Orchestrator": "Сообщение от оркестратора",
         "Seek": "Перемотка",
         "Standalone": "Автономный",
         "Link Settings": "Настройки ссылок",
@@ -1336,11 +1355,13 @@ function agyI18nBootstrap() {
         "when working in this project.": "при работе в этом проекте.",
         "to ask for content changes for legal reasons.": "чтобы запросить изменение контента по юридическим причинам.",
         "(single edit)": "(одна правка)",
+        "single edit": "одна правка",
         "Viewing Diff": "Просмотр изменений",
         "Side Question": "Побочный вопрос",
         "Controls permissions for remote conversations.": "Управление разрешениями для удалённых диалогов.",
         "Confirm Undo": "Подтвердить отмену",
         "This undo action will not make any code changes.": "Эта отмена не изменит код.",
+        "Only the conversation will be rewound; your files will be left as-is.": "Откат затронет только диалог; ваши файлы останутся без изменений.",
         "Confirming this undo action will make the following changes:": "Подтверждение отмены внесёт следующие изменения:",
         "Revert file changes": "Откатить изменения файлов",
         "Undo to this point": "Откатить до этого момента",
@@ -1383,6 +1404,7 @@ function agyI18nBootstrap() {
         "Close Tabs to the Right": "Закрыть вкладки справа",
         "Zoom": "Масштаб",
         "Reset zoom (0)": "Сбросить масштаб (0)",
+        "Full View": "Полный вид",
 
         // Git & VCS Panel
         "Sample GDoc": "Пример Google Документа",
@@ -1486,6 +1508,13 @@ function agyI18nBootstrap() {
         "Both Carbon and Argon are now included as part of the entire Gemini entitlement, so you can use them for much longer.": "И Carbon, и Argon теперь включены в общий лимит Gemini, поэтому вы сможете использовать их намного дольше.",
         "For your hardest, long-horizon tasks": "Для самых сложных и масштабных задач",
         "Are you sure you want to delete this conversation?": "Вы уверены, что хотите удалить этот диалог?",
+        "Are you sure you want to delete this side question?": "Вы уверены, что хотите удалить этот побочный вопрос?",
+        "Are you sure you want to delete this project?": "Вы уверены, что хотите удалить этот проект?",
+        "Are you sure you want to delete this task?": "Вы уверены, что хотите удалить эту задачу?",
+        "Are you sure you want to delete this skill?": "Вы уверены, что хотите удалить этот навык?",
+        "Are you sure you want to delete this hook?": "Вы уверены, что хотите удалить этот хук?",
+        "Are you sure you want to delete this server?": "Вы уверены, что хотите удалить этот сервер?",
+        "Are you sure you want to delete this group?": "Вы уверены, что хотите удалить эту группу?",
         "This action cannot be undone.": "Это действие нельзя отменить.",
         "Runs on this machine": "Запускается на этом компьютере",
         "Open File": "Открыть файл",
@@ -1508,6 +1537,12 @@ function agyI18nBootstrap() {
         "Retry Update": "Повторить обновление",
         "Up to Date": "Актуальная версия",
         "Raw": "Исходник",
+        "Show preview": "Показать предпросмотр",
+        "Show raw": "Показать исходник",
+        "Markdown view mode": "Режим просмотра Markdown",
+        "Copy code": "Копировать код",
+        "Copied code": "Код скопирован",
+        "At Mention Code Block": "Упомянуть блок кода (@)",
         "Switch to RTL text direction": "Переключить направление текста (RTL)",
         "Switch to LTR text direction": "Переключить направление текста (LTR)",
         "View Diff": "Показать отличия",
@@ -1517,6 +1552,24 @@ function agyI18nBootstrap() {
         "Maximize Width": "Развернуть по ширине",
         "Stage and commit all changes": "Индексировать и закоммитить все изменения",
         "No commits to push": "Нет коммитов для отправки",
+
+        // Questionnaire / AskUser Widget
+        "Questionnaire": "Опросник",
+        "Collapse Questionnaire": "Свернуть опросник",
+        "Expand Questionnaire": "Развернуть опросник",
+        "Cancel Questionnaire and Stop the Agent": "Отменить опросник и остановить агента",
+        "Cancel Questionnaire and Stop the Agent (Ctrl+D)": "Отменить опросник и остановить агента (Ctrl+D)",
+        "Other (write your answer)": "Другое (напишите свой ответ)",
+        "Write your answer": "Напишите свой ответ",
+        "Write your answer...": "Напишите свой ответ...",
+        "Waiting for user input": "Ожидание ответа пользователя",
+        "Waiting for user input..": "Ожидание ответа пользователя...",
+        "Waiting for user input...": "Ожидание ответа пользователя...",
+        "Submit Answer": "Отправить ответ",
+        "Submit Answers": "Отправить ответы",
+        "Skip Question": "Пропустить вопрос",
+        "Next Question": "Следующий вопрос",
+        "Previous Question": "Предыдущий вопрос",
     };
 
     const EXACT_LOWER_RU = Object.create(null);
@@ -1579,6 +1632,8 @@ function agyI18nBootstrap() {
         [/^For example: every morning, summarize new bugs/i, "Например: каждое утро собирать сводку назначенных мне багов и ночных изменений."],
         [/^For example: Morning bug summary/i, "Например: Утренняя сводка багов"],
         [/^Target text in PDF/i, "Искомый текст в PDF..."],
+        [/^Write your answer/i, "Напишите свой ответ..."],
+        [/^Other \(write your answer\)/i, "Другое (напишите свой ответ)"],
     ];
 
     function pluralRu(n, one, few, many) {
@@ -1588,6 +1643,11 @@ function agyI18nBootstrap() {
         if (m10 === 1 && m100 !== 11) return one;
         if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return few;
         return many;
+    }
+
+    function formatQuestionCountRu(countStr) {
+        const n = parseInt(countStr, 10) || 0;
+        return n + " " + pluralRu(n, "вопрос", "вопроса", "вопросов");
     }
 
     function formatAttachmentCountRu(countStr, kindStr) {
@@ -1609,6 +1669,10 @@ function agyI18nBootstrap() {
     }
 
     const REGEX_RU = [
+        [/^(Are you sure you want to delete .+?\?)\s+(This action cannot be undone\.)$/i, (_, q) => {
+            const qRu = translateNormalizedCore(normalizeText(q), null) || q;
+            return qRu + " Это действие нельзя отменить.";
+        }],
         [/^Are you sure you want to delete the\s+(.+)\?$/i, "Вы уверены, что хотите удалить $1?"],
         [/^This will permanently delete (\d+) active conversations? within it\.$/i, "Это безвозвратно удалит $1 активных диалогов внутри."],
         // Home Screen & Onboarding Greetings (comma optional, preserving user's name + optional trailing question)
@@ -1814,6 +1878,8 @@ function agyI18nBootstrap() {
         [/^Thinking for (.+)$/, (_, t) => "Думает " + formatDurationRu(t)],
         [/^Worked for (.+)$/, (_, t) => "Работал " + formatDurationRu(t)],
         [/^(\d+)\s+files?\s+changed$/, (_, n) => "Изменено файлов: " + n],
+        [/^\((\d+)\s+edits?\)$/i, (_, n) => "(" + n + " " + pluralRu(n, "правка", "правки", "правок") + ")"],
+        [/^(\d+)\s+edits?$/i, (_, n) => n + " " + pluralRu(n, "правка", "правки", "правок")],
         [/^(\d+)\s+seconds?\s+ago$/, (_, n) => n + " сек назад"],
         [/^(\d+)\s+minutes?\s+ago$/, (_, n) => n + " мин назад"],
         [/^(\d+)\s+hours?\s+ago$/, (_, n) => n + " ч назад"],
@@ -1833,6 +1899,11 @@ function agyI18nBootstrap() {
         [/^(\d+)\s+steps?$/, (_, n) => "Шагов: " + n],
         [/^(\d+)\s+tools?$/, (_, n) => "Инструментов: " + n],
         [/^(\d+)\s+results?$/, (_, n) => "Результатов: " + n],
+        [/^Asking\s+(\d+)\s+questions?$/i, (_, n) => "Задаёт " + formatQuestionCountRu(n)],
+        [/^Asked\s+(\d+)\s+questions?$/i, (_, n) => "Задано " + formatQuestionCountRu(n)],
+        [/^(\d+)\s+questions?$/i, (_, n) => formatQuestionCountRu(n)],
+        [/^Cancel Questionnaire and Stop the Agent(?:\s*\(([^)]+)\))?$/i, (_, key) => "Отменить опросник и остановить агента" + (key ? " (" + key + ")" : "")],
+        [/^Waiting for user input(\.{0,3}|\u2026)?$/i, (_, dots) => "Ожидание ответа пользователя" + (dots ? "..." : "")],
         [/^Model:\s*(.+)$/, (_, m) => "Модель: " + m],
         [/^Permissions:\s*(.+)$/i, (_, p) => "Разрешения: " + p],
         [/^Volume:\s*(.+)$/i, (_, v) => "Громкость: " + v],
@@ -1897,22 +1968,79 @@ function agyI18nBootstrap() {
         });
     }
 
-    function shouldSkipElement(el, forAttr = false) {
+    function classifyPreAndMarkdownContext(el) {
+        let cur = el;
+        let sawUiControl = false;
+        let sawTableUi = false;
+        while (cur && cur.nodeType === 1) {
+            const tag = cur.tagName;
+            const cls = typeof cur.className === "string" ? cur.className : "";
+            const clsTokens = cls ? cls.split(/\s+/) : [];
+            const tid = (typeof cur.getAttribute === "function" ? cur.getAttribute("data-testid") : "") || "";
+            const role = (typeof cur.getAttribute === "function" ? cur.getAttribute("role") : "") || "";
+            const slot = (typeof cur.getAttribute === "function" ? cur.getAttribute("data-slot") : "") || "";
+            const hasAttr = (name) => typeof cur.hasAttribute === "function" && cur.hasAttribute(name);
+
+            // Always skip literal code, inline code, syntax tokens, editors, terminals, user bubbles, and explicitly opted-out trees
+            if (
+                tag === "CODE" || tag === "KBD" || tag === "SAMP" ||
+                tid === "code-gutter-diff" || tid === "diff-gutter-strip" ||
+                hasAttr("data-agy-no-i18n") ||
+                clsTokens.some((c) => c === "monaco-editor" || c === "cm-editor" || c === "monaco-diff-editor" || c === "code-line" || c === "line-content" || c === "code-block" || c === "xterm" || c === "terminal" || c === "agy-user-bubble")
+            ) {
+                return "skip";
+            }
+
+            if (tid === "markdown-table-menu" || role === "tooltip" || role === "menu" || role === "menuitem") {
+                sawTableUi = true;
+            }
+            if (
+                tag === "BUTTON" ||
+                role === "button" || role === "group" ||
+                slot === "toggle-group" ||
+                tid === "code-block-preview-toggle" ||
+                tid === "code-block-preview-button" ||
+                tid === "code-block-raw-button"
+            ) {
+                sawUiControl = true;
+            }
+
+            // Inside markdown document/Preview body: allow only table menu / tooltip / menu; protect prose & inline <bdi><button> mentions
+            if (hasAttr("data-markdown-root") || tid === "markdown-code-block-preview") {
+                return sawTableUi ? "allow" : "skip";
+            }
+
+            // Inside <pre> header outside [data-markdown-root] & .code-block: allow header controls (Preview/Raw/@/Copy), protect language badge & bare <pre>
+            if (tag === "PRE") {
+                return (sawUiControl || sawTableUi) ? "allow" : "skip";
+            }
+
+            cur = cur.parentElement;
+        }
+        return "none";
+    }
+
+    const DIFF_UI_LABEL_RE = /^(?:\+\d+\s+more\s+lines?|No Results|\d+\s+of\s+\d+|\(?(?:single edit|\d+\s+edits?)\)?)$/i;
+
+    function isHardSkipContainer(el, forAttr = false) {
         if (!el || el.nodeType !== 1) return true;
         if (forAttr ? SKIP_ATTR_TAGS.has(el.tagName) : SKIP_TEXT_TAGS.has(el.tagName)) return true;
         if (el.id && SKIP_IDS.has(el.id)) return true;
         if (!forAttr && el.isContentEditable) return true;
+        return classifyPreAndMarkdownContext(el) === "skip";
+    }
 
-        // 1. Always skip code lines, diff lines, syntax tokens, terminals, and editors
-        if (el.closest("pre, code, kbd, samp, .monaco-editor, .cm-editor, .monaco-diff-editor, .code-line, .line-content, [data-testid='code-gutter-diff'], [data-testid='diff-gutter-strip'], .xterm, .terminal, .agy-user-bubble, [data-agy-no-i18n]")) {
-            return true;
-        }
+    function shouldSkipElement(el, forAttr = false) {
+        if (isHardSkipContainer(el, forAttr)) return true;
 
-        // 2. Diff viewer and code block containers: allow toolbar/search UI & hunk expanders, skip actual code/diff text
+        // 1. Allow header UI controls / table menus already whitelisted by classifyPreAndMarkdownContext
+        if (classifyPreAndMarkdownContext(el) === "allow") return false;
+
+        // 2. Diff viewer and code block containers: allow toolbar/search UI & hunk/edit labels, skip actual code/diff text
+        const rawHint = forAttr ? "" : String(el.textContent || "").trim();
+        const allowDiffUiLabel = !forAttr && DIFF_UI_LABEL_RE.test(rawHint);
         if (el.closest(".file-viewer-root, .code-block, .diff-view-mode-detail, [data-file-uri], [data-diff-type], .bottom-terminal-panel")) {
-            if (!el.closest("button, [role='button'], [role='menuitem'], [role='tab'], [role='dialog'], [role='tooltip'], [role='search'], [role='status']")) {
-                const rawHint = forAttr ? "" : String(el.textContent || "").trim();
-                const allowDiffUiLabel = /^(?:\+\d+\s+more\s+lines?|No Results|\d+\s+of\s+\d+)$/i.test(rawHint);
+            if (!el.closest("button, [role='button'], [role='menuitem'], [role='tab'], [role='dialog'], [role='alertdialog'], [role='tooltip'], [role='search'], [role='status']")) {
                 if (!allowDiffUiLabel) return true;
             }
         }
@@ -1926,13 +2054,16 @@ function agyI18nBootstrap() {
                 return /(?:^|[-_])(?:branch-list|file-list|changed-files-list)(?:$|[-_])|tab-file-tree-sidebar/i.test(tid) || /\b(?:branch-list|file-list)\b/i.test(cls);
             })
         )) {
-            if (!el.closest('[role="menu"], [role="menuitem"], [role="tooltip"], [role="dialog"]')) return true;
+            if (!el.closest('[role="menu"], [role="menuitem"], [role="tooltip"], [role="dialog"], [role="alertdialog"]')) {
+                const inLockedTree = el.closest('[data-testid="tab-file-tree-sidebar"], [data-testid="branch-list"], [data-branch-name]');
+                if (!allowDiffUiLabel || inLockedTree) return true;
+            }
         }
 
         // 4. Markdown body in assistant response: protect prose / code from accidental word mutations
         if (el.closest("[data-main-content-body]")) {
             if (el.closest(".prose, [class*='markdown'], [data-testid*='markdown']")) {
-                if (!el.closest("button, [role='button'], [role='menuitem'], [role='tab'], [role='dialog']")) return true;
+                if (!el.closest("button, [role='button'], [role='menuitem'], [role='tab'], [role='dialog'], [role='alertdialog']")) return true;
             }
         }
         return false;
@@ -1946,15 +2077,48 @@ function agyI18nBootstrap() {
         return raw.slice(0, start) + translatedCore + raw.slice(end);
     }
 
-    function translateText(raw, node) {
-        if (!raw) return null;
-        const trimmed = raw.trim();
-        if (!trimmed || trimmed.length > 480) return null;
-        const norm = trimmed
+    function normalizeText(str) {
+        return str
             .replace(/[\u2018\u2019]/g, "'")
             .replace(/[\u201C\u201D]/g, '"')
             .replace(/\u2026/g, "...")
             .replace(/\s+/g, " ");
+    }
+
+    function translateNormalizedCore(norm, node, allowRegex = true) {
+        if (!norm) return null;
+        if (SLASH_CMD_NAMES.has(norm)) return null;
+        if (EXACT_RU[norm]) {
+            if ((norm === "Branch" || norm === "Status") && isBranchOrFileContext(node)) return null;
+            return EXACT_RU[norm];
+        }
+        const low = norm.toLowerCase();
+        if (EXACT_LOWER_RU[low]) {
+            if ((low === "branch" || low === "status") && isBranchOrFileContext(node)) return null;
+            return EXACT_LOWER_RU[low];
+        }
+        if (!allowRegex) return null;
+        // Mixed user text + trailing English attachment count suffix e.g. "... (4 image attachments)"
+        const trailingAttach = /^(.+?)\s*\(\s*(\d+)\s+(?:(image|file|media|video|audio)\s+)?attachments?\s*\)$/i.exec(norm);
+        if (trailingAttach) {
+            return trailingAttach[1] + " (" + formatAttachmentCountRu(trailingAttach[2], trailingAttach[3]) + ")";
+        }
+        // Fast-path: skip ~100 regexes for pure digits/punctuation or already-Cyrillic text
+        if (!/[A-Za-z]/.test(norm) || /[\u0400-\u04FF]/.test(norm)) return null;
+        for (let i = 0; i < REGEX_RU.length; i++) {
+            const pair = REGEX_RU[i];
+            if (pair[0].test(norm)) {
+                return norm.replace(pair[0], pair[1]);
+            }
+        }
+        return null;
+    }
+
+    function translateText(raw, node) {
+        if (!raw) return null;
+        const trimmed = raw.trim();
+        if (!trimmed || trimmed.length > 480) return null;
+        const norm = normalizeText(trimmed);
 
         // Keep literal lowercase slash-command names untranslated (e.g. /plan, /compact, /browser, /goal)
         if (SLASH_CMD_NAMES.has(norm)) return null;
@@ -1994,29 +2158,43 @@ function agyI18nBootstrap() {
                 return preserveOuterSpaces(raw, "В");
             }
         }
-
-        if (EXACT_RU[norm]) {
-            if ((norm === "Branch" || norm === "Status") && isBranchOrFileContext(node)) return null;
-            return preserveOuterSpaces(raw, EXACT_RU[norm]);
-        }
-        const low = norm.toLowerCase();
-        if (EXACT_LOWER_RU[low]) {
-            if ((low === "branch" || low === "status") && isBranchOrFileContext(node)) return null;
-            return preserveOuterSpaces(raw, EXACT_LOWER_RU[low]);
-        }
-        // Mixed user text + trailing English attachment count suffix e.g. "... (4 image attachments)"
-        const trailingAttach = /^(.+?)\s*\(\s*(\d+)\s+(?:(image|file|media|video|audio)\s+)?attachments?\s*\)$/i.exec(norm);
-        if (trailingAttach) {
-            return preserveOuterSpaces(raw, trailingAttach[1] + " (" + formatAttachmentCountRu(trailingAttach[2], trailingAttach[3]) + ")");
-        }
-        // Fast-path: skip ~100 regexes for pure digits/punctuation or already-Cyrillic text
-        if (!/[A-Za-z]/.test(norm) || /[\u0400-\u04FF]/.test(norm)) return null;
-        for (let i = 0; i < REGEX_RU.length; i++) {
-            const pair = REGEX_RU[i];
-            if (pair[0].test(norm)) {
-                return preserveOuterSpaces(raw, norm.replace(pair[0], pair[1]));
+        if (norm === "Asking" && node && node.parentElement) {
+            const pTxt = (node.parentElement.parentElement || node.parentElement).textContent || "";
+            if (/\b\d+\s+(?:questions?|вопрос)/i.test(pTxt)) {
+                return preserveOuterSpaces(raw, "Задаёт");
             }
         }
+
+        const exactDirect = translateNormalizedCore(norm, node, false);
+        if (exactDirect) return preserveOuterSpaces(raw, exactDirect);
+
+        // Multi-line whitespace-pre-line blocks (e.g. "Are you sure...?\nThis action cannot be undone.")
+        if (/[\r\n]/.test(trimmed)) {
+            const lines = trimmed.split(/\r?\n/);
+            const outLines = [];
+            let allOk = true;
+            let translatedCount = 0;
+            for (let i = 0; i < lines.length; i++) {
+                const lineTrim = lines[i].trim();
+                if (!lineTrim) {
+                    outLines.push("");
+                    continue;
+                }
+                const trLine = translateNormalizedCore(normalizeText(lineTrim), node, true);
+                if (!trLine) {
+                    allOk = false;
+                    break;
+                }
+                translatedCount++;
+                outLines.push(trLine);
+            }
+            if (allOk && translatedCount > 0) {
+                return preserveOuterSpaces(raw, outLines.join("\n"));
+            }
+        }
+
+        const regexDirect = translateNormalizedCore(norm, node, true);
+        if (regexDirect) return preserveOuterSpaces(raw, regexDirect);
         return null;
     }
 
@@ -2095,13 +2273,60 @@ function agyI18nBootstrap() {
         }
     }
 
+    function translateAllowedControlNode(el, isRu) {
+        if (!el) return;
+        if (el.matches && el.matches(ATTR_SELECTOR)) {
+            applyAttrsToElement(el, isRu);
+        }
+        if (el.querySelectorAll) {
+            const subAttrs = el.querySelectorAll(ATTR_SELECTOR);
+            for (let j = 0; j < subAttrs.length; j++) applyAttrsToElement(subAttrs[j], isRu);
+        }
+        if (!shouldSkipElement(el, false)) {
+            if (typeof document.createTreeWalker === "function") {
+                const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+                let tn;
+                while ((tn = walker.nextNode())) applyToTextNode(tn, isRu);
+            } else if (el.childNodes && el.childNodes.length) {
+                for (let j = 0; j < el.childNodes.length; j++) {
+                    const cn = el.childNodes[j];
+                    if (cn && cn.nodeType === 3) applyToTextNode(cn, isRu);
+                }
+            }
+        }
+    }
+
+    function applyUiControlsInsidePre(root, isRu) {
+        if (!root || typeof root.querySelectorAll !== "function") return;
+        const controlSel = '[data-testid="code-block-preview-toggle"], [data-testid="code-block-preview-button"], [data-testid="code-block-raw-button"], [data-testid="markdown-table-menu"], [role="group"], [data-slot="toggle-group"], button, [role="button"]';
+        if (root.matches && root.matches(controlSel)) {
+            translateAllowedControlNode(root, isRu);
+            return;
+        }
+        const controls = root.querySelectorAll(controlSel);
+        for (let i = 0; i < controls.length; i++) {
+            translateAllowedControlNode(controls[i], isRu);
+        }
+    }
+
     function walkAndApply(root, isRu) {
         if (!root || (root.nodeType !== 1 && root.nodeType !== 3)) return;
         if (root.nodeType === 3) {
             applyToTextNode(root, isRu);
             return;
         }
-        if (shouldSkipElement(root, true)) return;
+        // Fenced code / markdown cards are wrapped in <pre>: selectively translate card header controls & table menu
+        // without walking prose/code text nodes inside the card.
+        if (root.tagName === "PRE" || (root.closest && root.closest("pre"))) {
+            if (root.closest && root.closest(".monaco-editor, .cm-editor, .monaco-diff-editor, .xterm, .terminal, .agy-user-bubble, [data-agy-no-i18n], code, .code-block")) {
+                return;
+            }
+            applyUiControlsInsidePre(root, isRu);
+            if (!shouldSkipElement(root, false)) translateAllowedControlNode(root, isRu);
+            else if (!shouldSkipElement(root, true) && root.matches && root.matches(ATTR_SELECTOR)) applyAttrsToElement(root, isRu);
+            return;
+        }
+        if (isHardSkipContainer(root, true)) return;
 
         if (root.matches && root.matches(ATTR_SELECTOR)) {
             applyAttrsToElement(root, isRu);
@@ -2123,7 +2348,7 @@ function agyI18nBootstrap() {
             }
         }
 
-        if (!shouldSkipElement(root, false)) {
+        if (!isHardSkipContainer(root, false)) {
             const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
             let node;
             while ((node = walker.nextNode())) {

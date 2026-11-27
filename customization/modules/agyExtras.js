@@ -400,6 +400,53 @@ function handleExtrasRequest(reqUrl, req, res, _serverPort, broadcastSseEvent, a
     }
 
     // ===== Seamless Multi-Account Management (Isolated Windows Users + WebContentsView Tabs) =====
+    if (p.startsWith("/accounts/avatar/") && req.method === "GET") {
+        const rawId = decodeURIComponent(p.slice("/accounts/avatar/".length) || "");
+        const normId = typeof accounts.normalizeRequestedId === "function"
+            ? accounts.normalizeRequestedId(rawId)
+            : (/^[a-z0-9_-]+$/i.test(rawId) ? rawId.toLowerCase() : null);
+        if (!normId || rawId.includes("/") || rawId.includes("\\") || rawId.includes("..")) {
+            sendJson(res, 400, { ok: false, error: "invalid_account_id" });
+            return true;
+        }
+        runAsyncRoute(res, async () => {
+            const acc = typeof accounts.getAccountById === "function" ? accounts.getAccountById(normId) : null;
+            const expectedUrl = acc?.avatar || "";
+            let cached = typeof accounts.getCachedAvatar === "function"
+                ? accounts.getCachedAvatar(normId, { expectedUrl: expectedUrl || undefined })
+                : null;
+            if (!cached || !cached.fresh) {
+                if (expectedUrl && typeof accounts.ensureAvatarCached === "function") {
+                    const refreshed = await accounts.ensureAvatarCached(normId, expectedUrl);
+                    if (refreshed && refreshed.ok && Buffer.isBuffer(refreshed.buf)) {
+                        cached = refreshed;
+                    }
+                }
+            }
+            if (!cached || !Buffer.isBuffer(cached.buf) || !cached.buf.length) {
+                if (!res.headersSent) {
+                    res.writeHead(404, {
+                        "X-Content-Type-Options": "nosniff",
+                        "Cache-Control": "no-store",
+                    });
+                    res.end();
+                }
+                return;
+            }
+            if (!res.headersSent) {
+                res.writeHead(200, {
+                    "Content-Type": cached.mime || "image/png",
+                    "Content-Length": String(cached.buf.length),
+                    "X-Content-Type-Options": "nosniff",
+                    "Content-Security-Policy": "default-src 'none'; sandbox",
+                    "Cache-Control": "private, max-age=3600",
+                });
+                res.end(cached.buf);
+            }
+        });
+        return true;
+    }
+
     if (p === "/accounts/list") {
         sendJson(res, 200, accounts.getAccountsSnapshot());
         return true;
@@ -449,18 +496,41 @@ function handleExtrasRequest(reqUrl, req, res, _serverPort, broadcastSseEvent, a
         return true;
     }
 
+    if (p === "/accounts/default-isolation" && req.method === "POST") {
+        runAsyncRoute(res, async () => {
+            const body = await readJsonBodyStrict(req, res);
+            if (!body) return;
+            if (typeof body.enabled !== "boolean") {
+                sendJson(res, 400, { ok: false, error: "invalid_enabled" });
+                return;
+            }
+            const result = await accounts.setDefaultAccountIsolation(body.enabled, {
+                purgeData: body.purgeData !== false,
+            });
+            sendJson(res, result.ok ? 200 : 500, result);
+        });
+        return true;
+    }
+
     if (p === "/accounts/grant-folder" && req.method === "POST") {
         runAsyncRoute(res, async () => {
             const body = await readJsonBodyStrict(req, res);
             if (!body) return;
             const accountId = typeof body.id === "string" ? body.id.trim() : "";
-            if (!accountId || accountId === "default") {
+            if (!accountId) {
                 sendJson(res, 400, { ok: false, error: "invalid_account_id" });
                 return;
             }
             const accSnap = accounts.getAccountsSnapshot();
-            if (!accSnap || !Array.isArray(accSnap.accounts) || !accSnap.accounts.some((a) => a.id === accountId)) {
+            const targetAcc = accSnap && Array.isArray(accSnap.accounts)
+                ? accSnap.accounts.find((a) => a.id === accountId)
+                : null;
+            if (!targetAcc) {
                 sendJson(res, 404, { ok: false, error: "account_not_found" });
+                return;
+            }
+            if (accountId === "default" && (!targetAcc.isolated || !targetAcc.winUser)) {
+                sendJson(res, 400, { ok: false, error: "default_not_isolated" });
                 return;
             }
             const tm = getTabManager();
@@ -494,6 +564,150 @@ function handleExtrasRequest(reqUrl, req, res, _serverPort, broadcastSseEvent, a
             }
             const result = accounts.renameAccount(accountId, body.label || body.name || "");
             sendJson(res, result.ok ? 200 : 400, result);
+        });
+        return true;
+    }
+
+    if (p === "/accounts/proxy" && req.method === "POST") {
+        runAsyncRoute(res, async () => {
+            const body = await readJsonBodyStrict(req, res);
+            if (!body) return;
+            const accountId = typeof body.id === "string" ? body.id.trim() : "";
+            if (!accountId) {
+                sendJson(res, 400, { ok: false, error: "missing_account_id" });
+                return;
+            }
+            if (typeof accounts.setAccountProxy !== "function") {
+                sendJson(res, 501, { ok: false, error: "unsupported" });
+                return;
+            }
+            const result = await accounts.setAccountProxy(accountId, {
+                proxyMode: body.proxyMode,
+                proxyUrl: body.proxyUrl,
+                keepExistingUrl: Boolean(body.keepExistingUrl),
+            });
+            sendJson(res, result.ok ? 200 : 400, result);
+        });
+        return true;
+    }
+
+    if (p === "/network/config") {
+        let winIso = null;
+        try { winIso = require("./agyWinUserIsolation"); } catch {}
+        if (!winIso || typeof winIso.getNetworkStatusSnapshot !== "function") {
+            sendJson(res, 501, { ok: false, error: "network_engine_unavailable" });
+            return true;
+        }
+        if (req.method === "GET") {
+            runAsyncRoute(res, async () => {
+                const snap = await winIso.getNetworkStatusSnapshot();
+                sendJson(res, 200, { ok: true, ...snap });
+            });
+            return true;
+        }
+        if (req.method === "POST") {
+            runAsyncRoute(res, async () => {
+                const body = await readJsonBodyStrict(req, res);
+                if (!body) return;
+                const saved = winIso.saveNetworkConfig(body);
+                if (!saved.ok) {
+                    sendJson(res, 400, {
+                        ok: false,
+                        error: saved.error || "save_failed",
+                        ...(saved.message ? { message: saved.message } : {}),
+                    });
+                    return;
+                }
+                const snap = await winIso.getNetworkStatusSnapshot();
+                let restartRequired = false;
+                try {
+                    const lsMod = require("./languageServer");
+                    const running = typeof lsMod.getRunningProfiles === "function" ? lsMod.getRunningProfiles() : [];
+                    if (running.length > 0 && typeof winIso.getAccountNetworkBridgeSync === "function") {
+                        restartRequired = running.some((pid) => !winIso.getAccountNetworkBridgeSync(pid));
+                    }
+                } catch {}
+                try { broadcastSseEvent?.("network", snap); } catch {}
+                sendJson(res, 200, { ok: true, ...snap, ...(restartRequired ? { restartRequired: true } : {}) });
+            });
+            return true;
+        }
+        sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+        return true;
+    }
+
+    if (p === "/network/test" && req.method === "POST") {
+        let winIso = null;
+        try { winIso = require("./agyWinUserIsolation"); } catch {}
+        if (!winIso || typeof winIso.testNetworkConnection !== "function") {
+            sendJson(res, 501, { ok: false, error: "network_engine_unavailable" });
+            return true;
+        }
+        runAsyncRoute(res, async () => {
+            const body = await readJsonBodyStrict(req, res);
+            if (!body) return;
+            const testOpts = {
+                accountId: typeof body.accountId === "string" ? body.accountId.trim() : "default",
+                timeoutMs: 7000,
+                probeDnsAi: true,
+                recordTelemetry: true,
+            };
+            if (body.networkConfig && typeof body.networkConfig === "object") {
+                const draftNet = { ...body.networkConfig };
+                const draftMode = String(draftNet.mode || "auto").trim().toLowerCase();
+                if (draftNet.customDnsServers !== undefined && typeof winIso.parseCustomDnsList === "function") {
+                    const checkedDns = winIso.parseCustomDnsList(draftNet.customDnsServers, { strict: true });
+                    if (!checkedDns.ok) {
+                        sendJson(res, 400, { ok: false, error: "invalid_custom_dns" });
+                        return;
+                    }
+                    draftNet.customDnsServers = checkedDns.servers;
+                }
+                if (draftMode === "custom") {
+                    if (
+                        !String(draftNet.customProxyUrl || "").trim() &&
+                        draftNet.keepExistingProxy === true &&
+                        typeof winIso.loadNetworkConfig === "function"
+                    ) {
+                        const stored = winIso.loadNetworkConfig();
+                        if (stored && stored.customProxyUrl) {
+                            draftNet.customProxyUrl = stored.customProxyUrl;
+                        }
+                    }
+                    if (!winIso.parseProxyUrl(draftNet.customProxyUrl || "", "custom")) {
+                        sendJson(res, 400, { ok: false, error: "invalid_proxy_url" });
+                        return;
+                    }
+                }
+                testOpts.networkConfig = draftNet;
+                // When testing the global Network panel without an explicit accountProxy draft,
+                // prevent default account's per-account override from masking the global draft.
+                if (!body.accountProxy) {
+                    testOpts.accountProxy = { mode: "inherit", proxy: null };
+                }
+            }
+            if (body.accountProxy && typeof body.accountProxy === "object") {
+                const mode = String(body.accountProxy.proxyMode || "inherit").trim().toLowerCase();
+                if (mode === "direct") {
+                    testOpts.accountProxy = { mode: "direct", proxy: null };
+                } else if (mode === "custom") {
+                    let rawProxyUrl = String(body.accountProxy.proxyUrl || "").trim();
+                    if (!rawProxyUrl && body.accountProxy.keepExistingUrl === true && typeof accounts.getAccountProxyConfig === "function") {
+                        const storedAcc = accounts.getAccountProxyConfig(testOpts.accountId);
+                        if (storedAcc && storedAcc.proxyUrl) rawProxyUrl = storedAcc.proxyUrl;
+                    }
+                    const parsed = winIso.parseProxyUrl(rawProxyUrl, "account");
+                    if (!parsed) {
+                        sendJson(res, 400, { ok: false, error: "invalid_proxy_url" });
+                        return;
+                    }
+                    testOpts.accountProxy = { mode: "custom", proxy: parsed };
+                } else {
+                    testOpts.accountProxy = { mode: "inherit", proxy: null };
+                }
+            }
+            const resObj = await winIso.testNetworkConnection(testOpts);
+            sendJson(res, 200, resObj);
         });
         return true;
     }
@@ -761,7 +975,29 @@ function buildExtrasClientJs(profile, port, token = "") {
         saveEx();
     }
 
+    function computeExtrasSig(st) {
+        if (!st || typeof st !== "object") return "";
+        return [
+            st.lang || "ru",
+            st.showPlayer ? 1 : 0,
+            st.playerOpenMode || (st.hoverOpenPlayer ? "hover" : "click"),
+            st.showLyricsInBar ? 1 : 0,
+            st.eqPosition || "composer",
+            st.showContextRing ? 1 : 0,
+            st.showContextPercent ? 1 : 0,
+            Number(st.lyricsFontSize) || 26,
+            st.lyricsAlign || "center",
+            Number(st.lyricsOffsetSec) || 0,
+            st.onboardingDismissed ? 1 : 0,
+            st.onboardingAcceptedV2 ? 1 : 0,
+        ].join("|");
+    }
+
+    let lastAppliedExtrasSig = computeExtrasSig(exState);
+
     function saveEx() {
+        lastAppliedExtrasSig = computeExtrasSig(exState);
+        window.__agyLastExtrasSaveTs = Date.now();
         try { localStorage.setItem(EX_KEY, JSON.stringify(exState)); } catch {}
         try {
             apiFetch("/extras/config", {
@@ -831,7 +1067,12 @@ function buildExtrasClientJs(profile, port, token = "") {
         mountAndSyncComposerEq();
         updateContextRingUi();
         refreshAllCustomLabels();
+        if (typeof scheduleSidebarAndComposerSync === "function") scheduleSidebarAndComposerSync(true);
         notifyExtrasSynced();
+    });
+
+    window.addEventListener("agy-visual-vars-applied", () => {
+        if (typeof scheduleSidebarAndComposerSync === "function") scheduleSidebarAndComposerSync(true);
     });
 
     window.__agyGetExtrasState = () => Object.assign({}, exState);
@@ -1307,6 +1548,19 @@ function buildExtrasClientJs(profile, port, token = "") {
     });
     contrastObserver = new MutationObserver(() => syncAdaptiveTextColors());
     if (document.documentElement) contrastObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class", "data-agy-no-blur", "data-agy-blur-skip", "data-agy-theme-mode", "data-agy-surface", "data-agy-contrast", "data-agy-privacy", "data-agy-privacy-reveal", "data-agy-privacy-style", "data-agy-mod-held"] });
+    window.addEventListener("agy-mod-held", (ev) => {
+        if (ev?.detail?.source === "host") window.__agyHostModSync = true;
+        const held = ev?.detail?.held ? "1" : "";
+        const root = document.documentElement;
+        if (root) {
+            if (held) root.dataset.agyModHeld = "1";
+            else delete root.dataset.agyModHeld;
+        }
+        if (host) {
+            if (held) host.dataset.agyModHeld = "1";
+            else delete host.dataset.agyModHeld;
+        }
+    });
 
     const st = document.createElement("style");
     st.textContent = \`
@@ -1339,6 +1593,32 @@ function buildExtrasClientJs(profile, port, token = "") {
         .player-bar, .player-bar *, .player-card, .player-card * {
             -webkit-app-region: no-drag;
             app-region: no-drag;
+        }
+        :host([data-agy-privacy="1"]) [data-agy-spoiler="1"] {
+            filter: blur(5px) !important;
+            opacity: 0.82 !important;
+            transition: filter 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease !important;
+            user-select: none !important;
+        }
+        :host([data-agy-privacy="1"][data-agy-privacy-style="mask"]) [data-agy-spoiler="1"] {
+            filter: none !important;
+            opacity: 1 !important;
+        }
+        :host([data-agy-privacy="1"][data-agy-privacy-reveal="modifier"]) [data-agy-spoiler="1"] {
+            cursor: help;
+        }
+        :host([data-agy-privacy="1"][data-agy-privacy-reveal="hover"]) [data-agy-spoiler="1"] {
+            cursor: pointer;
+        }
+        :host([data-agy-privacy="1"][data-agy-privacy-reveal="never"]) [data-agy-spoiler="1"] {
+            cursor: default;
+        }
+        :host([data-agy-privacy="1"][data-agy-privacy-reveal="modifier"][data-agy-mod-held="1"]:not([data-agy-privacy-style="mask"])) [data-agy-spoiler="1"]:hover,
+        :host([data-agy-privacy="1"][data-agy-privacy-reveal="modifier"][data-agy-mod-held="1"]:not([data-agy-privacy-style="mask"])) :is(button, a, .acc-item, .acc-row):hover [data-agy-spoiler="1"],
+        :host([data-agy-privacy="1"][data-agy-privacy-reveal="hover"]:not([data-agy-privacy-style="mask"])) [data-agy-spoiler="1"]:hover,
+        :host([data-agy-privacy="1"][data-agy-privacy-reveal="hover"]:not([data-agy-privacy-style="mask"])) :is(button, a, .acc-item, .acc-row):hover [data-agy-spoiler="1"] {
+            filter: none !important;
+            opacity: 1 !important;
         }
         .player-bar {
             position: relative;
@@ -3049,7 +3329,10 @@ function buildExtrasClientJs(profile, port, token = "") {
         apiFetch("/accounts/list")
             .then((r) => r.json())
             .then((res) => {
-                if (res && Array.isArray(res.accounts)) accountsList = res.accounts;
+                if (res && Array.isArray(res.accounts)) {
+                    accountsList = res.accounts;
+                    refreshPrivacyForKnownNames();
+                }
                 activeAccountId = thisTabAccountId;
                 if (onDone) onDone();
             })
@@ -3062,6 +3345,10 @@ function buildExtrasClientJs(profile, port, token = "") {
         if (syncUserInFlight) return;
         const u = getLiveUserInfo();
         if (!u) return;
+        if (u.displayName) {
+            livePrivacyDisplayName = String(u.displayName).trim();
+            refreshPrivacyForKnownNames();
+        }
         const quotaSig = (u.quotas || []).map((q) => q.label + ":" + Math.round((q.remainingFraction || 0) * 100)).join(",");
         const tierSig = u.tier ? (u.tier.planName || u.tier.name || "") : "";
         const key = thisTabAccountId + "|" + u.displayName + "|" + u.email + "|" + u.avatar + "|" + tierSig + "|" + quotaSig + "|" + (u.waitingForUser ? "W" : "0") + "|" + (u.activeAgentCount ?? "");
@@ -3082,6 +3369,7 @@ function buildExtrasClientJs(profile, port, token = "") {
             .then((res) => {
                 if (res && Array.isArray(res.accounts)) {
                     accountsList = res.accounts;
+                    refreshPrivacyForKnownNames();
                     updateAccountButtonUi();
                     renderAccountsMenu();
                 }
@@ -3090,16 +3378,58 @@ function buildExtrasClientJs(profile, port, token = "") {
             .finally(() => { syncUserInFlight = false; });
     }
 
-    const EMAIL_SPOILER_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/;
-    const EMAIL_SPOILER_RE_G = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/g;
-    const SENSITIVE_PATH_RE = /(?:[A-Za-z]:\\\\Users\\\\[^\\\\\\s"'<>|/:*?]+|\\/(?:Users|home)\\/[^/\\s"'<>|]+)(?:[\\\\/][^\\s"'<>|]*)?/g;
-    const SENSITIVE_PATH_TEST_RE = /(?:[A-Za-z]:\\\\Users\\\\[^\\\\\\s"'<>|/:*?]+|\\/(?:Users|home)\\/[^/\\s"'<>|]+)/;
+    const EMAIL_SPOILER_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+(?:\\.[A-Za-z]{2,}|\\.[A-Za-z]?(?:\\.\\.\\.|…))/;
+    const EMAIL_SPOILER_RE_G = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+(?:\\.[A-Za-z]{2,}|\\.[A-Za-z]?(?:\\.\\.\\.|…))/g;
+﻿    const SENSITIVE_PATH_RE = /(?:[A-Za-z]:[\\\\/]Users[\\\\/](?:[^\\\\/"'<>|:*?\\r\\n]+(?=[\\\\/])|[^\\s\\\\/"'<>|:*?]+)|\\/(?:Users|home)\\/[^/\\s"'<>|]+)(?:[\\\\/][^\\\\/"'<>|:*?\\r\\n]*(?=[\\\\/]))*(?:[\\\\/][^\\s\\\\/"'<>|:*?]*)?/g;
+    const SENSITIVE_PATH_TEST_RE = /(?:[A-Za-z]:[\\\\/]Users[\\\\/][^\\\\/"'<>|:*?\\r\\n]+|\\/(?:Users|home)\\/[^/\\s"'<>|]+)/;
     const PRIVACY_MAX_TEXT_LEN = 2000;
     const PRIVACY_SCRUB_ATTRS = ["title", "aria-label", "data-agy-tip"];
     const PRIVACY_ATTR_ORIGINALS = new WeakMap();
     const PRIVACY_TEXT_ORIGINALS = new WeakMap();
     const PRIVACY_LAST_MASKED = new WeakMap();
-    const PRIVACY_TRACKED_TEXT = new Set();
+﻿    const PRIVACY_TRACKED_TEXT = new Set();
+    const PRIVACY_MAX_NODE_LEN = 50000;
+    // Editors / code surfaces must never be mutated: caret, IME and React/editor state would break.
+    const PRIVACY_SKIP_SEL = 'pre, code, .monaco-editor, .cm-editor, .ProseMirror, textarea, input, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"]';
+    // Memo of text nodes already proven clean (value-keyed). Reset on prefs / known-names change.
+    let PRIVACY_CLEAN = new WeakMap();
+    let PRIVACY_NAME_RE = null;
+    let PRIVACY_NAME_RE_SIG = "";
+    let livePrivacyDisplayName = "";
+    let lastPrivacyNamesSig = "";
+
+    function getKnownAccountNames() {
+        const out = [];
+        const seen = new Set();
+        const pushName = (raw) => {
+            const s = String(raw || "").trim();
+            if (s.length < 3 || s.length > 80) return;
+            const low = s.toLowerCase();
+            if (low === "primary account" || low === "основной аккаунт" || low === "new profile" || low === "новый профиль") return;
+            if (!seen.has(low)) {
+                seen.add(low);
+                out.push(s);
+            }
+        };
+        if (livePrivacyDisplayName) pushName(livePrivacyDisplayName);
+        if (Array.isArray(accountsList)) {
+            for (let i = 0; i < accountsList.length; i++) {
+                const a = accountsList[i];
+                if (a && a.displayName) pushName(a.displayName);
+            }
+        }
+        return out;
+    }
+
+    function refreshPrivacyForKnownNames() {
+        const names = getKnownAccountNames();
+        const sig = names.join("|");
+        if (sig === lastPrivacyNamesSig) return;
+        lastPrivacyNamesSig = sig;
+        if (names.length > 0 && getPrivacyPrefs().enabled) {
+            scanPrivacySpoilers();
+        }
+    }
 
     function getPrivacyPrefs() {
         const ds = document.documentElement?.dataset || {};
@@ -3125,29 +3455,95 @@ function buildExtrasClientJs(profile, port, token = "") {
 
     function maskPathString(rawPath) {
         const p = String(rawPath || "");
-        if (/^[A-Za-z]:\\\\Users\\\\/i.test(p)) {
-            return p.replace(/^[A-Za-z]:\\\\Users\\\\[^\\\\\\s"'<>|/:*?]+/i, "~");
+        if (/^[A-Za-z]:[\\\\/]Users[\\\\/]/i.test(p)) {
+            return p.replace(/^[A-Za-z]:[\\\\/]Users[\\\\/][^\\\\/"'<>|:*?\\r\\n]+/i, "~");
         }
         return p.replace(/^\\/(?:Users|home)\\/[^/\\s"'<>|]+/, "~");
     }
 
+    function maskDisplayNameString(name) {
+        const parts = String(name || "").trim().split(/\\s+/).filter(Boolean);
+        if (!parts.length) return "••••";
+        return parts.map((w) => (w.length > 0 ? w[0] + "••••" : "••••")).join(" ");
+    }
+
+﻿    function getNameRegex() {
+        const names = getKnownAccountNames();
+        const sig = names.join("|");
+        if (sig === PRIVACY_NAME_RE_SIG) return PRIVACY_NAME_RE;
+        PRIVACY_NAME_RE_SIG = sig;
+        PRIVACY_CLEAN = new WeakMap();
+        if (!names.length) {
+            PRIVACY_NAME_RE = null;
+            return null;
+        }
+        const parts = names
+            .slice()
+            .sort((a, b) => b.length - a.length)
+            .map((nm) => nm.replace(/[.*+?^$(){}|[\\]\\\\]/g, "\\\\$&"));
+        try {
+            PRIVACY_NAME_RE = new RegExp("(?<![\\\\p{L}\\\\p{N}_])(?:" + parts.join("|") + ")(?![\\\\p{L}\\\\p{N}_])", "giu");
+        } catch {
+            PRIVACY_NAME_RE = null;
+        }
+        return PRIVACY_NAME_RE;
+    }
+
+    // Returns sorted, non-overlapping [{start, end, kind}] of sensitive tokens (email / path / account name).
+    function findSensitiveRanges(rawText, hidePaths = true) {
+        const str = String(rawText || "");
+        if (!str) return [];
+        const found = [];
+        const collect = (re, kind) => {
+            re.lastIndex = 0;
+            let m;
+            while ((m = re.exec(str))) {
+                if (!m[0]) {
+                    re.lastIndex++;
+                    continue;
+                }
+                found.push({ start: m.index, end: m.index + m[0].length, kind });
+            }
+        };
+        if (str.indexOf("@") !== -1) collect(EMAIL_SPOILER_RE_G, "email");
+        if (hidePaths && (str.indexOf("Users") !== -1 || str.indexOf("home") !== -1)) collect(SENSITIVE_PATH_RE, "path");
+        const nre = getNameRegex();
+        if (nre) collect(nre, "name");
+        if (found.length < 2) return found;
+        found.sort((a, b) => a.start - b.start || b.end - a.end);
+        const merged = [found[0]];
+        for (let i = 1; i < found.length; i++) {
+            const last = merged[merged.length - 1];
+            const r = found[i];
+            if (r.start < last.end) {
+                if (r.end > last.end) last.end = r.end;
+            } else {
+                merged.push(r);
+            }
+        }
+        return merged;
+    }
+
     function maskSensitiveText(rawText, hidePaths = true) {
-        let out = String(rawText || "");
-        if (out.indexOf("@") !== -1) {
-            out = out.replace(EMAIL_SPOILER_RE_G, (m) => maskEmailString(m));
+        const s = String(rawText || "");
+        const ranges = findSensitiveRanges(s, hidePaths);
+        if (!ranges.length) return s;
+        let out = "";
+        let pos = 0;
+        for (let i = 0; i < ranges.length; i++) {
+            const r = ranges[i];
+            const tok = s.slice(r.start, r.end);
+            out += s.slice(pos, r.start);
+            out += r.kind === "email" ? maskEmailString(tok) : r.kind === "path" ? maskPathString(tok) : maskDisplayNameString(tok);
+            pos = r.end;
         }
-        if (hidePaths && SENSITIVE_PATH_TEST_RE.test(out)) {
-            out = out.replace(SENSITIVE_PATH_RE, (m) => maskPathString(m));
-        }
-        return out;
+        return out + s.slice(pos);
     }
 
     function textHasSensitiveInfo(str, hidePaths = true) {
         const s = String(str || "");
         if (!s || s.length > PRIVACY_MAX_TEXT_LEN) return false;
-        if (s.indexOf("@") !== -1 && EMAIL_SPOILER_RE.test(s)) return true;
-        if (hidePaths && (s.includes("Users") || s.includes("home")) && SENSITIVE_PATH_TEST_RE.test(s)) return true;
-        return false;
+        return findSensitiveRanges(s, hidePaths).length > 0;
     }
 
     function scrubPrivacyAttrsOnElement(el) {
@@ -3188,6 +3584,8 @@ function buildExtrasClientJs(profile, port, token = "") {
         const root = targetRoot || document.body || document.documentElement;
         if (!root) return;
         try {
+            // 0. Prefs changed / privacy toggled: previously "clean" text may now be sensitive
+            PRIVACY_CLEAN = new WeakMap();
             // 1. Restore in-memory scrubbed text nodes (mask mode)
             for (const tn of Array.from(PRIVACY_TRACKED_TEXT)) {
                 try {
@@ -3200,13 +3598,9 @@ function buildExtrasClientJs(profile, port, token = "") {
             }
             if (!root.querySelectorAll) return;
             // 2. Unwrap inline spoiler spans created inside mixed containers
-            const wraps = root.querySelectorAll('[data-agy-spoiler-wrap="1"]');
+﻿            const wraps = root.querySelectorAll('[data-agy-spoiler-wrap="1"]');
             for (let j = 0; j < wraps.length; j++) {
-                const w = wraps[j];
-                if (w.parentNode) {
-                    w.parentNode.replaceChild(document.createTextNode(w.textContent || ""), w);
-                    if (w.parentNode.normalize) w.parentNode.normalize();
-                }
+                unwrapSpoilerWrap(wraps[j]);
             }
             // 3. Restore attributes from WeakMap without leaving sensitive strings in DOM
             const attrNodes = root.querySelectorAll("[data-agy-priv-attr]");
@@ -3233,17 +3627,60 @@ function buildExtrasClientJs(profile, port, token = "") {
         } catch {}
     }
 
+﻿    function isPrivacySkipContext(el) {
+        if (!el) return true;
+        try {
+            return Boolean(el.closest && el.closest(PRIVACY_SKIP_SEL));
+        } catch {
+            return false;
+        }
+    }
+
+    function unwrapSpoilerWrap(w) {
+        const parent = w && w.parentNode;
+        if (!parent) return;
+        try {
+            parent.replaceChild(document.createTextNode(w.textContent || ""), w);
+            if (parent.normalize) parent.normalize();
+        } catch {}
+    }
+
+    // Wraps ONLY the matched substrings in <span data-agy-spoiler data-agy-spoiler-wrap>.
+    // splitText keeps the original text node attached (prefix), so framework references stay valid.
+    function wrapSensitiveRanges(textNode, ranges) {
+        const parent = textNode.parentNode;
+        if (!parent || typeof textNode.splitText !== "function" || !document.createElement) return false;
+        for (let i = ranges.length - 1; i >= 0; i--) {
+            const r = ranges[i];
+            const mid = r.start > 0 ? textNode.splitText(r.start) : textNode;
+            if (r.end - r.start < mid.nodeValue.length) mid.splitText(r.end - r.start);
+            const wrap = document.createElement("span");
+            wrap.setAttribute("data-agy-spoiler", "1");
+            wrap.setAttribute("data-agy-spoiler-wrap", "1");
+            parent.insertBefore(wrap, mid);
+            wrap.appendChild(mid);
+        }
+        return true;
+    }
+
     function applyTextNodePrivacy(textNode, priv) {
         if (!textNode || textNode.nodeType !== 3) return;
         const val = textNode.nodeValue;
-        if (!val || val.length > PRIVACY_MAX_TEXT_LEN) return;
+        if (!val || val.length > PRIVACY_MAX_NODE_LEN) return;
+        if (PRIVACY_CLEAN.get(textNode) === val) return;
         const p = textNode.parentElement;
         if (!p) return;
-        if (p.closest && p.closest("pre, code, .monaco-editor, .cm-editor, textarea, input")) return;
+        if (isPrivacySkipContext(p)) return;
+        if (p.getAttribute && p.getAttribute("data-agy-spoiler-wrap") === "1") return;
+
+        const ranges = findSensitiveRanges(val, priv.hidePaths);
 
         if (priv.hideStyle === "mask") {
             if (PRIVACY_LAST_MASKED.get(textNode) === val) return;
-            if (!textHasSensitiveInfo(val, priv.hidePaths)) return;
+            if (!ranges.length) {
+                PRIVACY_CLEAN.set(textNode, val);
+                return;
+            }
             PRIVACY_TEXT_ORIGINALS.set(textNode, val);
             PRIVACY_TRACKED_TEXT.add(textNode);
             const masked = maskSensitiveText(val, priv.hidePaths);
@@ -3254,54 +3691,27 @@ function buildExtrasClientJs(profile, port, token = "") {
             return;
         }
 
-        // Blur mode: avoid blurring mixed container parents that hold buttons or unrelated sibling badges
-        if (!textHasSensitiveInfo(val, priv.hidePaths)) return;
-        if (p.getAttribute("data-agy-spoiler") === "1") return;
-        const hasChildEls = Boolean(p.children && p.children.length > 0);
-        if (!hasChildEls || p.tagName === "SPAN" || p.tagName === "P") {
-            if (!hasChildEls) {
-                p.setAttribute("data-agy-spoiler", "1");
-                return;
-            }
-        }
-        if (hasChildEls && document.createElement && p.replaceChild) {
-            const wrap = document.createElement("span");
-            wrap.setAttribute("data-agy-spoiler", "1");
-            wrap.setAttribute("data-agy-spoiler-wrap", "1");
-            wrap.textContent = val;
-            p.replaceChild(wrap, textNode);
-        } else {
-            p.setAttribute("data-agy-spoiler", "1");
-        }
-    }
-
-    function syncSpoilerOnParent(parent) {
-        if (!parent || parent.nodeType !== 1) return;
-        const priv = getPrivacyPrefs();
-        if (!priv.enabled) return;
-        if (parent.closest && parent.closest("pre, code, .monaco-editor, .cm-editor, textarea, input")) return;
-        if (priv.hideStyle === "mask") {
-            if (parent.childNodes && parent.childNodes.length) {
-                for (let i = 0; i < parent.childNodes.length; i++) {
-                    if (parent.childNodes[i].nodeType === 3) applyTextNodePrivacy(parent.childNodes[i], priv);
-                }
+        if (!ranges.length) {
+            PRIVACY_CLEAN.set(textNode, val);
+            const hasKids = Boolean(p.children && p.children.length > 0);
+            if (!hasKids && p.getAttribute("data-agy-spoiler") === "1" && !findSensitiveRanges(p.textContent || "", priv.hidePaths).length) {
+                p.removeAttribute("data-agy-spoiler");
             }
             return;
         }
-        const txt = parent.textContent || "";
-        const hasSens = textHasSensitiveInfo(txt, priv.hidePaths);
-        const hasChildEls = Boolean(parent.children && parent.children.length > 0);
-        if (hasSens && !hasChildEls) {
-            if (parent.getAttribute("data-agy-spoiler") !== "1") {
-                parent.setAttribute("data-agy-spoiler", "1");
-            }
-        } else if (hasSens && hasChildEls && parent.childNodes) {
-            for (let i = 0; i < parent.childNodes.length; i++) {
-                if (parent.childNodes[i].nodeType === 3) applyTextNodePrivacy(parent.childNodes[i], priv);
-            }
-        } else if (parent.getAttribute("data-agy-spoiler") === "1") {
-            parent.removeAttribute("data-agy-spoiler");
+
+        // Blur: a leaf element whose whole content is a single token is blurred directly;
+        // otherwise only the matched substring is wrapped so surrounding text stays crisp.
+        const hasChildEls = Boolean(p.children && p.children.length > 0);
+        const siblingCount = p.childNodes ? p.childNodes.length : 1;
+        const r0 = ranges[0];
+        const wholeToken = ranges.length === 1 && !val.slice(0, r0.start).trim() && !val.slice(r0.end).trim();
+        if (wholeToken && !hasChildEls && siblingCount <= 1) {
+            p.setAttribute("data-agy-spoiler", "1");
+            return;
         }
+        if (p.getAttribute("data-agy-spoiler") === "1") p.removeAttribute("data-agy-spoiler");
+        wrapSensitiveRanges(textNode, ranges);
     }
 
     function scanPrivacySpoilers(targetRoot) {
@@ -3329,11 +3739,16 @@ function buildExtrasClientJs(profile, port, token = "") {
             }
             // Clear stale spoilers on elements reused by React for non-sensitive text
             if (target.querySelectorAll) {
-                const existing = target.querySelectorAll('[data-agy-spoiler="1"]');
+﻿                const existing = target.querySelectorAll('[data-agy-spoiler="1"]');
                 for (let i = 0; i < existing.length; i++) {
-                    const txt = existing[i].textContent || "";
-                    if (!textHasSensitiveInfo(txt, priv.hidePaths)) {
-                        existing[i].removeAttribute("data-agy-spoiler");
+                    const ex = existing[i];
+                    if (isPrivacySkipContext(ex)) {
+                        if (ex.getAttribute("data-agy-spoiler-wrap") === "1") unwrapSpoilerWrap(ex);
+                        else ex.removeAttribute("data-agy-spoiler");
+                        continue;
+                    }
+                    if (!findSensitiveRanges(ex.textContent || "", priv.hidePaths).length) {
+                        ex.removeAttribute("data-agy-spoiler");
                     }
                 }
                 const tipNodes = target.querySelectorAll("[title], [aria-label], [data-agy-tip]");
@@ -3384,7 +3799,7 @@ function buildExtrasClientJs(profile, port, token = "") {
             if (acc.customLabel && acc.displayName && acc.customLabel !== acc.displayName) return acc.displayName + " — " + acc.email;
             return acc.email;
         }
-        if (acc.id === "default") return isRu() ? "Основная сессия" : "Primary session";
+        if (acc.id === "default" && !acc.isolated) return isRu() ? "Основная сессия" : "Primary session";
         return acc.running ? (isRu() ? "Работает в фоне" : "Running in background") : (isRu() ? "Изолированный профиль" : "Isolated profile");
     }
 
@@ -3392,6 +3807,26 @@ function buildExtrasClientJs(profile, port, token = "") {
         const s = (acc?.displayName || acc?.customLabel || acc?.email || "A").trim();
         const parts = s.split(/\\s+/);
         return parts.length >= 2 ? (parts[0][0] + parts[1][0]).toUpperCase() : s.slice(0, 2).toUpperCase();
+    }
+
+    function buildLocalAvatarSrc(acc) {
+        if (!acc || !acc.id || !acc.avatar) return "";
+        const ver = acc.avatarKey || String(acc.avatar).length;
+        return withToken(BASE_URL + "/accounts/avatar/" + encodeURIComponent(acc.id) + "?v=" + encodeURIComponent(ver));
+    }
+
+    function mountAvatarImgWithFallback(container, src, fallbackText, imgStyle) {
+        container.innerHTML = "";
+        const img = document.createElement("img");
+        img.src = src;
+        img.alt = "";
+        img.style.cssText = imgStyle;
+        img.addEventListener("error", () => {
+            if (img.parentNode === container) {
+                container.textContent = fallbackText;
+            }
+        }, { once: true });
+        container.appendChild(img);
     }
 
     function updateAccountButtonUi() {
@@ -3410,6 +3845,8 @@ function buildExtrasClientJs(profile, port, token = "") {
             displayName: (useLive && live.displayName) || saved.displayName || "",
             email: (useLive && live.email) || saved.email || "",
             avatar: (useLive && live.avatar) || saved.avatar || "",
+            isolated: typeof saved.isolated === "boolean" ? saved.isolated : (activeAccountId !== "default"),
+            running: Boolean(saved.running),
         };
 
         const priv = getPrivacyPrefs();
@@ -3417,11 +3854,13 @@ function buildExtrasClientJs(profile, port, token = "") {
         const subRaw = getAccountSubtitle(merged);
         applyElementPrivacyText(curName, primRaw, priv);
         applyElementPrivacyText(curSub, subRaw, priv);
-        if (merged.avatar) {
-            curAv.innerHTML = '<img src="' + esc(merged.avatar) + '" style="width:100%;height:100%;object-fit:cover;display:block;" alt="">';
+        const primEmailFallback = priv.enabled && priv.hideStyle === "mask" && !merged.displayName && !merged.customLabel && merged.email;
+        const fallbackInit = primEmailFallback ? "••" : getInitials(merged);
+        const avSrc = buildLocalAvatarSrc({ id: merged.id, avatar: merged.avatar, avatarKey: saved.avatarKey || "" });
+        if (avSrc) {
+            mountAvatarImgWithFallback(curAv, avSrc, fallbackInit, "width:100%;height:100%;object-fit:cover;display:block;");
         } else {
-            const primEmailFallback = priv.enabled && priv.hideStyle === "mask" && !merged.displayName && !merged.customLabel && merged.email;
-            curAv.textContent = primEmailFallback ? "••" : getInitials(merged);
+            curAv.textContent = fallbackInit;
         }
     }
 
@@ -3442,7 +3881,8 @@ function buildExtrasClientJs(profile, port, token = "") {
 
             const av = document.createElement("div");
             av.style.cssText = "position:relative;width:30px;height:30px;border-radius:var(--agy-radius-sm, 7px);flex-shrink:0;display:flex;align-items:center;justify-content:center;background:var(--agy-subtle-bg, rgba(255,255,255,0.10));color:var(--agy-extras-text-primary,#fff);font-size:0.78em;font-weight:600;overflow:visible;";
-            if (acc.avatar) av.innerHTML = '<img src="' + esc(acc.avatar) + '" style="width:100%;height:100%;object-fit:cover;display:block;border-radius:inherit;" alt="">';
+            const avSrc = buildLocalAvatarSrc(acc);
+            if (avSrc) mountAvatarImgWithFallback(av, avSrc, getInitials(acc), "width:100%;height:100%;object-fit:cover;display:block;border-radius:inherit;");
             else av.textContent = getInitials(acc);
             if (isRunningBg) {
                 const dot = document.createElement("span");
@@ -3820,7 +4260,7 @@ function buildExtrasClientJs(profile, port, token = "") {
         const ring = document.createElement("div");
         ring.id = "agy-ctx-ring";
         ring.setAttribute("data-agy-no-i18n", "1");
-        ring.style.cssText = "display:" + (exState.showContextRing ? "inline-flex" : "none") + ";align-items:center;justify-content:center;align-self:center;flex-shrink:0;width:30px;height:30px;margin-right:4px;border-radius:var(--agy-radius-sm, 7px);cursor:pointer;position:relative;vertical-align:middle;transition:background 0.18s cubic-bezier(0.16, 1, 0.3, 1), transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);";
+        ring.style.cssText = "display:" + (exState.showContextRing ? "inline-flex" : "none") + ";align-items:center;justify-content:center;align-self:center;flex-shrink:0;width:30px;height:30px;margin:0;border-radius:var(--agy-radius-sm, 7px);cursor:pointer;position:relative;vertical-align:middle;transition:background 0.18s cubic-bezier(0.16, 1, 0.3, 1), transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);";
         ring.setAttribute("role", "button");
         ring.setAttribute("tabindex", "0");
         ring.setAttribute("aria-label", isRu() ? "Окно контекста" : "Context window");
@@ -3950,10 +4390,12 @@ function buildExtrasClientJs(profile, port, token = "") {
                     const title = acc.displayName || acc.label || acc.name || acc.email || acc.id;
                     const sub = acc.email && acc.email !== title ? acc.email : "";
                     const avChar = (priv.enabled && priv.hideStyle === "mask" && textHasSensitiveInfo(title, priv.hidePaths)) ? "•" : String(title).slice(0, 1).toUpperCase();
-                    const avHtml = acc.avatar
-                        ? '<img src="' + esc(acc.avatar) + '" alt="" style="width:24px;height:24px;border-radius:5px;object-fit:cover;flex-shrink:0;">'
-                        : '<span style="width:24px;height:24px;border-radius:5px;background:rgba(var(--agy-accent-rgb,96,165,250),0.25);display:inline-flex;align-items:center;justify-content:center;font-size:0.78em;font-weight:700;flex-shrink:0;">' + esc(avChar) + "</span>";
-                    row.innerHTML = avHtml;
+                    const avBox = document.createElement("span");
+                    avBox.style.cssText = "width:24px;height:24px;border-radius:5px;background:rgba(var(--agy-accent-rgb,96,165,250),0.25);display:inline-flex;align-items:center;justify-content:center;font-size:0.78em;font-weight:700;flex-shrink:0;overflow:hidden;";
+                    const avSrc = buildLocalAvatarSrc(acc);
+                    if (avSrc) mountAvatarImgWithFallback(avBox, avSrc, avChar, "width:24px;height:24px;border-radius:5px;object-fit:cover;display:block;");
+                    else avBox.textContent = avChar;
+                    row.appendChild(avBox);
                     const textWrap = document.createElement("span");
                     textWrap.style.cssText = "min-width:0;flex:1;display:flex;flex-direction:column;";
                     const titleSpan = document.createElement("span");
@@ -3982,15 +4424,158 @@ function buildExtrasClientJs(profile, port, token = "") {
             .catch(() => {});
     }
 
+    let lastSidebarMetricsSig = "";
+    let sidebarResizeObserver = null;
+    let observedSettingsBtn = null;
+    let sidebarSyncRaf = 0;
+
+    function findSidebarSettingsButton() {
+        return Array.from(document.querySelectorAll('[aria-label="Sidebar"] button, [aria-label="Sidebar"] a'))
+            .find((el) => el.textContent && (el.textContent.includes("Settings") || el.textContent.includes("Настройки"))) || null;
+    }
+
+    function readButtonMetrics(settingsBtn) {
+        const cs = typeof getComputedStyle === "function" ? getComputedStyle(settingsBtn) : null;
+        const rectH = typeof settingsBtn.getBoundingClientRect === "function"
+            ? Math.round(settingsBtn.getBoundingClientRect().height || 0)
+            : 0;
+        const parsedCsH = cs && cs.height && cs.height !== "auto" ? parseFloat(cs.height) : 0;
+        const parsedMinH = cs && cs.minHeight && cs.minHeight !== "0px" && cs.minHeight !== "auto" ? parseFloat(cs.minHeight) : 0;
+        const resolvedH = (Number.isFinite(rectH) && rectH >= 20)
+            ? (rectH + "px")
+            : ((Number.isFinite(parsedCsH) && parsedCsH >= 20)
+                ? (Math.round(parsedCsH) + "px")
+                : (Number.isFinite(parsedMinH) && parsedMinH >= 20 ? (Math.round(parsedMinH) + "px") : "32px"));
+        const svgEl = settingsBtn.querySelector ? settingsBtn.querySelector("svg") : null;
+        const svgRect = svgEl && typeof svgEl.getBoundingClientRect === "function" ? svgEl.getBoundingClientRect() : null;
+        const iconSize = svgRect && svgRect.width >= 12 && svgRect.width <= 24 ? Math.round(svgRect.width) : 16;
+        return {
+            gap: (cs && cs.gap && cs.gap !== "normal") ? cs.gap : "8px",
+            minHeight: (cs && cs.minHeight && cs.minHeight !== "0px" && cs.minHeight !== "auto") ? cs.minHeight : resolvedH,
+            height: resolvedH,
+            padding: (cs && cs.padding && cs.padding !== "0px") ? cs.padding : "6px 10px",
+            borderRadius: (cs && cs.borderRadius && cs.borderRadius !== "0px") ? cs.borderRadius : "var(--agy-radius-sm, 7px)",
+            fontSize: (cs && cs.fontSize && cs.fontSize !== "0px") ? cs.fontSize : "var(--agy-base-font-size, 14px)",
+            lineHeight: (cs && cs.lineHeight && cs.lineHeight !== "normal") ? cs.lineHeight : "1.4",
+            fontWeight: (cs && cs.fontWeight) ? cs.fontWeight : "500",
+            fontFamily: (cs && cs.fontFamily) ? cs.fontFamily : "inherit",
+            letterSpacing: (cs && cs.letterSpacing) ? cs.letterSpacing : "normal",
+            iconSize,
+        };
+    }
+
+    function syncSidebarButtonsMetrics(settingsBtn, force = false) {
+        const refBtn = settingsBtn || findSidebarSettingsButton();
+        if (!refBtn || !refBtn.isConnected) return;
+        const accBtn = document.getElementById("agy-accounts-side-btn");
+        const styleBtn = document.getElementById("agy-style-side-btn");
+        const targets = [accBtn, styleBtn].filter((b) => b && b.isConnected);
+        if (!targets.length) return;
+
+        const m = readButtonMetrics(refBtn);
+        const sig = [
+            m.gap, m.minHeight, m.height, m.padding, m.borderRadius,
+            m.fontSize, m.lineHeight, m.fontWeight, m.fontFamily, m.letterSpacing, m.iconSize,
+        ].join("|");
+        if (!force && sig === lastSidebarMetricsSig) return;
+        lastSidebarMetricsSig = sig;
+
+        for (const btn of targets) {
+            btn.style.boxSizing = "border-box";
+            btn.style.width = "100%";
+            btn.style.alignItems = "center";
+            btn.style.gap = m.gap;
+            btn.style.minHeight = m.minHeight;
+            btn.style.height = m.height;
+            btn.style.padding = m.padding;
+            btn.style.borderRadius = m.borderRadius;
+            btn.style.fontSize = m.fontSize;
+            btn.style.lineHeight = m.lineHeight;
+            btn.style.fontWeight = m.fontWeight;
+            btn.style.fontFamily = m.fontFamily;
+            btn.style.letterSpacing = m.letterSpacing;
+            const svg = btn.querySelector ? btn.querySelector("svg") : null;
+            if (svg) {
+                svg.setAttribute("width", String(m.iconSize));
+                svg.setAttribute("height", String(m.iconSize));
+            }
+        }
+
+        if (typeof ResizeObserver === "function" && observedSettingsBtn !== refBtn) {
+            try { sidebarResizeObserver?.disconnect?.(); } catch {}
+            observedSettingsBtn = refBtn;
+            sidebarResizeObserver = new ResizeObserver(() => {
+                syncSidebarButtonsMetrics(refBtn, false);
+            });
+            try { sidebarResizeObserver.observe(refBtn); } catch {}
+        }
+    }
+
+    function syncComposerActionSpacing(ring, anchor) {
+        if (!ring || !ring.isConnected) return;
+        const parent = ring.parentElement || (anchor && anchor.parentElement);
+        if (!parent) return;
+
+        const cs = typeof getComputedStyle === "function" ? getComputedStyle(parent) : null;
+        const rawGap = (cs && (cs.columnGap || cs.gap)) || "";
+        const parsedGap = parseFloat(rawGap);
+        const unifiedGapPx = Number.isFinite(parsedGap) && parsedGap >= 4 && parsedGap <= 10
+            ? Math.round(parsedGap)
+            : 6;
+        const gapStr = unifiedGapPx + "px";
+
+        if (parent.dataset?.agyComposerGap !== gapStr) {
+            if (parent.dataset) {
+                parent.dataset.agyComposerActions = "1";
+                parent.dataset.agyComposerGap = gapStr;
+            }
+            parent.style.setProperty("display", "flex", "important");
+            parent.style.setProperty("align-items", "center", "important");
+            parent.style.setProperty("gap", gapStr, "important");
+            parent.style.setProperty("column-gap", gapStr, "important");
+        }
+
+        ring.style.margin = "0";
+        const children = Array.from(parent.children || []);
+        for (const child of children) {
+            if (!child || child.nodeType !== 1) continue;
+            const cStyle = typeof getComputedStyle === "function" ? getComputedStyle(child) : null;
+            if (cStyle && (cStyle.marginLeft === "auto" || cStyle.marginRight === "auto")) continue;
+            if (child.style && child.style.marginLeft === "auto") continue;
+            if (child.style && child.style.marginRight === "auto") continue;
+            const ml = cStyle ? parseFloat(cStyle.marginLeft) : 0;
+            const mr = cStyle ? parseFloat(cStyle.marginRight) : 0;
+            if (Number.isFinite(ml) && ml !== 0) child.style.setProperty("margin-left", "0px", "important");
+            if (Number.isFinite(mr) && mr !== 0) child.style.setProperty("margin-right", "0px", "important");
+        }
+    }
+
+    function scheduleSidebarAndComposerSync(force = false) {
+        if (force) lastSidebarMetricsSig = "";
+        const run = () => {
+            sidebarSyncRaf = 0;
+            syncSidebarButtonsMetrics(null, force);
+            const ring = document.getElementById("agy-ctx-ring");
+            if (ring && ring.isConnected) {
+                syncComposerActionSpacing(ring, findContextRingAnchor());
+            }
+        };
+        if (typeof requestAnimationFrame === "function") {
+            if (sidebarSyncRaf) cancelAnimationFrame(sidebarSyncRaf);
+            sidebarSyncRaf = requestAnimationFrame(run);
+        } else {
+            run();
+        }
+    }
+
     function injectSidebarAndContextWidgets() {
         syncRealUserToServer();
         alignTopPlayerBar();
 
         // 1. Accounts (when top tab bar is hidden) & Personalization stacked cleanly above Settings
+        const settingsBtn = findSidebarSettingsButton();
         const existingSideBtn = document.getElementById("agy-style-side-btn");
         if (!existingSideBtn || !existingSideBtn.isConnected) {
-            const settingsBtn = Array.from(document.querySelectorAll('[aria-label="Sidebar"] button, [aria-label="Sidebar"] a'))
-                .find((el) => el.textContent && (el.textContent.includes("Settings") || el.textContent.includes("Настройки")));
             if (settingsBtn && settingsBtn.parentElement) {
                 const parent = settingsBtn.parentElement;
                 parent.style.setProperty("display", "flex", "important");
@@ -3999,9 +4584,8 @@ function buildExtrasClientJs(profile, port, token = "") {
                 parent.style.setProperty("gap", "2px", "important");
                 settingsBtn.style.setProperty("width", "100%", "important");
 
-                const cs = getComputedStyle(settingsBtn);
-                const sharedBtnCss =
-                    "align-items:center;gap:" + (cs.gap || "8px") + ";width:100%;min-height:" + (cs.minHeight && cs.minHeight !== "0px" ? cs.minHeight : (cs.height || "32px")) + ";height:" + (cs.height && cs.height !== "auto" ? cs.height : "auto") + ";padding:" + (cs.padding || "6px 10px") + ";border-radius:var(--agy-radius-sm, 7px);background:transparent;border:none;color:var(--agy-extras-text-primary,#f1f5f9);font-size:" + (cs.fontSize || "var(--agy-base-font-size, 14px)") + ";line-height:" + (cs.lineHeight || "1.4") + ";font-weight:" + (cs.fontWeight || "500") + ";cursor:pointer;text-align:left;opacity:0.86;transition:background 0.14s ease, opacity 0.14s ease;";
+                const baseBtnCss =
+                    "align-items:center;box-sizing:border-box;width:100%;background:transparent;border:none;color:var(--agy-extras-text-primary,#f1f5f9);cursor:pointer;text-align:left;opacity:0.86;transition:background 0.14s ease, opacity 0.14s ease;";
 
                 const accBtn = document.createElement("button");
                 accBtn.id = "agy-accounts-side-btn";
@@ -4010,7 +4594,7 @@ function buildExtrasClientJs(profile, port, token = "") {
                 accBtn.innerHTML =
                     '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>' +
                     '<span id="agy-accounts-side-btn-lbl" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + (isRu() ? "Аккаунты" : "Accounts") + "</span>";
-                accBtn.style.cssText = "display:none;" + sharedBtnCss;
+                accBtn.style.cssText = "display:none;" + baseBtnCss;
                 accBtn.onmouseenter = () => { accBtn.style.background = "var(--agy-hover-bg, rgba(255,255,255,0.08))"; accBtn.style.opacity = "1"; };
                 accBtn.onmouseleave = () => { accBtn.style.background = "transparent"; accBtn.style.opacity = "0.86"; };
                 accBtn.onclick = (e) => {
@@ -4026,7 +4610,7 @@ function buildExtrasClientJs(profile, port, token = "") {
                 styleBtn.innerHTML =
                     '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>' +
                     '<span id="agy-style-side-btn-lbl" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + (isRu() ? "Персонализация" : "Personalization") + "</span>";
-                styleBtn.style.cssText = "display:flex;" + sharedBtnCss;
+                styleBtn.style.cssText = "display:flex;" + baseBtnCss;
                 styleBtn.onmouseenter = () => { styleBtn.style.background = "var(--agy-hover-bg, rgba(255,255,255,0.08))"; styleBtn.style.opacity = "1"; };
                 styleBtn.onmouseleave = () => { styleBtn.style.background = "transparent"; styleBtn.style.opacity = "0.86"; };
                 styleBtn.onclick = (e) => {
@@ -4035,29 +4619,36 @@ function buildExtrasClientJs(profile, port, token = "") {
                 };
                 parent.insertBefore(accBtn, settingsBtn);
                 parent.insertBefore(styleBtn, settingsBtn);
+                lastSidebarMetricsSig = "";
+                syncSidebarButtonsMetrics(settingsBtn, true);
+                scheduleSidebarAndComposerSync(false);
             }
+        } else if (settingsBtn) {
+            syncSidebarButtonsMetrics(settingsBtn, false);
         }
 
         // 2. Remove any legacy duplicate sidebar account switcher (accounts live cleanly in the top Tab Bar)
         const legacySideAcc = document.getElementById("agy-sidebar-extras");
         if (legacySideAcc) legacySideAcc.remove();
 
-        // 3. Context Window Ring next to Composer action buttons (proportional size, always visible when enabled)
+        // 3. Context Window Ring next to Composer action buttons (proportional size, uniform gap)
         let ring = document.getElementById("agy-ctx-ring");
+        const anchor = findContextRingAnchor();
         if (!ring || !ring.isConnected) {
-            const anchor = findContextRingAnchor();
             if (anchor && anchor.parentElement) {
                 if (!ring) ring = createContextRingElement();
                 anchor.parentElement.insertBefore(ring, anchor);
-                const ah = Math.round(anchor.getBoundingClientRect().height || 30);
+                const ah = Math.round((anchor.getBoundingClientRect && anchor.getBoundingClientRect().height) || 30);
                 const targetSize = Math.max(28, Math.min(34, ah));
                 ring.style.width = targetSize + "px";
                 ring.style.height = targetSize + "px";
                 ring.style.display = exState.showContextRing ? "inline-flex" : "none";
+                syncComposerActionSpacing(ring, anchor);
             }
         } else {
             const wantDisp = exState.showContextRing ? "inline-flex" : "none";
             if (ring.style.display !== wantDisp) ring.style.display = wantDisp;
+            syncComposerActionSpacing(ring, anchor);
         }
 
         mountAndSyncComposerEq();
@@ -4183,10 +4774,14 @@ function buildExtrasClientJs(profile, port, token = "") {
         const exEs = window.__agySharedEventSource || (window.__agySharedEventSource = new EventSource(withToken(BASE_URL + "/events")));
         exEs.addEventListener("extras", (ev) => {
             try {
+                if (Date.now() - (window.__agyLastExtrasSaveTs || 0) < 450) return;
                 const disk = JSON.parse(ev.data);
                 if (!disk || typeof disk !== "object") return;
                 if (typeof disk.showContextPercent === "boolean") exState.showContextPercent = disk.showContextPercent;
                 applySavedObject(disk);
+                const nextSig = computeExtrasSig(exState);
+                if (nextSig === lastAppliedExtrasSig) return;
+                lastAppliedExtrasSig = nextSig;
                 try { localStorage.setItem(EX_KEY, JSON.stringify(exState)); } catch {}
                 if (window.__agyI18n) window.__agyI18n.setLang(exState.lang);
                 syncCardModeOnPrefChange();
@@ -4204,6 +4799,7 @@ function buildExtrasClientJs(profile, port, token = "") {
                 const snap = JSON.parse(ev.data);
                 if (snap && Array.isArray(snap.accounts)) {
                     accountsList = snap.accounts;
+                    refreshPrivacyForKnownNames();
                     updateAccountButtonUi();
                     renderAccountsMenu();
                 }
@@ -4376,13 +4972,16 @@ function buildExtrasClientJs(profile, port, token = "") {
                         if (n.nodeType === 3) {
                             applyTextNodePrivacy(n, priv);
                         } else if (n.nodeType === 1) {
+                            if (n.id === "agy-wp-shadow-host" || n.id === "agy-extras-shadow-host" || n.id === "agy-wallpaper-layer") continue;
                             if (n.getAttribute && n.getAttribute("data-agy-spoiler-wrap") === "1") continue;
                             scrubPrivacyAttrsOnElement(n);
                             if ((!n.children || n.children.length === 0) && n.firstChild && n.firstChild.nodeType === 3 && n.childNodes.length === 1) {
                                 applyTextNodePrivacy(n.firstChild, priv);
                             } else {
                                 const txt = n.textContent || "";
-                                if (textHasSensitiveInfo(txt, priv.hidePaths)) {
+                                // Never skip large newly-mounted containers (e.g. Settings modal / Base UI portal >2000 chars);
+                                // scanPrivacySpoilers walks individual text nodes safely.
+                                if (txt.length > PRIVACY_MAX_TEXT_LEN || textHasSensitiveInfo(txt, priv.hidePaths)) {
                                     scanPrivacySpoilers(n);
                                 }
                             }

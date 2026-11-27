@@ -101,23 +101,33 @@ def atomic_copy_file(src: str, dst: str):
         raise
 
 
-def atomic_write_bytes(dst: str, data: bytes):
-    """Atomically writes bytes to dst via sibling .tmp + fsync + atomic_replace_with_retry."""
+def atomic_write_bytes(dst: str, data: bytes, unix_mode: int = 0o644):
+    """Atomically writes bytes to dst via sibling .tmp + fsync + atomic_replace_with_retry.
+    On Unix, applies unix_mode before rename to avoid any world-readable race window."""
     parent = os.path.dirname(os.path.abspath(dst))
     if parent:
         os.makedirs(parent, exist_ok=True)
     tmp_path = _unique_tmp_path(dst, "write.tmp")
     try:
-        with open(tmp_path, "wb") as wf:
-            wf.write(data)
-            wf.flush()
-            os.fsync(wf.fileno())
-        atomic_replace_with_retry(tmp_path, dst)
         if os.name != "nt":
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, unix_mode)
             try:
-                os.chmod(dst, 0o644)
+                with os.fdopen(fd, "wb") as wf:
+                    wf.write(data)
+                    wf.flush()
+                    os.fsync(wf.fileno())
+            except BaseException:
+                raise
+            try:
+                os.chmod(tmp_path, unix_mode)
             except OSError:
                 pass
+        else:
+            with open(tmp_path, "wb") as wf:
+                wf.write(data)
+                wf.flush()
+                os.fsync(wf.fileno())
+        atomic_replace_with_retry(tmp_path, dst)
     except BaseException:
         try:
             if os.path.exists(tmp_path):

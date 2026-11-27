@@ -39,6 +39,9 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.IDE_BACKUP_DATA_DIR = exports.IDE_NEW_DATA_DIR = exports.IDE_OLD_DATA_DIR = void 0;
 exports.getActiveProfileName = getActiveProfileName;
 exports.setActiveProfileName = setActiveProfileName;
+exports.isDefaultProfileIsolated = isDefaultProfileIsolated;
+exports.setDefaultProfileIsolated = setDefaultProfileIsolated;
+exports.invalidateDefaultIsolationCache = invalidateDefaultIsolationCache;
 exports.getGeminiDirForProfile = getGeminiDirForProfile;
 exports.getAppDataDirForProfile = getAppDataDirForProfile;
 exports.getSharedConfigDir = getSharedConfigDir;
@@ -60,6 +63,8 @@ const path_1 = __importDefault(require("path"));
 const os_1 = __importDefault(require("os"));
 const constants_1 = require("./constants");
 let _runtimeProfileOverride = null;
+let _defaultIsolatedOverride = null;
+let _defaultIsoCache = { file: '', mtimeMs: -1, size: -1, isolated: false, mode: 'native' };
 function getFallbackAppDataDir() {
     if (process.platform === 'win32') {
         return process.env.APPDATA || path_1.default.join(os_1.default.homedir(), 'AppData', 'Roaming');
@@ -68,6 +73,107 @@ function getFallbackAppDataDir() {
         return path_1.default.join(os_1.default.homedir(), 'Library', 'Application Support');
     }
     return process.env.XDG_CONFIG_HOME || path_1.default.join(os_1.default.homedir(), '.config');
+}
+function getSharedAccountsFilePath() {
+    try {
+        const appData = electron_1.app?.getPath?.('appData') || getFallbackAppDataDir();
+        return path_1.default.join(appData, 'agy_accounts.json');
+    }
+    catch {
+        return '';
+    }
+}
+function parseDefaultIsolationFromList(list) {
+    if (!Array.isArray(list)) {
+        return { isolated: false, mode: 'native' };
+    }
+    const def = list.find((a) => a && typeof a === 'object' && String(a.id || '').trim().toLowerCase() === 'default');
+    if (!def) {
+        return { isolated: false, mode: 'native' };
+    }
+    const rawMode = typeof def.isolationMode === 'string' ? def.isolationMode.trim().toLowerCase() : '';
+    const hasWinUser = typeof def.winUser === 'string' && def.winUser.trim().length > 0;
+    if (rawMode === 'winuser' || rawMode === 'profile' || rawMode === 'legacy') {
+        return { isolated: true, mode: rawMode };
+    }
+    if (rawMode === 'native') {
+        return { isolated: false, mode: 'native' };
+    }
+    if (hasWinUser) {
+        return { isolated: true, mode: process.platform === 'win32' ? 'winuser' : 'profile' };
+    }
+    return { isolated: false, mode: 'native' };
+}
+function readDefaultProfileIsolationState() {
+    const file = getSharedAccountsFilePath();
+    if (!file) {
+        return { isolated: false, mode: 'native' };
+    }
+    try {
+        if (!fs.existsSync(file)) {
+            const bakFile = `${file}.bak`;
+            if (fs.existsSync(bakFile)) {
+                const stBak = fs.statSync(bakFile);
+                if (_defaultIsoCache.file === bakFile && _defaultIsoCache.mtimeMs === stBak.mtimeMs && _defaultIsoCache.size === stBak.size) {
+                    return { isolated: _defaultIsoCache.isolated, mode: _defaultIsoCache.mode };
+                }
+                const parsedBak = parseDefaultIsolationFromList(JSON.parse(fs.readFileSync(bakFile, 'utf8')));
+                _defaultIsoCache = { file: bakFile, mtimeMs: stBak.mtimeMs, size: stBak.size, ...parsedBak };
+                return parsedBak;
+            }
+            _defaultIsoCache = { file: '', mtimeMs: -1, size: -1, isolated: false, mode: 'native' };
+            return { isolated: false, mode: 'native' };
+        }
+        const st = fs.statSync(file);
+        if (_defaultIsoCache.file === file && _defaultIsoCache.mtimeMs === st.mtimeMs && _defaultIsoCache.size === st.size) {
+            return { isolated: _defaultIsoCache.isolated, mode: _defaultIsoCache.mode };
+        }
+        let list = null;
+        try {
+            list = JSON.parse(fs.readFileSync(file, 'utf8'));
+        }
+        catch {
+            const bakFile = `${file}.bak`;
+            if (fs.existsSync(bakFile)) {
+                list = JSON.parse(fs.readFileSync(bakFile, 'utf8'));
+            }
+        }
+        const parsed = parseDefaultIsolationFromList(list);
+        _defaultIsoCache = { file, mtimeMs: st.mtimeMs, size: st.size, ...parsed };
+        return parsed;
+    }
+    catch {
+        return { isolated: false, mode: 'native' };
+    }
+}
+function invalidateDefaultIsolationCache() {
+    _defaultIsoCache = { file: '', mtimeMs: -1, size: -1, isolated: false, mode: 'native' };
+}
+function setDefaultProfileIsolated(isolated) {
+    invalidateDefaultIsolationCache();
+    if (isolated === null || isolated === undefined) {
+        _defaultIsolatedOverride = null;
+    }
+    else {
+        _defaultIsolatedOverride = Boolean(isolated);
+    }
+    return isDefaultProfileIsolated();
+}
+function isDefaultProfileIsolated() {
+    if (_defaultIsolatedOverride !== null) {
+        return _defaultIsolatedOverride;
+    }
+    return readDefaultProfileIsolationState().isolated;
+}
+function getDefaultProfileIsolationMode() {
+    if (_defaultIsolatedOverride === false) {
+        return 'native';
+    }
+    const disk = readDefaultProfileIsolationState();
+    if (_defaultIsolatedOverride === true && !disk.isolated) {
+        return process.platform === 'win32' ? 'winuser' : 'profile';
+    }
+    return disk.mode;
 }
 function getActiveProfileFilePath() {
     try {
@@ -167,28 +273,30 @@ function getGeminiDirForProfile(profileId, explicitDir) {
     if (profile === null) {
         return '';
     }
-    if (!profile) {
+    const defaultIsolated = !profile && isDefaultProfileIsolated();
+    if (!profile && !defaultIsolated) {
         return path_1.default.join(os_1.default.homedir(), '.gemini');
     }
+    const effectiveProfile = profile || 'default';
     if (typeof explicitDir === 'string' && explicitDir.trim()) {
         const candidate = path_1.default.resolve(explicitDir.trim());
         const allowedRoots = [
-            path_1.default.join(os_1.default.homedir(), '.gemini-profiles', profile),
+            path_1.default.join(os_1.default.homedir(), '.gemini-profiles', effectiveProfile),
         ];
         if (process.platform === 'win32') {
-            allowedRoots.push(path_1.default.join('C:\\ProgramData\\AntigravityAccounts', profile));
+            allowedRoots.push(path_1.default.join('C:\\ProgramData\\AntigravityAccounts', effectiveProfile));
         }
         if (allowedRoots.some((root) => isSubpathWithin(root, candidate))) {
             return candidate;
         }
     }
     if (process.platform === 'win32') {
-        const isolated = path_1.default.join('C:\\ProgramData\\AntigravityAccounts', profile, '.gemini');
-        if (fs.existsSync(isolated)) {
+        const isolated = path_1.default.join('C:\\ProgramData\\AntigravityAccounts', effectiveProfile, '.gemini');
+        if (fs.existsSync(isolated) || (defaultIsolated && getDefaultProfileIsolationMode() === 'winuser')) {
             return isolated;
         }
     }
-    return path_1.default.join(os_1.default.homedir(), '.gemini-profiles', profile);
+    return path_1.default.join(os_1.default.homedir(), '.gemini-profiles', effectiveProfile);
 }
 function getAppDataDirForProfile(profileId, explicitGeminiDir) {
     const gDir = getGeminiDirForProfile(profileId, explicitGeminiDir) || path_1.default.join(os_1.default.homedir(), '.gemini');
@@ -199,10 +307,11 @@ function isGeminiProfileReady(profileId) {
     if (profile === null) {
         return false;
     }
-    if (!profile) {
+    const defaultIsolated = !profile && isDefaultProfileIsolated();
+    if (!profile && !defaultIsolated) {
         return true;
     }
-    const profileDir = getGeminiDirForProfile(profile);
+    const profileDir = getGeminiDirForProfile(profile || 'default');
     try {
         return fs.statSync(profileDir).isDirectory() && fs.readdirSync(profileDir).length > 0;
     }
@@ -293,8 +402,9 @@ function removeStaleActivePortFile(activePortFile) {
 }
 function getLsLogPath(profileId) {
     const prof = profileId !== undefined ? sanitizeProfileId(profileId) : getActiveProfileName();
-    const fileName = prof
-        ? constants_1.LS_LOG_FILE_NAME.replace(/(\.[^.]+)?$/, `_${prof}$1`)
+    const effectiveProf = prof || (isDefaultProfileIsolated() ? 'default' : '');
+    const fileName = effectiveProf
+        ? constants_1.LS_LOG_FILE_NAME.replace(/(\.[^.]+)?$/, `_${effectiveProf}$1`)
         : constants_1.LS_LOG_FILE_NAME;
     return path_1.default.join(electron_1.app.getPath('logs'), fileName);
 }

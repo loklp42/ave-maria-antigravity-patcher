@@ -97,27 +97,95 @@ function buildSharedThemeScript(baseUrl, token = "") {
         hiddenIds: [],
     };
 
-    const EMAIL_MASK_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/g;
-    const WIN_PATH_MASK_RE = /([A-Za-z]:[/\\\\]+Users[/\\\\]+)([^\\\\/\\s,;:"'<>|]+)/gi;
-    const UNIX_PATH_MASK_RE = /(\\/(?:home|Users)\\/)([^/\\s,;:"'<>|]+)/g;
+    const EMAIL_MASK_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+(?:\\.[A-Za-z]{2,}|(?:\\.[A-Za-z]?)?(?:\\.\\.\\.|…))/g;
+    const WIN_PATH_MASK_RE = /[A-Za-z]:[/\\\\]+Users[/\\\\]+[^\\\\/\\s,;:"'<>|]+(?: [^\\s\\\\/"'<>|:*?]+){0,2}(?=[/\\\\])|[A-Za-z]:[/\\\\]+Users[/\\\\]+[^\\\\/\\s,;:"'<>|]+/gi;
+    const UNIX_PATH_MASK_RE = /\\/(?:home|Users)\\/[^/\\s,;:"'<>|]+/g;
+    const WIN_PATH_TEST_RE = /[A-Za-z]:[/\\\\]+Users[/\\\\]+[^\\\\/\\s,;:"'<>|]+/i;
+    const UNIX_PATH_TEST_RE = /\\/(?:home|Users)\\/[^/\\s,;:"'<>|]+/;
+    let shellKnownDisplayNames = [];
 
-    function maskSensitiveString(str, maskPaths = themeState.privacyHidePaths) {
-        let out = String(str || "").replace(EMAIL_MASK_RE, "••••@••••");
+    function setShellKnownDisplayNames(accounts) {
+        const out = [];
+        const seen = new Set();
+        if (Array.isArray(accounts)) {
+            for (const a of accounts) {
+                const nm = String(a?.displayName || "").trim();
+                if (nm.length < 3 || nm.length > 80) continue;
+                const low = nm.toLowerCase();
+                if (!seen.has(low)) {
+                    seen.add(low);
+                    out.push(nm);
+                }
+            }
+        }
+        out.sort((a, b) => b.length - a.length);
+        shellKnownDisplayNames = out;
+    }
+
+    function maskEmailString(email) {
+        const s = String(email || "");
+        const at = s.indexOf("@");
+        if (at === -1) return "••••";
+        const local = s.slice(0, at);
+        const domain = s.slice(at + 1);
+        const dot = domain.lastIndexOf(".");
+        const tld = dot > 0 && !domain.endsWith("...") && !domain.endsWith("…") ? domain.slice(dot) : "";
+        const prefix = local.length > 1 ? local[0] : "•";
+        return prefix + "••••@••••" + tld;
+    }
+
+    function maskDisplayNameString(name) {
+        const parts = String(name || "").trim().split(/\\s+/).filter(Boolean);
+        if (!parts.length) return "••••";
+        return parts.map((w) => (w.length > 0 ? w[0] + "••••" : "••••")).join(" ");
+    }
+
+    function maskSensitiveString(str, maskPaths = themeState.privacyHidePaths, extraNames = shellKnownDisplayNames) {
+        let out = String(str || "");
+        if (out.indexOf("@") !== -1) {
+            out = out.replace(EMAIL_MASK_RE, (m) => maskEmailString(m));
+        }
         if (maskPaths) {
             out = out
-                .replace(WIN_PATH_MASK_RE, "$1••••")
-                .replace(UNIX_PATH_MASK_RE, "$1••••");
+                .replace(WIN_PATH_MASK_RE, "~")
+                .replace(UNIX_PATH_MASK_RE, "~");
+        }
+        if (Array.isArray(extraNames) && extraNames.length > 0) {
+            for (let i = 0; i < extraNames.length; i++) {
+                const nm = extraNames[i];
+                const escRe = nm.replace(/[.*+?^$()|[\\]\\\\]/g, "\\\\$&");
+                const maskedNm = maskDisplayNameString(nm);
+                try {
+                    out = out.replace(new RegExp("(?<![\\\\p{L}\\\\p{N}_])" + escRe + "(?![\\\\p{L}\\\\p{N}_])", "giu"), maskedNm);
+                } catch {
+                    out = out.replace(new RegExp(escRe, "gi"), maskedNm);
+                }
+            }
         }
         return out;
     }
 
-    function formatPrivacyValue(raw, isEmailField = false) {
+    function isAccountTitlePrivate(acc, title) {
+        const t = String(title || "").trim();
+        if (!t) return false;
+        if (t.includes("@")) return true;
+        const disp = String(acc?.displayName || "").trim();
+        const cust = String(acc?.customLabel || "").trim();
+        if (disp && !cust) return true;
+        if (disp && t.toLowerCase().includes(disp.toLowerCase())) return true;
+        if (themeState.privacyHidePaths && (WIN_PATH_TEST_RE.test(t) || UNIX_PATH_TEST_RE.test(t))) return true;
+        return false;
+    }
+
+    function formatPrivacyValue(raw, isEmailField = false, isPrivateNameField = false) {
         const str = String(raw || "");
         if (!themeState.privacyMode) return str;
         if (themeState.privacyHideStyle !== "mask") return str;
         let out = maskSensitiveString(str, themeState.privacyHidePaths);
         if (isEmailField && out === str && str.includes("@")) {
-            out = "••••@••••";
+            out = maskEmailString(str);
+        } else if (isPrivateNameField && out === str && str.trim()) {
+            out = maskDisplayNameString(str);
         }
         return out;
     }
@@ -135,10 +203,25 @@ function buildSharedThemeScript(baseUrl, token = "") {
         root.dataset.agyModHeld = active ? "1" : "0";
     }
     if (typeof window.addEventListener === "function") {
-        const onKeyMod = (e) => syncModHeld(Boolean(e && (e.altKey || e.ctrlKey)));
+        const onKeyMod = (e) => syncModHeld(Boolean(e && (e.altKey || e.ctrlKey || e.key === "Alt" || e.key === "Control")));
+        const onKeyUpMod = (e) => syncModHeld(Boolean(e && (e.altKey || e.ctrlKey)));
+        const onPtrMod = (e) => {
+            if (!themeState.privacyMode || themeState.privacyRevealMode !== "modifier") return;
+            syncModHeld(Boolean(e && (e.altKey || e.ctrlKey)));
+        };
         window.addEventListener("keydown", onKeyMod, true);
-        window.addEventListener("keyup", onKeyMod, true);
-        window.addEventListener("blur", () => syncModHeld(false));
+        window.addEventListener("keyup", onKeyUpMod, true);
+        window.addEventListener("pointermove", onPtrMod, { capture: true, passive: true });
+        window.addEventListener("mousemove", onPtrMod, { capture: true, passive: true });
+        window.addEventListener("agy-mod-held", (e) => {
+            if (e && e.detail && e.detail.source === "host") {
+                window.__agyHostModSync = true;
+            }
+            syncModHeld(Boolean(e && e.detail && e.detail.held));
+        });
+        window.addEventListener("blur", () => {
+            if (!window.__agyHostModSync) syncModHeld(false);
+        });
     }
 
     const sysDarkMq = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
@@ -381,7 +464,57 @@ function buildSharedThemeScript(baseUrl, token = "") {
         setShellVar(rs, "--agy-on-solid-accent", tok.onSolidAccent);
         setShellVar(rs, "--agy-on-tinted-accent", tok.onTintedAccent);
         setShellVar(rs, "--agy-accent-text", tok.accentText);
+        setShellVar(rs, "--agy-scrollbar-thumb", tok.scrollbarThumb);
+        setShellVar(rs, "--agy-scrollbar-thumb-hover", tok.scrollbarThumbHover);
         return tok;
+    }
+
+    function buildShellAvatarSrc(acc) {
+        if (!acc || !acc.id || !acc.avatar) return "";
+        const ver = acc.avatarKey || String(acc.avatar).length;
+        return withToken(BASE_URL + "/accounts/avatar/" + encodeURIComponent(acc.id) + "?v=" + encodeURIComponent(ver));
+    }
+
+    function mountShellAvatar(container, acc) {
+        const avSrc = buildShellAvatarSrc(acc);
+        container.innerHTML = "";
+        if (!avSrc) {
+            container.textContent = getInitials(acc);
+            return;
+        }
+        const img = document.createElement("img");
+        img.src = avSrc;
+        img.alt = "";
+        img.addEventListener("error", () => {
+            if (img.parentNode === container) {
+                container.textContent = getInitials(acc);
+            }
+        }, { once: true });
+        container.appendChild(img);
+    }
+
+    function computeShellConfigSig() {
+        return [
+            themeState.lang, themeState.themeMode, themeState.uiContrast,
+            themeState.wallpaperEnabled ? 1 : 0, themeState.staticWallpaperMode ? 1 : 0,
+            themeState.darkUseCustomBg ? 1 : 0, themeState.darkCustomBgHex,
+            themeState.darkUseCustomText ? 1 : 0, themeState.darkCustomTextHex, themeState.darkCustomAccentHex,
+            themeState.lightUseCustomBg ? 1 : 0, themeState.lightCustomBgHex,
+            themeState.lightUseCustomText ? 1 : 0, themeState.lightCustomTextHex, themeState.lightCustomAccentHex,
+            themeState.accentRgb, themeState.tintRgb, themeState.adaptiveAccent ? 1 : 0,
+            themeState.panelAlpha, themeState.panelBlurPx, themeState.dim,
+            themeState.videoBlur, themeState.videoSat, themeState.videoContrast, themeState.videoFit,
+            themeState.fontSizePx, themeState.radiusPx, themeState.uiFontChoice,
+            themeState.reduceBackdropBlur ? 1 : 0, themeState.reduceMotion ? 1 : 0,
+            themeState.privacyMode ? 1 : 0, themeState.privacyRevealMode, themeState.privacyHideStyle, themeState.privacyHidePaths ? 1 : 0,
+            themeState.currentId, themeState.currentIndex, themeState.mediaFilter,
+            themeState.hideMature ? 1 : 0, themeState.hideLowRes ? 1 : 0,
+            (themeState.hiddenIds || []).join(","),
+        ].join("|");
+    }
+
+    function computeAccountsSnapSig(snap) {
+        try { return JSON.stringify(snap || {}); } catch { return ""; }
     }
 
     if (sysDarkMq) {
@@ -408,6 +541,9 @@ function buildSharedThemeScript(baseUrl, token = "") {
     }
 
     function getInitials(acc) {
+        if (themeState.privacyMode && themeState.privacyHideStyle === "mask" && !acc?.customLabel && (acc?.displayName || acc?.email)) {
+            return "••";
+        }
         const s = (acc?.displayName || acc?.customLabel || acc?.email || "A").trim();
         const parts = s.split(/\\s+/);
         return parts.length >= 2 ? (parts[0][0] + parts[1][0]).toUpperCase() : s.slice(0, 2).toUpperCase();
@@ -432,6 +568,46 @@ function buildSharedThemeScript(baseUrl, token = "") {
     `;
 }
 
+function safeInlineJson(val) {
+    try {
+        return JSON.stringify(val ?? null)
+            .replace(/</g, "\\u003c")
+            .replace(/>/g, "\\u003e")
+            .replace(/\u2028/g, "\\u2028")
+            .replace(/\u2029/g, "\\u2029");
+    } catch {
+        return "null";
+    }
+}
+
+function getInitialShellBootstrap() {
+    let cfg = {};
+    let extras = {};
+    let accountsSnap = { activeId: "", viewMode: "picker", openTabOrder: [], accounts: [], platform: process.platform };
+    try {
+        const wp = require("./wallpaperEngine");
+        if (typeof wp.readAppearanceConfig === "function") {
+            const raw = wp.readAppearanceConfig();
+            if (raw && typeof raw === "object") cfg = raw;
+        }
+    } catch {}
+    try {
+        const ex = require("./agyExtras");
+        if (typeof ex.readExtrasConfigSync === "function") {
+            const raw = ex.readExtrasConfigSync();
+            if (raw && typeof raw === "object") extras = raw;
+        }
+    } catch {}
+    try {
+        const acc = require("./agyAccounts");
+        if (typeof acc.getAccountsSnapshot === "function") {
+            const raw = acc.getAccountsSnapshot();
+            if (raw && Array.isArray(raw.accounts)) accountsSnap = raw;
+        }
+    } catch {}
+    return { cfg, extras, accountsSnap };
+}
+
 function getInitialThemeAttr() {
     let attrs = "";
     try {
@@ -452,7 +628,8 @@ function getInitialThemeAttr() {
                 const isLightSurface = effMode === "light";
                 const noBlur = cfg.reduceBackdropBlur ? "1" : "0";
                 const contrast = cfg.uiContrast === "high" ? "high" : "default";
-                attrs += ` data-agy-theme-mode="${effMode}" data-agy-surface="${isLightSurface ? "light" : "dark"}" data-agy-contrast="${contrast}" data-agy-no-blur="${noBlur}"`;
+                const plainBg = cfg.wallpaperEnabled === false ? "1" : "0";
+                attrs += ` data-agy-theme-mode="${effMode}" data-agy-surface="${isLightSurface ? "light" : "dark"}" data-agy-contrast="${contrast}" data-agy-no-blur="${noBlur}" data-agy-plain-bg="${plainBg}"`;
                 const rev = cfg.privacyRevealMode === "never" || cfg.privacyRevealMode === "hover" ? cfg.privacyRevealMode : "modifier";
                 const sty = cfg.privacyHideStyle === "mask" ? "mask" : "blur";
                 const paths = cfg.privacyHidePaths === false ? "0" : "1";
@@ -471,6 +648,7 @@ function getInitialPrivacyAttr() {
 function renderTabBarHtml(port, token = "") {
     const baseUrl = `http://127.0.0.1:${Number(port)}`;
     const privAttr = getInitialThemeAttr();
+    const boot = getInitialShellBootstrap();
     return `<!doctype html>
 <html lang="ru"${privAttr}>
 <head>
@@ -640,19 +818,31 @@ function renderTabBarHtml(port, token = "") {
         object-fit: cover;
         display: block;
     }
-    html[data-agy-privacy="1"][data-agy-privacy-style="blur"] .tab-email {
+    html[data-agy-privacy="1"][data-agy-privacy-style="blur"] .tab-email,
+    html[data-agy-privacy="1"][data-agy-privacy-style="blur"] .tab-private {
         filter: blur(4.5px);
         opacity: 0.78;
+        user-select: none;
         transition: filter 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
     }
+    html[data-agy-privacy="1"][data-agy-privacy-style="blur"][data-agy-privacy-reveal="modifier"] :is(.tab-email, .tab-private) {
+        cursor: help;
+    }
+    html[data-agy-privacy="1"][data-agy-privacy-style="blur"][data-agy-privacy-reveal="hover"] :is(.tab-email, .tab-private) {
+        cursor: pointer;
+    }
     html[data-agy-privacy="1"][data-agy-privacy-style="blur"][data-agy-privacy-reveal="hover"] .tab-email:hover,
-    html[data-agy-privacy="1"][data-agy-privacy-style="blur"][data-agy-privacy-reveal="modifier"][data-agy-mod-held="1"] .tab-email:hover {
+    html[data-agy-privacy="1"][data-agy-privacy-style="blur"][data-agy-privacy-reveal="hover"] .tab-private:hover,
+    html[data-agy-privacy="1"][data-agy-privacy-style="blur"][data-agy-privacy-reveal="modifier"][data-agy-mod-held="1"] .tab-email:hover,
+    html[data-agy-privacy="1"][data-agy-privacy-style="blur"][data-agy-privacy-reveal="modifier"][data-agy-mod-held="1"] .tab-private:hover {
         filter: none;
         opacity: 1;
     }
-    html[data-agy-privacy="1"][data-agy-privacy-style="mask"] .tab-email {
+    html[data-agy-privacy="1"][data-agy-privacy-style="mask"] .tab-email,
+    html[data-agy-privacy="1"][data-agy-privacy-style="mask"] .tab-private {
         letter-spacing: 0.04em;
         opacity: 0.85;
+        user-select: none;
     }
     .tab-meta {
         display: flex;
@@ -800,6 +990,7 @@ function renderTabBarHtml(port, token = "") {
 
     function render() {
         const ru = themeState.lang !== "en";
+        setShellKnownDisplayNames(snapshot.accounts);
         const pickerBtn = document.getElementById("btn-picker");
         const pickerLbl = document.getElementById("lbl-picker");
         const tabsEl = document.getElementById("tabs");
@@ -830,21 +1021,24 @@ function renderTabBarHtml(port, token = "") {
 
             const tab = document.createElement("div");
             tab.className = "tab" + (isActive ? " active" : "");
-            const dispTitle = formatPrivacyValue(title, title.includes("@"));
-            const dispSubEmail = formatPrivacyValue(subEmail, true);
-            const safeTipTitle = getSafePrivacyTip((themeState.privacyMode && title.includes("@")) ? (ru ? "Аккаунт" : "Account") : title);
+            const isEmailTitle = title.includes("@");
+            const isPrivTitle = isAccountTitlePrivate(acc, title);
+            const dispTitle = formatPrivacyValue(title, isEmailTitle, isPrivTitle);
+            const dispSubEmail = formatPrivacyValue(subEmail, true, false);
+            const safeTipTitle = (themeState.privacyMode && isPrivTitle)
+                ? (acc.id === "default" ? (ru ? "Основной аккаунт" : "Primary account") : (ru ? "Аккаунт" : "Account"))
+                : getSafePrivacyTip(title);
             tab.title = safeTipTitle + (!themeState.privacyMode && acc.email ? " (" + acc.email + ")" : "") + (showActiveStatus ? (" — " + st.label) : "");
 
             const av = document.createElement("div");
             av.className = "tab-av";
-            if (acc.avatar) av.innerHTML = '<img src="' + esc(acc.avatar) + '" alt="">';
-            else av.textContent = getInitials(acc);
+            mountShellAvatar(av, acc);
 
             const meta = document.createElement("div");
             meta.className = "tab-meta";
             meta.innerHTML =
                 '<div class="tab-name-row">' +
-                    '<span class="tab-name' + (title.includes("@") ? ' tab-email' : '') + '">' + esc(dispTitle) + '</span>' +
+                    '<span class="tab-name' + (title.includes("@") ? ' tab-email' : (isPrivTitle ? ' tab-private' : '')) + '">' + esc(dispTitle) + '</span>' +
                 '</div>' +
                 '<div class="tab-sub">' +
                     (showActiveStatus ? ('<span class="st-text" style="color:' + st.color + ';">' + esc(st.label) + '</span>' + (subEmail ? '<span>·</span>' : '')) : '') +
@@ -890,6 +1084,17 @@ function renderTabBarHtml(port, token = "") {
         apiFetch("/tabs/show-picker", { method: "POST" }).catch(() => {});
     };
 
+    const INITIAL_CONFIG = ${safeInlineJson(boot.cfg)};
+    const INITIAL_EXTRAS = ${safeInlineJson(boot.extras)};
+    const INITIAL_ACCOUNTS = ${safeInlineJson(boot.accountsSnap)};
+    hydrateTheme(INITIAL_CONFIG, INITIAL_EXTRAS);
+    applySharedThemeVars();
+    if (INITIAL_ACCOUNTS && Array.isArray(INITIAL_ACCOUNTS.accounts)) snapshot = INITIAL_ACCOUNTS;
+    let lastConfigSig = computeShellConfigSig();
+    let lastAccountsSig = computeAccountsSnapSig(snapshot);
+    render();
+    syncBarHeight();
+
     function refreshAll() {
         Promise.all([
             apiFetch("/config").then((r) => r.json()).catch(() => ({})),
@@ -899,10 +1104,23 @@ function renderTabBarHtml(port, token = "") {
         ]).then(([cfg, ex, accRes, fontRes]) => {
             if (fontRes && Array.isArray(fontRes.fonts)) registerShellCustomFonts(fontRes.fonts);
             hydrateTheme(cfg, ex);
-            applySharedThemeVars();
-            syncBarHeight();
-            if (accRes && Array.isArray(accRes.accounts)) snapshot = accRes;
-            render();
+            const nextCfgSig = computeShellConfigSig();
+            let needRender = false;
+            if (nextCfgSig !== lastConfigSig) {
+                lastConfigSig = nextCfgSig;
+                applySharedThemeVars();
+                syncBarHeight();
+                needRender = true;
+            }
+            if (accRes && Array.isArray(accRes.accounts)) {
+                const nextAccSig = computeAccountsSnapSig(accRes);
+                if (nextAccSig !== lastAccountsSig) {
+                    lastAccountsSig = nextAccSig;
+                    snapshot = accRes;
+                    needRender = true;
+                }
+            }
+            if (needRender) render();
         });
     }
 
@@ -920,8 +1138,12 @@ function renderTabBarHtml(port, token = "") {
             try {
                 const data = JSON.parse(ev.data);
                 if (data && Array.isArray(data.accounts)) {
-                    snapshot = data;
-                    render();
+                    const nextAccSig = computeAccountsSnapSig(data);
+                    if (nextAccSig !== lastAccountsSig) {
+                        lastAccountsSig = nextAccSig;
+                        snapshot = data;
+                        render();
+                    }
                 }
             } catch {}
         });
@@ -930,6 +1152,9 @@ function renderTabBarHtml(port, token = "") {
                 const cfg = JSON.parse(ev.data);
                 const prevSig = [themeState.lang, themeState.privacyMode, themeState.privacyHideStyle, themeState.privacyRevealMode, themeState.privacyHidePaths].join("|");
                 hydrateTheme(cfg, null);
+                const nextCfgSig = computeShellConfigSig();
+                if (nextCfgSig === lastConfigSig) return;
+                lastConfigSig = nextCfgSig;
                 applySharedThemeVars();
                 syncBarHeight();
                 const nextSig = [themeState.lang, themeState.privacyMode, themeState.privacyHideStyle, themeState.privacyRevealMode, themeState.privacyHidePaths].join("|");
@@ -941,6 +1166,9 @@ function renderTabBarHtml(port, token = "") {
                 const ex = JSON.parse(ev.data);
                 const prevLang = themeState.lang;
                 hydrateTheme(null, ex);
+                const nextCfgSig = computeShellConfigSig();
+                if (nextCfgSig === lastConfigSig && themeState.lang === prevLang) return;
+                lastConfigSig = nextCfgSig;
                 applySharedThemeVars();
                 if (themeState.lang !== prevLang) render();
             } catch {}
@@ -956,6 +1184,7 @@ function renderTabBarHtml(port, token = "") {
 function renderPickerHtml(port, token = "") {
     const baseUrl = `http://127.0.0.1:${Number(port)}`;
     const privAttr = getInitialThemeAttr();
+    const boot = getInitialShellBootstrap();
     return `<!doctype html>
 <html lang="ru"${privAttr}>
 <head>
@@ -996,6 +1225,8 @@ function renderPickerHtml(port, token = "") {
         --agy-on-solid-accent: #000000;
         --agy-on-tinted-accent: #ffffff;
         --agy-accent-text: #93c5fd;
+        --agy-scrollbar-thumb: rgba(255, 255, 255, 0.18);
+        --agy-scrollbar-thumb-hover: rgba(255, 255, 255, 0.34);
     }
     html[data-agy-surface="light"] {
         --agy-tint-rgb: 250, 251, 254;
@@ -1018,6 +1249,8 @@ function renderPickerHtml(port, token = "") {
         --agy-on-solid-accent: #ffffff;
         --agy-on-tinted-accent: #1e293b;
         --agy-accent-text: #2563eb;
+        --agy-scrollbar-thumb: rgba(15, 23, 42, 0.22);
+        --agy-scrollbar-thumb-hover: rgba(15, 23, 42, 0.38);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -1063,11 +1296,24 @@ function renderPickerHtml(port, token = "") {
         width: 100%;
         height: 100%;
         overflow-y: auto;
+        scrollbar-width: thin;
+        scrollbar-color: var(--agy-scrollbar-thumb) transparent;
+        scrollbar-gutter: stable;
         padding: 28px 32px 44px;
         display: flex;
         flex-direction: column;
         align-items: center;
     }
+    .page::-webkit-scrollbar { width: 6px; height: 6px; }
+    .page::-webkit-scrollbar-track { background: transparent; }
+    .page::-webkit-scrollbar-thumb {
+        background: var(--agy-scrollbar-thumb);
+        border-radius: 999px;
+    }
+    .page::-webkit-scrollbar-thumb:hover {
+        background: var(--agy-scrollbar-thumb-hover);
+    }
+    .page::-webkit-scrollbar-corner { background: transparent; }
     .wrap {
         width: 100%;
         max-width: 1060px;
@@ -1285,20 +1531,30 @@ function renderPickerHtml(port, token = "") {
         transition: filter 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
     }
     html[data-agy-privacy="1"][data-agy-privacy-style="blur"] .ident-email,
-    html[data-agy-privacy="1"][data-agy-privacy-style="blur"] .ident-name.is-email {
+    html[data-agy-privacy="1"][data-agy-privacy-style="blur"] .ident-name.is-email,
+    html[data-agy-privacy="1"][data-agy-privacy-style="blur"] .ident-name.is-private {
         filter: blur(5px);
         opacity: 0.82;
         user-select: none;
     }
+    html[data-agy-privacy="1"][data-agy-privacy-style="blur"][data-agy-privacy-reveal="modifier"] :is(.ident-email, .ident-name.is-email, .ident-name.is-private) {
+        cursor: help;
+    }
+    html[data-agy-privacy="1"][data-agy-privacy-style="blur"][data-agy-privacy-reveal="hover"] :is(.ident-email, .ident-name.is-email, .ident-name.is-private) {
+        cursor: pointer;
+    }
     html[data-agy-privacy="1"][data-agy-privacy-style="blur"][data-agy-privacy-reveal="hover"] .ident-email:hover,
     html[data-agy-privacy="1"][data-agy-privacy-style="blur"][data-agy-privacy-reveal="hover"] .ident-name.is-email:hover,
+    html[data-agy-privacy="1"][data-agy-privacy-style="blur"][data-agy-privacy-reveal="hover"] .ident-name.is-private:hover,
     html[data-agy-privacy="1"][data-agy-privacy-style="blur"][data-agy-privacy-reveal="modifier"][data-agy-mod-held="1"] .ident-email:hover,
-    html[data-agy-privacy="1"][data-agy-privacy-style="blur"][data-agy-privacy-reveal="modifier"][data-agy-mod-held="1"] .ident-name.is-email:hover {
+    html[data-agy-privacy="1"][data-agy-privacy-style="blur"][data-agy-privacy-reveal="modifier"][data-agy-mod-held="1"] .ident-name.is-email:hover,
+    html[data-agy-privacy="1"][data-agy-privacy-style="blur"][data-agy-privacy-reveal="modifier"][data-agy-mod-held="1"] .ident-name.is-private:hover {
         filter: none;
         opacity: 1;
     }
     html[data-agy-privacy="1"][data-agy-privacy-style="mask"] .ident-email,
-    html[data-agy-privacy="1"][data-agy-privacy-style="mask"] .ident-name.is-email {
+    html[data-agy-privacy="1"][data-agy-privacy-style="mask"] .ident-name.is-email,
+    html[data-agy-privacy="1"][data-agy-privacy-style="mask"] .ident-name.is-private {
         letter-spacing: 0.04em;
         opacity: 0.86;
         user-select: none;
@@ -1486,6 +1742,369 @@ function renderPickerHtml(port, token = "") {
         border-color: var(--agy-border);
         color: var(--agy-fg);
     }
+    .net-panel {
+        display: none;
+        flex-direction: column;
+        gap: 12px;
+        padding: 16px 18px;
+        border-radius: var(--agy-radius);
+        background: var(--agy-surface-card);
+        backdrop-filter: blur(var(--agy-panel-blur, 20px));
+        border: 1px solid var(--agy-border);
+        box-shadow: var(--agy-shadow-card);
+    }
+    .net-panel.open { display: flex; }
+    .net-hdr {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+    }
+    .net-title {
+        font-size: 1.02em;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .net-route-pill {
+        font-size: 0.78em;
+        font-weight: 600;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: var(--agy-subtle-bg);
+        border: 1px solid var(--agy-border);
+        color: var(--agy-fg-muted);
+    }
+    .net-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 10px 14px;
+        align-items: end;
+    }
+    .net-field {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        min-width: 0;
+    }
+    .net-field label {
+        font-size: 0.80em;
+        font-weight: 600;
+        color: var(--agy-fg-muted);
+        line-height: 1.25;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .net-select, .net-inp {
+        width: 100%;
+        min-width: 0;
+        height: 2.4em;
+        padding: 0 0.78em;
+        border-radius: var(--agy-radius-sm);
+        border: 1px solid var(--agy-border);
+        background: var(--agy-surface-modal);
+        color: var(--agy-fg);
+        font: inherit;
+        font-size: 0.88em;
+        outline: none;
+        transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+    }
+    .net-select:hover, .net-inp:hover {
+        border-color: var(--agy-border-strong);
+    }
+    .net-select:focus, .net-inp:focus {
+        border-color: rgba(var(--agy-accent-rgb), 0.75);
+        box-shadow: 0 0 0 2px rgba(var(--agy-accent-rgb), 0.18);
+    }
+    .net-select option {
+        background: rgb(var(--agy-tint-rgb, 18, 21, 30));
+        color: var(--agy-fg);
+    }
+    @supports (appearance: base-select) {
+        .net-select,
+        .net-select::picker(select) {
+            appearance: base-select;
+        }
+        .net-select {
+            display: inline-flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            cursor: pointer;
+        }
+        .net-select::picker-icon {
+            color: var(--agy-fg-muted);
+            font-size: 0.78em;
+            transition: transform 0.16s ease, color 0.15s ease;
+        }
+        .net-select:open::picker-icon {
+            transform: rotate(180deg);
+            color: var(--agy-fg);
+        }
+        .net-select::picker(select) {
+            background: var(--agy-surface-popover, rgba(var(--agy-tint-rgb, 14, 17, 24), 0.96));
+            backdrop-filter: blur(22px) saturate(140%);
+            -webkit-backdrop-filter: blur(22px) saturate(140%);
+            border: 1px solid var(--agy-border-strong);
+            border-radius: var(--agy-radius-sm);
+            padding: 4px;
+            margin-top: 5px;
+            box-shadow: var(--agy-shadow-panel, 0 14px 36px rgba(0, 0, 0, 0.48));
+            color: var(--agy-fg);
+            min-width: anchor-size(width);
+        }
+        .net-select option {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 7px 10px;
+            border-radius: calc(var(--agy-radius-sm) * 0.78);
+            background: transparent;
+            color: var(--agy-fg);
+            font-size: 0.94em;
+            cursor: pointer;
+            transition: background 0.12s ease;
+        }
+        .net-select option:hover {
+            background: var(--agy-hover-bg);
+        }
+        .net-select option:checked {
+            background: rgba(var(--agy-accent-rgb), 0.22);
+            color: var(--agy-fg);
+            font-weight: 600;
+        }
+        .net-select option::checkmark {
+            color: var(--agy-accent-text);
+            font-weight: 700;
+        }
+    }
+    /* Custom Glass Select fallback when Chromium < 135 lacks appearance: base-select */
+    .agy-gselect {
+        position: relative;
+        width: 100%;
+        min-width: 0;
+    }
+    .agy-gselect-btn {
+        width: 100%;
+        height: 2.4em;
+        padding: 0 0.78em;
+        border-radius: var(--agy-radius-sm);
+        border: 1px solid var(--agy-border);
+        background: var(--agy-surface-modal);
+        color: var(--agy-fg);
+        font: inherit;
+        font-size: 0.88em;
+        display: inline-flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        cursor: pointer;
+        outline: none;
+        text-align: left;
+        transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+    }
+    .agy-gselect-btn:hover {
+        border-color: var(--agy-border-strong);
+        background: var(--agy-hover-bg);
+    }
+    .agy-gselect-btn:focus-visible,
+    .agy-gselect.open .agy-gselect-btn {
+        border-color: rgba(var(--agy-accent-rgb), 0.75);
+        box-shadow: 0 0 0 2px rgba(var(--agy-accent-rgb), 0.18);
+    }
+    .agy-gselect-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+        flex: 1;
+    }
+    .agy-gselect-chev {
+        flex-shrink: 0;
+        color: var(--agy-fg-muted);
+        transition: transform 0.16s ease, color 0.15s ease;
+    }
+    .agy-gselect.open .agy-gselect-chev {
+        transform: rotate(180deg);
+        color: var(--agy-fg);
+    }
+    .agy-gselect-menu {
+        position: fixed;
+        z-index: 2147483640;
+        display: none;
+        flex-direction: column;
+        gap: 2px;
+        padding: 4px;
+        border-radius: var(--agy-radius-sm);
+        background: var(--agy-surface-popover, rgba(var(--agy-tint-rgb, 14, 17, 24), 0.96));
+        backdrop-filter: blur(22px) saturate(140%);
+        -webkit-backdrop-filter: blur(22px) saturate(140%);
+        border: 1px solid var(--agy-border-strong);
+        box-shadow: var(--agy-shadow-panel, 0 14px 36px rgba(0, 0, 0, 0.48));
+        max-height: 240px;
+        overflow-y: auto;
+    }
+    .agy-gselect-menu.open { display: flex; }
+    .agy-gselect-opt {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        width: 100%;
+        padding: 7px 10px;
+        border: none;
+        border-radius: calc(var(--agy-radius-sm) * 0.75);
+        background: transparent;
+        color: var(--agy-fg);
+        font: inherit;
+        font-size: 0.86em;
+        text-align: left;
+        cursor: pointer;
+        transition: background 0.12s ease;
+    }
+    .agy-gselect-opt:hover,
+    .agy-gselect-opt:focus-visible {
+        background: var(--agy-hover-bg);
+        outline: none;
+    }
+    .agy-gselect-opt[aria-selected="true"] {
+        background: rgba(var(--agy-accent-rgb), 0.22);
+        font-weight: 600;
+    }
+    .agy-gselect-chk {
+        color: var(--agy-accent-text);
+        font-size: 0.9em;
+        flex-shrink: 0;
+        opacity: 0;
+    }
+    .agy-gselect-opt[aria-selected="true"] .agy-gselect-chk {
+        opacity: 1;
+    }
+    .card-proxy-row .agy-gselect {
+        flex: 1 1 130px;
+        min-width: 0;
+    }
+    .card-proxy-row .agy-gselect-btn {
+        height: 2.15em;
+        font-size: 0.82em;
+    }
+    .net-checks {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px 18px;
+        align-items: center;
+    }
+    .net-check {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 0.84em;
+        color: var(--agy-fg);
+        cursor: pointer;
+        user-select: none;
+    }
+    .net-check input[type="checkbox"] {
+        appearance: none;
+        -webkit-appearance: none;
+        width: 16px;
+        height: 16px;
+        flex-shrink: 0;
+        border-radius: 5px;
+        border: 1px solid var(--agy-border-strong);
+        background: var(--agy-surface-modal);
+        cursor: pointer;
+        position: relative;
+        transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+    }
+    .net-check input[type="checkbox"]:hover {
+        border-color: rgba(var(--agy-accent-rgb), 0.75);
+    }
+    .net-check input[type="checkbox"]:checked {
+        background: rgba(var(--agy-accent-rgb), 0.85);
+        border-color: rgba(var(--agy-accent-rgb), 1);
+    }
+    .net-check input[type="checkbox"]:checked::after {
+        content: "";
+        position: absolute;
+        left: 4.5px;
+        top: 1.5px;
+        width: 4.5px;
+        height: 8.5px;
+        border: solid #0b0d12;
+        border-width: 0 2px 2px 0;
+        transform: rotate(45deg);
+    }
+    .net-check input[type="checkbox"]:focus-visible {
+        outline: none;
+        box-shadow: 0 0 0 2px rgba(var(--agy-accent-rgb), 0.32);
+    }
+    .net-foot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding-top: 4px;
+        border-top: 1px solid var(--agy-divider);
+    }
+    .net-adv {
+        border: 1px solid var(--agy-divider);
+        border-radius: var(--agy-radius-sm);
+        background: var(--agy-subtle-bg);
+        padding: 7px 10px;
+    }
+    .net-adv summary {
+        cursor: pointer;
+        font-size: 0.80em;
+        font-weight: 600;
+        color: var(--agy-fg-muted);
+        user-select: none;
+        list-style: none;
+    }
+    .net-adv summary::-webkit-details-marker { display: none; }
+    .net-adv-body {
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+        margin-top: 9px;
+        padding-top: 8px;
+        border-top: 1px solid var(--agy-divider);
+    }
+    .net-test-status {
+        font-size: 0.82em;
+        color: var(--agy-fg-muted);
+        line-height: 1.35;
+    }
+    .net-test-status.ok { color: var(--agy-ok-fg); }
+    .net-test-status.err { color: var(--agy-danger-fg); }
+    .card-proxy-box {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px 11px;
+        border-radius: var(--agy-radius-sm);
+        background: var(--agy-subtle-bg);
+        border: 1px solid var(--agy-border);
+    }
+    .card-proxy-row {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        flex-wrap: wrap;
+    }
+    .card-proxy-row .net-select, .card-proxy-row .net-inp {
+        flex: 1 1 130px;
+        min-width: 0;
+        height: 2.15em;
+        font-size: 0.82em;
+    }
+    .tag-net {
+        color: var(--agy-accent-text);
+        border-color: rgba(var(--agy-accent-rgb), 0.35);
+    }
 </style>
 </head>
 <body>
@@ -1509,7 +2128,56 @@ function renderPickerHtml(port, token = "") {
                         <span id="lbl-add">Добавить аккаунт</span>
                     </button>
                 </form>
+                <button class="btn" id="btn-net" type="button">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                    <span id="lbl-net">Сеть</span>
+                </button>
                 <button class="btn" id="btn-lang" type="button" title="RU / EN">RU</button>
+            </div>
+        </div>
+        <div class="net-panel" id="net-panel">
+            <div class="net-hdr">
+                <div class="net-title">
+                    <span id="net-panel-title">Сеть и прокси</span>
+                    <span class="net-route-pill" id="net-detected-pill">Авто</span>
+                </div>
+                <button class="icon-btn" id="btn-net-close" type="button">✕</button>
+            </div>
+            <div class="net-grid">
+                <div class="net-field">
+                    <label for="net-mode" id="lbl-net-mode">Режим подключения</label>
+                    <select class="net-select" id="net-mode" name="net-mode">
+                        <option value="auto">Авто (Система / VPN)</option>
+                        <option value="dns_ai">DNS-AI (Обход 400 без VPN)</option>
+                        <option value="direct">Напрямую (VPN / TUN)</option>
+                        <option value="custom">Свой прокси (HTTP / SOCKS5)</option>
+                    </select>
+                </div>
+                <div class="net-field" id="net-proxy-wrap">
+                    <label for="net-proxy-url" id="lbl-net-proxy">Адрес прокси (HTTP / SOCKS5)</label>
+                    <input class="net-inp" id="net-proxy-url" type="text" maxlength="512" placeholder="socks5://127.0.0.1:10808 или http://user:pass@host:port">
+                </div>
+            </div>
+            <details class="net-adv" id="net-adv">
+                <summary id="lbl-net-adv">Дополнительные параметры DNS (выкл. по умолчанию)</summary>
+                <div class="net-adv-body">
+                    <div class="net-checks">
+                        <label class="net-check"><input type="checkbox" id="net-bypass400" checked><span id="lbl-net-bypass400">Обход ошибки 400</span></label>
+                        <label class="net-check"><input type="checkbox" id="net-dnsai"><span id="lbl-net-dnsai">Пул DNS-AI</span></label>
+                        <label class="net-check"><input type="checkbox" id="net-dnsrot"><span id="lbl-net-dnsrot">Ротация и сверка</span></label>
+                    </div>
+                    <div class="net-field">
+                        <label for="net-custom-dns" id="lbl-net-custom-dns">Свой DNS (IPv4, DoH https://, DoT tls://)</label>
+                        <input class="net-inp" id="net-custom-dns" type="text" maxlength="512" placeholder="77.88.8.8 https://dns.example.com/dns-query tls://dot.example.com">
+                    </div>
+                </div>
+            </details>
+            <div class="net-foot">
+                <div class="net-test-status" id="net-test-status"></div>
+                <div style="display:flex;gap:8px;align-items:center;">
+                    <button class="btn" id="btn-net-test" type="button">Проверить связь</button>
+                    <button class="btn btn-primary" id="btn-net-save" type="button">Сохранить</button>
+                </div>
             </div>
         </div>
         <div class="banner" id="banner" role="status"><span id="banner-text"></span><div class="banner-bar"><div class="banner-bar-fill"></div></div></div>
@@ -1521,10 +2189,22 @@ function renderPickerHtml(port, token = "") {
     ${buildSharedThemeScript(baseUrl, token)}
 
     let snapshot = { activeId: "", viewMode: "picker", openTabOrder: [], accounts: [] };
+    let netSnap = {
+        config: { enabled: true, mode: "auto", customProxyUrl: "", customProxyRedacted: "" },
+        detectedRoute: { kind: "direct", label: "Direct / VPN", proxyUrl: "" },
+    };
+    let netPanelOpen = false;
+    let netDirty = false;
+    let editingProxyId = null;
+    let proxyDraftMode = "inherit";
+    let proxyDraftUrl = "";
+    let proxyTestMsg = "";
+    let proxyTestOk = null;
     let videosList = [];
     let currentVideoId = "";
     let editingId = null;
     let confirmDelId = null;
+    let confirmDefaultIso = false;
     let deferredAccountsRender = false;
     let busyId = null;
     let isVisible = true;
@@ -1709,6 +2389,8 @@ function renderPickerHtml(port, token = "") {
 
     function openAccount(id) {
         if (busyId) return;
+        confirmDelId = null;
+        confirmDefaultIso = false;
         const ru = themeState.lang !== "en";
         busyId = id;
         showBanner(ru
@@ -1735,8 +2417,255 @@ function renderPickerHtml(port, token = "") {
             });
     }
 
+    function maskPrivacyRouteText(raw) {
+        const s = String(raw || "");
+        if (!themeState.privacyMode) return s;
+        return maskSensitiveString(s, false)
+            .replace(/\\b(?:https?|socks5h?|socks4a?|socks):\\/\\/[^\\s)]+/gi, "•••")
+            .replace(/\\(\\s*(?!Split-Routing\\b)[^)]*?(?:\\d{1,3}(?:\\.\\d{1,3}){3}|:[0-9a-f]{1,4}|[a-z0-9-]+\\.[a-z]{2,})[^)]*\\)/gi, "(•••)")
+            .replace(/\\b\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d+)?\\b/g, "•••.•••")
+            .replace(/\\[[0-9a-f:]+\\](?::\\d+)?/gi, "[•••]");
+    }
+
+    function syncPrivacySensitiveInputs() {
+        const inpType = themeState.privacyMode ? "password" : "text";
+        const pxEl = document.getElementById("net-proxy-url");
+        if (pxEl) pxEl.type = inpType;
+        const cardPxInp = document.querySelector(".card-proxy-box .net-inp");
+        if (cardPxInp) cardPxInp.type = inpType;
+        const pill = document.getElementById("net-detected-pill");
+        if (pill) {
+            const rawLbl = netSnap?.detectedRoute?.label || (themeState.lang !== "en" ? "Авто" : "Auto");
+            pill.textContent = maskPrivacyRouteText(rawLbl);
+        }
+    }
+
+    const supportsBaseSelect = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("appearance", "base-select");
+    let activeGlassSelectClose = null;
+    function closeActiveGlassSelect() {
+        if (typeof activeGlassSelectClose === "function") {
+            const fn = activeGlassSelectClose;
+            activeGlassSelectClose = null;
+            fn();
+        }
+    }
+    document.addEventListener("pointerdown", (e) => {
+        if (!activeGlassSelectClose) return;
+        const t = e.target;
+        if (t && t.closest && (t.closest(".agy-gselect") || t.closest(".agy-gselect-menu"))) return;
+        closeActiveGlassSelect();
+    }, true);
+    window.addEventListener("blur", closeActiveGlassSelect);
+    window.addEventListener("resize", closeActiveGlassSelect);
+
+    function enhanceGlassSelect(sel) {
+        if (!sel || supportsBaseSelect) return null;
+        if (sel._agyGlassSync) {
+            sel._agyGlassSync();
+            return sel._agyGlassSync;
+        }
+        const wrap = document.createElement("div");
+        wrap.className = "agy-gselect";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "agy-gselect-btn";
+        btn.setAttribute("aria-haspopup", "listbox");
+        btn.setAttribute("aria-expanded", "false");
+        const lbl = document.createElement("span");
+        lbl.className = "agy-gselect-label";
+        const chev = document.createElement("span");
+        chev.className = "agy-gselect-chev";
+        chev.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 6 8 10 12 6"/></svg>';
+        btn.append(lbl, chev);
+
+        const menu = document.createElement("div");
+        menu.className = "agy-gselect-menu";
+        menu.setAttribute("role", "listbox");
+        document.body.appendChild(menu);
+
+        sel.style.display = "none";
+        sel.parentNode.insertBefore(wrap, sel);
+        wrap.append(sel, btn);
+
+        const closeMenu = () => {
+            wrap.classList.remove("open");
+            menu.classList.remove("open");
+            btn.setAttribute("aria-expanded", "false");
+            if (activeGlassSelectClose === closeMenu) activeGlassSelectClose = null;
+        };
+        const sync = () => {
+            if (!sel.isConnected) {
+                closeMenu();
+                try { menu.remove(); } catch {}
+                return;
+            }
+            const opts = Array.from(sel.options || []);
+            const current = opts.find((o) => o.value === sel.value) || opts[0];
+            lbl.textContent = current ? current.textContent : "";
+            menu.innerHTML = "";
+            for (const opt of opts) {
+                const item = document.createElement("button");
+                item.type = "button";
+                item.className = "agy-gselect-opt";
+                item.setAttribute("role", "option");
+                item.setAttribute("aria-selected", opt.value === sel.value ? "true" : "false");
+                const txt = document.createElement("span");
+                txt.textContent = opt.textContent;
+                const chk = document.createElement("span");
+                chk.className = "agy-gselect-chk";
+                chk.textContent = "✓";
+                item.append(txt, chk);
+                item.onclick = (e) => {
+                    e.stopPropagation();
+                    const changed = sel.value !== opt.value;
+                    sel.value = opt.value;
+                    sync();
+                    closeMenu();
+                    btn.focus();
+                    if (changed) sel.dispatchEvent(new Event("change", { bubbles: true }));
+                };
+                menu.appendChild(item);
+            }
+        };
+        const openMenu = () => {
+            closeActiveGlassSelect();
+            sync();
+            const r = btn.getBoundingClientRect();
+            menu.style.minWidth = Math.round(r.width) + "px";
+            menu.style.left = Math.round(Math.max(8, Math.min(window.innerWidth - r.width - 8, r.left))) + "px";
+            menu.classList.add("open");
+            const mh = menu.getBoundingClientRect().height || 160;
+            const spaceBelow = window.innerHeight - r.bottom - 10;
+            const top = spaceBelow >= mh || spaceBelow >= r.top ? (r.bottom + 5) : Math.max(8, r.top - mh - 5);
+            menu.style.top = Math.round(top) + "px";
+            wrap.classList.add("open");
+            btn.setAttribute("aria-expanded", "true");
+            activeGlassSelectClose = closeMenu;
+        };
+        btn.onclick = (e) => {
+            e.stopPropagation();
+            if (wrap.classList.contains("open")) closeMenu();
+            else openMenu();
+        };
+        btn.onkeydown = (e) => {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                if (!wrap.classList.contains("open")) openMenu();
+            } else if (e.key === "Escape") {
+                closeMenu();
+            }
+        };
+        sel._agyGlassSync = sync;
+        sel._agyGlassCleanup = () => { closeMenu(); try { menu.remove(); } catch {} };
+        sync();
+        return sync;
+    }
+
+    function setNetPanelLabels(ru) {
+        const setTxt = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = t; };
+        setTxt("lbl-net-mode", ru ? "Режим подключения" : "Connection mode");
+        setTxt("lbl-net-proxy", ru ? "Адрес прокси (HTTP / SOCKS5)" : "Proxy URL (HTTP / SOCKS5)");
+        setTxt("lbl-net-adv", ru ? "Дополнительные параметры DNS (выкл. по умолчанию)" : "Advanced DNS Settings (off by default)");
+        setTxt("lbl-net-bypass400", ru ? "Обход ошибки 400" : "Error 400 bypass");
+        setTxt("lbl-net-dnsai", ru ? "Пул DNS-AI" : "DNS-AI pool");
+        setTxt("lbl-net-dnsrot", ru ? "Ротация и сверка" : "Rotation & verify");
+        setTxt("lbl-net-custom-dns", ru ? "Свой DNS (IPv4, DoH https://, DoT tls://)" : "Custom DNS (IPv4, DoH https://, DoT tls://)");
+        setTxt("btn-net-test", ru ? "Проверить связь" : "Test route");
+        setTxt("btn-net-save", ru ? "Сохранить" : "Save");
+    }
+
+    function renderNetworkPanel(ru) {
+        const panel = document.getElementById("net-panel");
+        if (!panel) return;
+        panel.classList.toggle("open", netPanelOpen);
+        if (!netPanelOpen) closeActiveGlassSelect();
+        const lblNet = document.getElementById("lbl-net");
+        if (lblNet) lblNet.textContent = ru ? "Сеть" : "Network";
+        const btnNet = document.getElementById("btn-net");
+        if (btnNet) {
+            btnNet.removeAttribute("title");
+            btnNet.setAttribute("data-agy-tip", ru ? "Настройки сети, VPN/TUN и обхода 400" : "Network, VPN/TUN & 400 bypass settings");
+        }
+        const btnNetClose = document.getElementById("btn-net-close");
+        if (btnNetClose) {
+            btnNetClose.removeAttribute("title");
+            btnNetClose.setAttribute("data-agy-tip", ru ? "Закрыть" : "Close");
+        }
+        const titleEl = document.getElementById("net-panel-title");
+        if (titleEl) titleEl.textContent = ru ? "Сеть и прокси" : "Network & Proxy";
+        const pill = document.getElementById("net-detected-pill");
+        if (pill) {
+            const rawLbl = netSnap?.detectedRoute?.label || (ru ? "Авто" : "Auto");
+            pill.textContent = maskPrivacyRouteText(rawLbl);
+        }
+        const modeSel = document.getElementById("net-mode");
+        if (modeSel) {
+            const opts = modeSel.options;
+            if (opts[0]) opts[0].textContent = ru ? "Авто (Система / VPN)" : "Auto (System / VPN)";
+            if (opts[1]) opts[1].textContent = ru ? "DNS-AI (Обход 400 без VPN)" : "DNS-AI (400 bypass without VPN)";
+            if (opts[2]) opts[2].textContent = ru ? "Напрямую (VPN / TUN)" : "Direct (VPN / TUN)";
+            if (opts[3]) opts[3].textContent = ru ? "Свой прокси (HTTP / SOCKS5)" : "Custom Proxy (HTTP / SOCKS5)";
+        }
+        setNetPanelLabels(ru);
+
+        const cfg = netSnap?.config || {};
+        const pxInp = document.getElementById("net-proxy-url");
+        const b400El = document.getElementById("net-bypass400");
+        const dnsAiEl = document.getElementById("net-dnsai");
+        const dnsRotEl = document.getElementById("net-dnsrot");
+        const customDnsEl = document.getElementById("net-custom-dns");
+        if (!netDirty) {
+            if (modeSel) {
+                modeSel.value = (cfg.mode === "direct" || cfg.mode === "custom" || cfg.mode === "dns_ai") ? cfg.mode : "auto";
+            }
+            if (pxInp) {
+                pxInp.value = cfg.hasCustomProxyAuth ? "" : (cfg.customProxyUrl || "");
+            }
+            if (b400El) b400El.checked = cfg.bypass400 !== false;
+            if (dnsAiEl) dnsAiEl.checked = cfg.dnsAiEnabled === true;
+            if (dnsRotEl) dnsRotEl.checked = cfg.dnsRotation === true;
+            if (customDnsEl) {
+                customDnsEl.value = Array.isArray(cfg.customDnsServers) ? cfg.customDnsServers.join(" ") : "";
+            }
+        }
+        if (modeSel) enhanceGlassSelect(modeSel);
+        if (pxInp) {
+            if (cfg.hasCustomProxyAuth && cfg.customProxyRedacted) {
+                const savedLbl = maskPrivacyRouteText(cfg.customProxyRedacted);
+                pxInp.placeholder = ru
+                    ? ("Сохранён: " + savedLbl + " (оставьте пустым, чтобы не менять)")
+                    : ("Saved: " + savedLbl + " (leave empty to keep)");
+            } else {
+                pxInp.placeholder = ru ? "socks5://127.0.0.1:10808 или http://user:pass@host:port" : "socks5://127.0.0.1:10808 or http://user:pass@host:port";
+            }
+        }
+        syncPrivacySensitiveInputs();
+        const curMode = modeSel ? modeSel.value : (cfg.mode || "auto");
+        const pxWrap = document.getElementById("net-proxy-wrap");
+        if (pxWrap) pxWrap.style.display = curMode === "custom" ? "" : "none";
+    }
+
+    function readNetworkFormDraft() {
+        const rawUrl = (document.getElementById("net-proxy-url")?.value || "").trim();
+        const mode = document.getElementById("net-mode")?.value || "auto";
+        const rawDns = (document.getElementById("net-custom-dns")?.value || "").trim();
+        const customDnsServers = rawDns ? rawDns.split(/[\s,]+/).filter(Boolean) : [];
+        const checkedDnsAi = document.getElementById("net-dnsai")?.checked === true;
+        return {
+            enabled: true,
+            mode,
+            customProxyUrl: rawUrl,
+            keepExistingProxy: Boolean(!rawUrl && netSnap?.config?.hasCustomProxyAuth),
+            bypass400: document.getElementById("net-bypass400")?.checked ?? true,
+            dnsAiEnabled: mode === "dns_ai" && customDnsServers.length === 0 ? true : checkedDnsAi,
+            dnsRotation: document.getElementById("net-dnsrot")?.checked === true,
+            customDnsServers,
+        };
+    }
+
     function render() {
         const ru = themeState.lang !== "en";
+        setShellKnownDisplayNames(snapshot.accounts);
         document.getElementById("hdr-title").textContent = ru ? "Выбор аккаунта" : "Account Picker";
         document.getElementById("hdr-sub").textContent = ru
             ? "Изолированные профили Google с отдельными тарифами, лимитами и фоновой работой в одном окне"
@@ -1744,8 +2673,13 @@ function renderPickerHtml(port, token = "") {
         document.getElementById("new-label").placeholder = ru ? "Метка нового аккаунта..." : "New account label...";
         document.getElementById("lbl-add").textContent = ru ? "Добавить аккаунт" : "Add account";
         document.getElementById("btn-lang").textContent = ru ? "RU" : "EN";
+        renderNetworkPanel(ru);
 
         const grid = document.getElementById("grid");
+        closeActiveGlassSelect();
+        for (const oldSel of grid.querySelectorAll("select.net-select")) {
+            if (typeof oldSel._agyGlassCleanup === "function") oldSel._agyGlassCleanup();
+        }
         grid.innerHTML = "";
         const list = snapshot.accounts || [];
         const isWin = snapshot.platform === "win32";
@@ -1768,8 +2702,7 @@ function renderPickerHtml(port, token = "") {
 
             const av = document.createElement("div");
             av.className = "av";
-            if (acc.avatar) av.innerHTML = '<img src="' + esc(acc.avatar) + '" alt="">';
-            else av.textContent = getInitials(acc);
+            mountShellAvatar(av, acc);
 
             const ident = document.createElement("div");
             ident.className = "ident";
@@ -1806,11 +2739,14 @@ function renderPickerHtml(port, token = "") {
                 ident.appendChild(inp);
                 setTimeout(() => inp.focus(), 10);
             } else {
-                const dispTitle = formatPrivacyValue(title, title.includes("@"));
-                const rawEmailLine = acc.email || (isDefault ? (isWin ? (ru ? "Основная сессия Windows" : "Primary Windows session") : (ru ? "Основная сессия" : "Primary session")) : (ru ? "Вход в Google при открытии" : "Sign in to Google on open"));
-                const dispEmailLine = formatPrivacyValue(rawEmailLine, Boolean(acc.email));
+                const isEmailTitle = title.includes("@");
+                const isPrivTitle = isAccountTitlePrivate(acc, title);
+                const dispTitle = formatPrivacyValue(title, isEmailTitle, isPrivTitle);
+                const isIso = !isDefault || Boolean(acc.isolated);
+                const rawEmailLine = acc.email || (isDefault && !isIso ? (isWin ? (ru ? "Основная сессия Windows" : "Primary Windows session") : (ru ? "Основная сессия" : "Primary session")) : (ru ? "Вход в Google при открытии" : "Sign in to Google on open"));
+                const dispEmailLine = formatPrivacyValue(rawEmailLine, Boolean(acc.email), false);
                 ident.innerHTML =
-                    '<div class="ident-name' + (title.includes("@") ? ' is-email' : '') + '">' + esc(dispTitle) + '</div>' +
+                    '<div class="ident-name' + (title.includes("@") ? ' is-email' : (isPrivTitle ? ' is-private' : '')) + '">' + esc(dispTitle) + '</div>' +
                     '<div class="ident-email">' + esc(dispEmailLine) + '</div>';
             }
             top.append(av, ident);
@@ -1824,10 +2760,11 @@ function renderPickerHtml(port, token = "") {
             stTag.innerHTML = '<span class="st-sq ' + esc(st.key) + '" style="background:' + esc(st.color) + ';"></span><span>' + esc(st.label) + '</span>';
 
             const isoTag = document.createElement("span");
-            if (isDefault) {
+            const isIsoDefault = Boolean(isDefault && acc.isolated);
+            if (isDefault && !isIsoDefault) {
                 isoTag.className = "tag tag-muted";
                 isoTag.textContent = ru ? "Основной пользователь" : "Primary user";
-            } else if (!isWin) {
+            } else if (!isWin || acc.isolationMode === "legacy") {
                 isoTag.className = "tag tag-muted";
                 isoTag.textContent = ru ? "Изолированный профиль" : "Isolated profile";
             } else if (acc.isolationReady && acc.winUser) {
@@ -1838,6 +2775,20 @@ function renderPickerHtml(port, token = "") {
                 isoTag.textContent = ru ? "Требуется настройка изоляции" : "Needs isolation setup";
             }
             metaRow.append(stTag, isoTag);
+
+            if (acc.proxyMode === "custom" && acc.proxyRedactedUrl) {
+                const pxTag = document.createElement("span");
+                pxTag.className = "tag tag-net";
+                pxTag.textContent = themeState.privacyMode
+                    ? (ru ? "Прокси: скрыт" : "Proxy: hidden")
+                    : ("Proxy: " + acc.proxyRedactedUrl);
+                metaRow.appendChild(pxTag);
+            } else if (acc.proxyMode === "direct") {
+                const pxTag = document.createElement("span");
+                pxTag.className = "tag tag-net";
+                pxTag.textContent = ru ? "Напрямую (VPN)" : "Direct (VPN)";
+                metaRow.appendChild(pxTag);
+            }
 
             // Quotas Box
             const quotasBox = renderQuotas(acc, ru);
@@ -1873,7 +2824,7 @@ function renderPickerHtml(port, token = "") {
                 acts.appendChild(stopBtn);
             }
 
-            if (isWin && !isDefault && acc.isolationReady) {
+            if (isWin && (!isDefault || acc.isolated) && acc.isolationReady && acc.winUser) {
                 const folderBtn = document.createElement("button");
                 folderBtn.className = "icon-btn";
                 folderBtn.title = ru ? "Выдать этому аккаунту доступ к папке проекта" : "Grant project folder access";
@@ -1886,7 +2837,7 @@ function renderPickerHtml(port, token = "") {
                         body: JSON.stringify({ id: acc.id }),
                     }).then((r) => r.json()).then((res) => {
                         if (res?.ok && res.folder) {
-                            showBanner((ru ? "Доступ выдан к папке: " : "Access granted to: ") + res.folder);
+                            showBanner((ru ? "Доступ выдан к папке: " : "Access granted to: ") + getSafePrivacyTip(res.folder));
                         } else if (res && !res.canceled && !res.ok) {
                             showBanner(res.message || (ru ? "Не удалось выдать доступ" : "Could not grant folder access"), true);
                         }
@@ -1895,6 +2846,85 @@ function renderPickerHtml(port, token = "") {
                 acts.appendChild(folderBtn);
             }
 
+            if (isDefault) {
+                const isIsoNow = Boolean(acc.isolated);
+                const isoBtn = document.createElement("button");
+                isoBtn.className = "icon-btn" + (confirmDefaultIso && isIsoNow ? " danger" : "");
+                isoBtn.disabled = Boolean(busyId);
+                isoBtn.title = confirmDefaultIso
+                    ? (isIsoNow
+                        ? (isWin ? (ru ? "Подтвердить возврат в обычный режим (удалит AgyAcc_* и данные партиции)" : "Confirm revert to native mode (removes AgyAcc_* & partition data)") : (ru ? "Подтвердить возврат в обычный режим (удалит данные партиции)" : "Confirm revert to native mode (removes partition data)"))
+                        : (isWin ? (ru ? "Подтвердить запуск в отдельной партиции и AgyAcc_* без доступа к %USERPROFILE%" : "Confirm isolated partition & AgyAcc_* without %USERPROFILE% access") : (ru ? "Подтвердить запуск в отдельной партиции без основного профиля" : "Confirm isolated partition mode")))
+                    : (isIsoNow
+                        ? (ru ? "Вернуть основной профиль в обычный режим" : "Revert primary profile to native mode")
+                        : (isWin ? (ru ? "Включить изолированный режим (отдельная партиция и AgyAcc_* без %USERPROFILE%)" : "Enable isolated mode (separate partition & AgyAcc_* without %USERPROFILE%)") : (ru ? "Включить изолированный режим (отдельная партиция)" : "Enable isolated mode (separate partition)")));
+                isoBtn.innerHTML = confirmDefaultIso
+                    ? (isIsoNow ? (ru ? "Обычный?" : "Native?") : (ru ? "Изолировать?" : "Isolate?"))
+                    : '<svg viewBox="0 0 24 24" width="13" height="13" fill="' + (isIsoNow ? "currentColor" : "none") + '" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
+                isoBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    if (busyId) return;
+                    if (!confirmDefaultIso) {
+                        confirmDelId = null;
+                        confirmDefaultIso = true;
+                        render();
+                        return;
+                    }
+                    confirmDefaultIso = false;
+                    const enableIso = !isIsoNow;
+                    busyId = "default";
+                    showBanner(enableIso
+                        ? (isWin
+                            ? (ru ? "Включение изолированного режима основного профиля (подтвердите UAC)..." : "Enabling isolated mode for primary profile (confirm UAC)...")
+                            : (ru ? "Включение изолированного режима основного профиля..." : "Enabling isolated mode for primary profile..."))
+                        : (isWin
+                            ? (ru ? "Отключение изоляции основного профиля и удаление AgyAcc_* (подтвердите UAC)..." : "Disabling primary profile isolation & removing AgyAcc_* (confirm UAC)...")
+                            : (ru ? "Возврат основного профиля в обычный режим..." : "Reverting primary profile to native mode...")),
+                        false, true);
+                    render();
+                    apiFetch("/accounts/default-isolation", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ enabled: enableIso, purgeData: true }),
+                    }).then((r) => r.json()).then((res) => {
+                        if (!res || !res.ok) {
+                            const msg = res?.error === "uac_cancelled"
+                                ? (ru ? "Запрос UAC отменён — режим основного профиля не изменён." : "UAC prompt cancelled — primary profile mode unchanged.")
+                                : (res?.message || (ru ? "Не удалось изменить режим изоляции" : "Failed to change isolation mode"));
+                            showBanner(msg, true, false);
+                        } else {
+                            showBanner("");
+                        }
+                    }).catch((err) => showBanner(String(err), true, false))
+                      .finally(() => { busyId = null; render(); });
+                };
+                acts.appendChild(isoBtn);
+            }
+
+            const proxyBtn = document.createElement("button");
+            proxyBtn.className = "icon-btn";
+            proxyBtn.title = ru ? "Персональный прокси аккаунта" : "Per-account proxy";
+            proxyBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
+            proxyBtn.onclick = (e) => {
+                e.stopPropagation();
+                confirmDelId = null;
+                confirmDefaultIso = false;
+                editingId = null;
+                if (editingProxyId === acc.id) {
+                    editingProxyId = null;
+                    proxyTestMsg = "";
+                    proxyTestOk = null;
+                } else {
+                    editingProxyId = acc.id;
+                    proxyDraftMode = acc.proxyMode || "inherit";
+                    proxyDraftUrl = acc.hasProxyAuth ? "" : (acc.proxyRedactedUrl || "");
+                    proxyTestMsg = "";
+                    proxyTestOk = null;
+                }
+                render();
+            };
+            acts.appendChild(proxyBtn);
+
             const renBtn = document.createElement("button");
             renBtn.className = "icon-btn";
             renBtn.title = ru ? "Переименовать" : "Rename";
@@ -1902,6 +2932,7 @@ function renderPickerHtml(port, token = "") {
             renBtn.onclick = (e) => {
                 e.stopPropagation();
                 confirmDelId = null;
+                confirmDefaultIso = false;
                 editingId = acc.id;
                 render();
             };
@@ -1917,7 +2948,7 @@ function renderPickerHtml(port, token = "") {
                     : '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
                 delBtn.onclick = (e) => {
                     e.stopPropagation();
-                    if (!confirming) { confirmDelId = acc.id; render(); return; }
+                    if (!confirming) { confirmDefaultIso = false; confirmDelId = acc.id; render(); return; }
                     confirmDelId = null;
                     showBanner(isWin
                         ? (ru ? "Удаление изолированного профиля Windows (подтвердите UAC)..." : "Removing isolated Windows profile (confirm UAC)...")
@@ -1935,7 +2966,140 @@ function renderPickerHtml(port, token = "") {
             }
 
             foot.append(openBtn, acts);
-            card.append(top, metaRow, quotasBox, foot);
+            card.append(top, metaRow);
+
+            if (editingProxyId === acc.id) {
+                const pbox = document.createElement("div");
+                pbox.className = "card-proxy-box";
+                pbox.onclick = (e) => e.stopPropagation();
+
+                const row1 = document.createElement("div");
+                row1.className = "card-proxy-row";
+                const sel = document.createElement("select");
+                sel.className = "net-select";
+                sel.innerHTML =
+                    '<option value="inherit">' + esc(ru ? "Общая сеть" : "Global network") + '</option>' +
+                    '<option value="direct">' + esc(ru ? "Напрямую (VPN)" : "Direct (VPN)") + '</option>' +
+                    '<option value="custom">' + esc(ru ? "Свой прокси" : "Custom proxy") + '</option>';
+                sel.value = proxyDraftMode;
+                const urlInp = document.createElement("input");
+                urlInp.className = "net-inp";
+                urlInp.type = themeState.privacyMode ? "password" : "text";
+                urlInp.maxLength = 512;
+                urlInp.placeholder = (acc.hasProxyAuth && acc.proxyRedactedUrl)
+                    ? (ru
+                        ? ("Сохранён: " + maskPrivacyRouteText(acc.proxyRedactedUrl) + " (пусто — не менять)")
+                        : ("Saved: " + maskPrivacyRouteText(acc.proxyRedactedUrl) + " (empty to keep)"))
+                    : "socks5://user:pass@host:port";
+                urlInp.value = proxyDraftUrl;
+                urlInp.style.display = proxyDraftMode === "custom" ? "" : "none";
+                sel.onchange = () => {
+                    proxyDraftMode = sel.value;
+                    urlInp.style.display = proxyDraftMode === "custom" ? "" : "none";
+                };
+                urlInp.oninput = () => { proxyDraftUrl = urlInp.value; };
+                row1.append(sel, urlInp);
+                enhanceGlassSelect(sel);
+
+                const row2 = document.createElement("div");
+                row2.className = "card-proxy-row";
+                const savePBtn = document.createElement("button");
+                savePBtn.className = "btn btn-primary";
+                savePBtn.style.cssText = "height:2.1em;padding:0 0.7em;font-size:0.80em;";
+                savePBtn.textContent = ru ? "Сохранить" : "Save";
+                savePBtn.onclick = () => {
+                    const trimmedUrl = proxyDraftUrl.trim();
+                    apiFetch("/accounts/proxy", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            id: acc.id,
+                            proxyMode: proxyDraftMode,
+                            proxyUrl: trimmedUrl,
+                            keepExistingUrl: Boolean(!trimmedUrl && acc.hasProxyAuth),
+                        }),
+                    }).then((r) => r.json()).then((res) => {
+                        if (!res || !res.ok) {
+                            proxyTestOk = false;
+                            proxyTestMsg = res?.error === "invalid_proxy_url"
+                                ? (ru ? "Неверный формат прокси (http/https/socks5://host:port)" : "Invalid proxy URL (http/https/socks5://host:port)")
+                                : (res?.error || (ru ? "Ошибка сохранения" : "Save failed"));
+                            render();
+                        } else {
+                            editingProxyId = null;
+                            proxyTestMsg = "";
+                            proxyTestOk = null;
+                            deferredAccountsRender = false;
+                            render();
+                        }
+                    }).catch(() => {});
+                };
+
+                const testPBtn = document.createElement("button");
+                testPBtn.className = "btn";
+                testPBtn.style.cssText = "height:2.1em;padding:0 0.7em;font-size:0.80em;";
+                testPBtn.textContent = ru ? "Тест" : "Test";
+                testPBtn.onclick = () => {
+                    const trimmedUrl = proxyDraftUrl.trim();
+                    proxyTestOk = null;
+                    proxyTestMsg = ru ? "Проверка..." : "Testing...";
+                    render();
+                    apiFetch("/network/test", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            accountId: acc.id,
+                            accountProxy: {
+                                proxyMode: proxyDraftMode,
+                                proxyUrl: trimmedUrl,
+                                keepExistingUrl: Boolean(!trimmedUrl && acc.hasProxyAuth),
+                            },
+                        }),
+                    }).then((r) => r.json()).then((res) => {
+                        if (res && res.ok) {
+                            proxyTestOk = true;
+                            proxyTestMsg = "OK · " + (res.latencyMs || 0) + " ms · " + (res.routeLabel || "");
+                        } else if (res && res.blocked) {
+                            proxyTestOk = false;
+                            proxyTestMsg = (res.statusCode === 403
+                                ? (ru ? "Геоблок (HTTP 403)" : "Geo-blocked (HTTP 403)")
+                                : ((ru ? "Блокировка HTTP " : "Blocked HTTP ") + (res.statusCode || "")))
+                                + " · " + (res.latencyMs || 0) + " ms" + (res.routeLabel ? (" · " + res.routeLabel) : "");
+                        } else {
+                            proxyTestOk = false;
+                            proxyTestMsg = (ru ? "Ошибка: " : "Failed: ") + (res?.error || "unreachable");
+                        }
+                        render();
+                    }).catch((err) => {
+                        proxyTestOk = false;
+                        proxyTestMsg = String(err);
+                        render();
+                    });
+                };
+
+                const cancelPBtn = document.createElement("button");
+                cancelPBtn.className = "btn";
+                cancelPBtn.style.cssText = "height:2.1em;padding:0 0.7em;font-size:0.80em;";
+                cancelPBtn.textContent = ru ? "Отмена" : "Cancel";
+                cancelPBtn.onclick = () => {
+                    editingProxyId = null;
+                    proxyTestMsg = "";
+                    proxyTestOk = null;
+                    deferredAccountsRender = false;
+                    render();
+                };
+                row2.append(savePBtn, testPBtn, cancelPBtn);
+                pbox.append(row1, row2);
+                if (proxyTestMsg) {
+                    const stMsg = document.createElement("div");
+                    stMsg.className = "net-test-status" + (proxyTestOk === true ? " ok" : (proxyTestOk === false ? " err" : ""));
+                    stMsg.textContent = maskPrivacyRouteText(proxyTestMsg);
+                    pbox.appendChild(stMsg);
+                }
+                card.appendChild(pbox);
+            }
+
+            card.append(quotasBox, foot);
 
             if (acc.lastError) {
                 const errEl = document.createElement("div");
@@ -1953,6 +3117,8 @@ function renderPickerHtml(port, token = "") {
         const inp = document.getElementById("new-label");
         const btn = document.getElementById("btn-add");
         if (btn.disabled) return;
+        confirmDelId = null;
+        confirmDefaultIso = false;
         const label = inp.value.trim();
         inp.value = "";
         btn.disabled = true;
@@ -1991,6 +3157,99 @@ function renderPickerHtml(port, token = "") {
             .finally(() => { clearTimeout(slowHint); btn.disabled = false; });
     };
 
+    const btnNetEl = document.getElementById("btn-net");
+    if (btnNetEl) btnNetEl.onclick = () => {
+        netPanelOpen = !netPanelOpen;
+        if (netPanelOpen) {
+            netDirty = false;
+            apiFetch("/network/config").then((r) => r.json()).then((res) => {
+                if (res && res.config) { netSnap = res; renderNetworkPanel(themeState.lang !== "en"); }
+            }).catch(() => {});
+        }
+        renderNetworkPanel(themeState.lang !== "en");
+    };
+    const btnNetCloseEl = document.getElementById("btn-net-close");
+    if (btnNetCloseEl) btnNetCloseEl.onclick = () => {
+        netPanelOpen = false;
+        netDirty = false;
+        renderNetworkPanel(themeState.lang !== "en");
+    };
+    for (const fid of ["net-mode", "net-proxy-url", "net-bypass400", "net-dnsai", "net-dnsrot", "net-custom-dns"]) {
+        const el = document.getElementById(fid);
+        if (!el) continue;
+        el.addEventListener("change", () => { netDirty = true; renderNetworkPanel(themeState.lang !== "en"); });
+        if (el.tagName === "INPUT") {
+            el.addEventListener("input", () => { netDirty = true; });
+        }
+    }
+    const btnNetSaveEl = document.getElementById("btn-net-save");
+    if (btnNetSaveEl) btnNetSaveEl.onclick = () => {
+        const ru = themeState.lang !== "en";
+        const stEl = document.getElementById("net-test-status");
+        const draft = readNetworkFormDraft();
+        apiFetch("/network/config", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(draft),
+        }).then((r) => r.json()).then((res) => {
+            if (!res || !res.ok) {
+                if (stEl) {
+                    stEl.className = "net-test-status err";
+                    stEl.textContent = res?.error === "invalid_proxy_url"
+                        ? (ru ? "Неверный формат прокси (http/https/socks5://host:port)" : "Invalid proxy URL")
+                        : res?.error === "invalid_custom_dns"
+                            ? (ru ? "Неверный DNS (IPv4, https:// или tls://)" : "Invalid DNS (IPv4, https:// or tls://)")
+                            : (ru ? "Не удалось сохранить настройки сети" : "Failed to save network settings");
+                }
+                return;
+            }
+            netSnap = res;
+            netDirty = false;
+            renderNetworkPanel(ru);
+            if (stEl) {
+                stEl.className = "net-test-status ok";
+                stEl.textContent = res.restartRequired
+                    ? (ru
+                        ? "Настройки сети сохранены. Перезапустите открытые вкладки, чтобы активировать мост."
+                        : "Network settings saved. Restart open tabs to activate the bridge.")
+                    : (ru
+                        ? "Настройки сети сохранены и применены мгновенно."
+                        : "Network settings saved and applied immediately.");
+            }
+        }).catch((err) => {
+            if (stEl) { stEl.className = "net-test-status err"; stEl.textContent = String(err); }
+        });
+    };
+    const btnNetTestEl = document.getElementById("btn-net-test");
+    if (btnNetTestEl) btnNetTestEl.onclick = () => {
+        const ru = themeState.lang !== "en";
+        const stEl = document.getElementById("net-test-status");
+        if (stEl) { stEl.className = "net-test-status"; stEl.textContent = ru ? "Проверка маршрута до Google AI..." : "Testing route to Google AI..."; }
+        apiFetch("/network/test", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ accountId: "default", networkConfig: readNetworkFormDraft() }),
+        }).then((r) => r.json()).then((res) => {
+            if (!stEl) return;
+            const lbl = maskPrivacyRouteText(res?.routeLabel || "");
+            if (res && res.ok) {
+                stEl.className = "net-test-status ok";
+                stEl.textContent = (ru ? "Связь есть · " : "Connected · ") + (res.latencyMs || 0) + " ms" + (lbl ? (" · " + lbl) : "");
+            } else if (res && res.blocked) {
+                stEl.className = "net-test-status err";
+                const blk = res.statusCode === 403
+                    ? (ru ? "Доступ ограничен (HTTP 403 — геоблок)" : "Access blocked (HTTP 403 — geo-blocked)")
+                    : ((ru ? "Доступ отклонён (HTTP " : "Access rejected (HTTP ") + (res.statusCode || "?") + ")");
+                stEl.textContent = blk + " · " + (res.latencyMs || 0) + " ms" + (lbl ? (" · " + lbl) : "");
+            } else {
+                stEl.className = "net-test-status err";
+                stEl.textContent = (ru ? "Нет соединения: " : "Connection failed: ") + maskPrivacyRouteText(res?.error || "unreachable");
+            }
+        }).catch((err) => {
+            if (stEl) { stEl.className = "net-test-status err"; stEl.textContent = String(err); }
+        });
+    };
+
     document.getElementById("btn-lang").onclick = () => {
         const next = themeState.lang === "en" ? "ru" : "en";
         themeState.lang = next;
@@ -2009,6 +3268,16 @@ function renderPickerHtml(port, token = "") {
         ]).catch(() => {});
     };
 
+    const INITIAL_CONFIG = ${safeInlineJson(boot.cfg)};
+    const INITIAL_EXTRAS = ${safeInlineJson(boot.extras)};
+    const INITIAL_ACCOUNTS = ${safeInlineJson(boot.accountsSnap)};
+    hydrateTheme(INITIAL_CONFIG, INITIAL_EXTRAS);
+    applySharedThemeVars();
+    if (INITIAL_ACCOUNTS && Array.isArray(INITIAL_ACCOUNTS.accounts)) snapshot = INITIAL_ACCOUNTS;
+    let lastConfigSig = computeShellConfigSig();
+    let lastAccountsSig = computeAccountsSnapSig(snapshot);
+    render();
+
     function refreshAll() {
         Promise.all([
             apiFetch("/config").then((r) => r.json()).catch(() => ({})),
@@ -2016,19 +3285,37 @@ function renderPickerHtml(port, token = "") {
             apiFetch("/list").then((r) => r.json()).catch(() => ({ videos: [] })),
             apiFetch("/accounts/list").then((r) => r.json()).catch(() => null),
             apiFetch("/fonts/list").then((r) => r.json()).catch(() => ({ fonts: [] })),
-        ]).then(([cfg, ex, listData, accRes, fontRes]) => {
+            apiFetch("/network/config").then((r) => r.json()).catch(() => null),
+        ]).then(([cfg, ex, listData, accRes, fontRes, netRes]) => {
+            if (netRes && netRes.config) {
+                netSnap = netRes;
+                if (!netDirty) renderNetworkPanel(themeState.lang !== "en");
+            }
             if (fontRes && Array.isArray(fontRes.fonts)) registerShellCustomFonts(fontRes.fonts);
             hydrateTheme(cfg, ex);
-            applySharedThemeVars();
+            const nextCfgSig = computeShellConfigSig();
+            let needRender = false;
+            if (nextCfgSig !== lastConfigSig) {
+                lastConfigSig = nextCfgSig;
+                applySharedThemeVars();
+                needRender = true;
+            }
             videosList = Array.isArray(listData?.videos) ? listData.videos : [];
             applyWallpaper();
-            if (accRes && Array.isArray(accRes.accounts)) snapshot = accRes;
-            render();
+            if (accRes && Array.isArray(accRes.accounts)) {
+                const nextAccSig = computeAccountsSnapSig(accRes);
+                if (nextAccSig !== lastAccountsSig) {
+                    lastAccountsSig = nextAccSig;
+                    snapshot = accRes;
+                    needRender = true;
+                }
+            }
+            if (needRender && !editingId && !editingProxyId && !confirmDelId && !confirmDefaultIso) render();
         });
     }
 
     refreshAll();
-    setInterval(() => { if (!document.hidden) { if (isVisible && !editingId && !confirmDelId) render(); } }, 30000);
+    setInterval(() => { if (!document.hidden && !confirmDefaultIso && !editingProxyId) { if (isVisible && !editingId && !confirmDelId) render(); } }, 30000);
 
     // Custom tooltips in Picker view (replaces native OS title popups)
     (() => {
@@ -2101,7 +3388,17 @@ function renderPickerHtml(port, token = "") {
         }, true);
         document.addEventListener("pointerdown", hideTip, true);
         window.addEventListener("blur", hideTip);
-        window.addEventListener("keydown", hideTip, true);
+        window.addEventListener("keydown", (e) => {
+            hideTip();
+            if (e.key === "Escape" && !editingId && (confirmDelId || confirmDefaultIso || editingProxyId || netPanelOpen)) {
+                confirmDelId = null;
+                confirmDefaultIso = false;
+                editingProxyId = null;
+                netPanelOpen = false;
+                netDirty = false;
+                render();
+            }
+        }, true);
     })();
 
     try {
@@ -2116,8 +3413,11 @@ function renderPickerHtml(port, token = "") {
             try {
                 const data = JSON.parse(ev.data);
                 if (data && Array.isArray(data.accounts)) {
+                    const nextAccSig = computeAccountsSnapSig(data);
+                    if (nextAccSig === lastAccountsSig) return;
+                    lastAccountsSig = nextAccSig;
                     snapshot = data;
-                    if (editingId || confirmDelId) {
+                    if (editingId || editingProxyId || confirmDelId || confirmDefaultIso) {
                         deferredAccountsRender = true;
                     } else {
                         deferredAccountsRender = false;
@@ -2126,15 +3426,28 @@ function renderPickerHtml(port, token = "") {
                 }
             } catch {}
         });
+        es.addEventListener("network", (ev) => {
+            try {
+                const data = JSON.parse(ev.data);
+                if (data && data.config) {
+                    netSnap = data;
+                    if (!netDirty) renderNetworkPanel(themeState.lang !== "en");
+                }
+            } catch {}
+        });
         es.addEventListener("config", (ev) => {
             try {
                 const cfg = JSON.parse(ev.data);
                 const prevSig = [themeState.lang, themeState.privacyMode, themeState.privacyHideStyle, themeState.privacyRevealMode, themeState.privacyHidePaths].join("|");
                 hydrateTheme(cfg, null);
+                const nextCfgSig = computeShellConfigSig();
+                if (nextCfgSig === lastConfigSig) return;
+                lastConfigSig = nextCfgSig;
                 applySharedThemeVars();
                 applyWallpaper();
                 const nextSig = [themeState.lang, themeState.privacyMode, themeState.privacyHideStyle, themeState.privacyRevealMode, themeState.privacyHidePaths].join("|");
-                if (nextSig !== prevSig && !editingId && !confirmDelId) render();
+                syncPrivacySensitiveInputs();
+                if (nextSig !== prevSig && !editingId && !editingProxyId && !confirmDelId && !confirmDefaultIso) render();
             } catch {}
         });
         es.addEventListener("extras", (ev) => {
@@ -2142,8 +3455,11 @@ function renderPickerHtml(port, token = "") {
                 const ex = JSON.parse(ev.data);
                 const prevLang = themeState.lang;
                 hydrateTheme(null, ex);
+                const nextCfgSig = computeShellConfigSig();
+                if (nextCfgSig === lastConfigSig && themeState.lang === prevLang) return;
+                lastConfigSig = nextCfgSig;
                 applySharedThemeVars();
-                if (themeState.lang !== prevLang) render();
+                if (themeState.lang !== prevLang && !editingId && !editingProxyId && !confirmDelId && !confirmDefaultIso) render();
             } catch {}
         });
         window.addEventListener("pagehide", () => { try { es.close(); } catch {} });

@@ -1,14 +1,14 @@
 --- a/dist/main.js
 +++ b/dist/main.js
-@@ -41,6 +41,7 @@
- const ipcHandlers_1 = require("./ipcHandlers");
+@@ -42,6 +42,7 @@
+ const appChannel_1 = require("./appChannel");
  const cablev2_1 = require("./cablev2");
  const wcvBrowserRegistry_1 = require("./wcvBrowserRegistry");
 +const wcvIpcHandlers_1 = require("./wcvIpcHandlers");
  const fs = __importStar(require("fs"));
  const crypto = __importStar(require("crypto"));
  const readline = __importStar(require("readline"));
-@@ -80,6 +81,23 @@
+@@ -81,6 +82,23 @@
  const previewIpc_1 = require("./computer/previewIpc");
  const captureWindow_1 = require("./browserStream/captureWindow");
  const browserViewerHandler_1 = require("./browserStream/browserViewerHandler");
@@ -17,9 +17,9 @@
 +let wallpaperEngine = null;
 +try { agyAccounts = require("./agyAccounts"); } catch {}
 +try { wallpaperEngine = require("./wallpaperEngine"); } catch {}
-+// Isolate Electron userData ONLY when explicitly launched with --agy-profile=<id> for a separate parallel window
++// Isolate Electron userData when explicitly launched with --agy-profile=<id> (including 'default' in isolated mode)
 +const _agyCliProfile = (electron_1.app?.commandLine?.getSwitchValue?.('agy-profile') || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
-+if (_agyCliProfile && _agyCliProfile !== 'default') {
++if (_agyCliProfile && (_agyCliProfile !== 'default' || (typeof paths_1.isDefaultProfileIsolated === 'function' && (0, paths_1.isDefaultProfileIsolated)()))) {
 +    const _profUserData = path.join(electron_1.app.getPath('appData'), 'Antigravity-Profiles', _agyCliProfile);
 +    try {
 +        fs.mkdirSync(_profUserData, { recursive: true });
@@ -32,7 +32,7 @@
  const gotTheLock = electron_1.app.requestSingleInstanceLock();
  if (!gotTheLock) {
      electron_1.app.quit();
-@@ -209,6 +227,37 @@
+@@ -211,6 +229,37 @@
      if ((0, signInReturn_1.isOAuthSuccessLink)(url, PROTOCOL)) {
          void mendelFlagSync?.refresh();
      }
@@ -70,7 +70,7 @@
      // Deep links can carry auth codes: never to an SSH window.
      const wins = (0, utils_1.getLocalHubWindows)();
      // This block handles deep links when windows are already open.
-@@ -266,7 +315,15 @@
+@@ -268,7 +317,15 @@
          return;
      }
      if (!HEADLESS && hasStartedMainApplication) {
@@ -87,7 +87,25 @@
          electron_1.app.focus({ steal: true });
      }
      if (url) {
-@@ -378,11 +435,47 @@
+@@ -338,6 +395,9 @@
+     (0, webauthn_1.configureSessionWebAuthn)(targetSession);
+     (0, guestPromptController_1.configureSessionPromptPreload)(targetSession);
+ });
++electron_1.app.on('browser-window-blur', () => {
++    try { agyTabManager.resetPrivacyModHeld?.(); } catch {}
++});
+ electron_1.app.on('web-contents-created', (_event, contents) => {
+     // Not SSH or capture sessions: the setup below would undo their hardening
+     // (e.g. re-add the session preloads it removed).
+@@ -349,6 +409,7 @@
+     (0, deviceChooser_1.configureSessionDeviceChooser)(contents.session);
+     (0, webauthn_1.configureSessionWebAuthn)(contents.session);
+     (0, guestPromptController_1.configureSessionPromptPreload)(contents.session);
++    try { agyTabManager.attachPrivacyInputSync?.(contents); } catch {}
+     if (contents.getType() !== 'webview') {
+         return;
+     }
+@@ -380,11 +441,47 @@
      // SSH windows hear only this store's app settings (hosts have their own).
      storageManager = new storage_1.StorageManager(storagePath, settingsService_1.DEFAULTS, hostStores_1.mainStoreScope);
      settingsService = new settingsService_1.SettingsService(storageManager);
@@ -136,7 +154,7 @@
      }
      if (!HEADLESS) {
          sshWindows = new sshWindowRestore_1.SshWindowRestore(path.join(electron_1.app.getPath('userData'), sshWindowRestore_1.SSH_WINDOWS_FILE));
-@@ -421,6 +514,25 @@
+@@ -423,6 +520,25 @@
      electron_1.ipcMain.handle('deep-link:get-stored', (event) => {
          if ((0, remoteWindowSecurity_1.isRemoteContents)(event?.sender)) {
              return null; // Deep links are for local windows only.
@@ -162,7 +180,7 @@
          }
          const link = pendingDeepLink;
          pendingDeepLink = null; // Clear after read
-@@ -543,12 +655,180 @@
+@@ -545,12 +661,180 @@
          // Non-fatal: the app is still usable, the LS just can't drive updates.
          console.error('Failed to start host bridge server:', err.message);
      }
@@ -198,7 +216,7 @@
 +        }
 +    });
 +    if (computerUseOn) {
-+        (0, computer_1.registerComputerUse)({ headless: HEADLESS }); // `computer` actuator
++        (0, computer_1.registerComputerUse)(); // `computer` actuator
 +    }
 +    syncBrowserViewerRegistration(false);
 +    // Desktop multi-account tabbed mode: start directly into single BaseWindow Account Picker (<100ms)
@@ -346,7 +364,7 @@
      try {
          handle = await (0, languageServer_1.startAndMonitorLanguageServer)(targetPort, csrf, {
              headless: HEADLESS,
-@@ -566,29 +846,8 @@
+@@ -568,29 +852,8 @@
                  void (0, browserViewerHandler_1.resetBrowserViewerSessions)();
                  (0, captureWindow_1.disposeCaptureWindow)();
                  mendelFlagSync?.onPortChanged(newPort);
@@ -357,7 +375,7 @@
 -                // Main-process ActuatorService streams follow the LS to its new port.
                  (0, mainClient_1.mainActuatorClientPortChanged)(newPort);
 -                if (!HEADLESS) {
--                    // Hub windows only: the desktop HUD and SSH windows keep their own pages.
+-                    // Hub windows only: aux windows and SSH windows keep their own pages.
 -                    const windows = (0, utils_1.getLocalHubWindows)();
 -                    if (windows.length === 0 && pendingDeepLink !== null) {
 -                        (0, utils_1.createWindow)(`${newBaseUrl}/`, storageManager);
@@ -376,7 +394,7 @@
              },
          });
      }
-@@ -596,136 +855,37 @@
+@@ -598,136 +861,37 @@
          if (isQuitting) {
              return;
          }
@@ -428,7 +446,7 @@
 -    // Main-process ActuatorClient (actuator types hosted by the main process
 -    // register on it); it dials the LS's ActuatorService from here on.
 -    if (computerUseOn) {
--        (0, computer_1.registerComputerUse)({ headless: HEADLESS }); // `computer` actuator
+-        (0, computer_1.registerComputerUse)(); // `computer` actuator
 -    }
 -    syncBrowserViewerRegistration(false);
      (0, mainClient_1.startMainActuatorClient)(handle.port, csrf);
@@ -529,7 +547,7 @@
      openStartupSshWindows();
      // Start checking for app updates.
      (0, updater_1.initAutoUpdater)(HEADLESS, settingsService);
-@@ -785,19 +945,34 @@
+@@ -787,19 +951,34 @@
          (0, captureWindow_1.disposeCaptureWindow)();
          // Persist the focused/open Hub window bounds and full-screen/maximized state
          // before `win.destroy()`, which bypasses the normal `'close'` event.
@@ -567,7 +585,7 @@
          }
          // Tell the LS this process's actuators are going away (GOING_AWAY per
          // actuator type) while it is still up; bounded so quitting never hangs.
-@@ -819,6 +994,7 @@
+@@ -821,6 +1000,7 @@
          ]);
          // Close all active connections and kill the language server in parallel
          await Promise.all([
@@ -575,7 +593,7 @@
              electron_1.session.defaultSession.closeAllConnections().catch((err) => {
                  console.error('Failed to close session connections:', err);
              }),
-@@ -874,9 +1050,6 @@
+@@ -876,9 +1056,6 @@
      // On Mac, re-open a window when the user clicks the dock
      // icon and no windows are open.
      if (!HEADLESS && (0, utils_1.getHubWindows)().length === 0) {

@@ -1,6 +1,6 @@
 --- a/dist/keybindings.js
 +++ b/dist/keybindings.js
-@@ -22,6 +22,10 @@
+@@ -36,6 +36,10 @@
      };
      hubContents?.on('before-input-event', handleBeforeInput);
      win.once?.('closed', () => {

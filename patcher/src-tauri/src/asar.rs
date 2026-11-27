@@ -124,6 +124,11 @@ pub fn atomic_copy_file(src: &Path, dst: &Path) -> Result<(), String> {
 
 /// Atomically writes `data` to `dst` via sibling `.tmp` + `sync_all()` + `atomic_replace_with_retry`.
 pub fn atomic_write_bytes(dst: &Path, data: &[u8]) -> Result<(), String> {
+    atomic_write_bytes_with_mode(dst, data, 0o644)
+}
+
+/// Atomically writes `data` to `dst` setting `unix_mode` on the temp file BEFORE rename (no race window).
+pub fn atomic_write_bytes_with_mode(dst: &Path, data: &[u8], _unix_mode: u32) -> Result<(), String> {
     if let Some(parent) = dst.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)
@@ -133,20 +138,31 @@ pub fn atomic_write_bytes(dst: &Path, data: &[u8]) -> Result<(), String> {
     let tmp_path = unique_tmp_path(dst, "write.tmp");
     let mut guard = TmpFileGuard::new(tmp_path.clone());
     {
+        #[cfg(unix)]
+        let mut file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(_unix_mode)
+                .open(&tmp_path)
+                .map_err(|e| format!("Не удалось создать временный файл {}: {e}", tmp_path.display()))?
+        };
+        #[cfg(not(unix))]
         let mut file = File::create(&tmp_path)
             .map_err(|e| format!("Не удалось создать временный файл {}: {e}", tmp_path.display()))?;
         file.write_all(data)
             .map_err(|e| format!("Ошибка записи {}: {e}", tmp_path.display()))?;
         file.sync_all()
             .map_err(|e| format!("Ошибка sync_all {}: {e}", tmp_path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = file.set_permissions(fs::Permissions::from_mode(_unix_mode));
+        }
     }
     atomic_replace_with_retry(&tmp_path, dst)?;
     guard.disarm();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(dst, fs::Permissions::from_mode(0o644));
-    }
     Ok(())
 }
 

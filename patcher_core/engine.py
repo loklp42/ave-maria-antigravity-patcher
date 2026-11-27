@@ -563,6 +563,7 @@ def _merge_json_file(
     path: str,
     updates: Dict[str, Any],
     defaults_if_missing: Optional[Dict[str, Any]] = None,
+    unix_mode: int = 0o644,
 ):
     data: Dict[str, Any] = {}
     if os.path.exists(path):
@@ -575,7 +576,9 @@ def _merge_json_file(
         except Exception:
             try:
                 corrupt_path = path + ".corrupt"
-                shutil.copy2(path, corrupt_path)
+                with open(path, "rb") as rf:
+                    raw = rf.read()
+                atomic_write_bytes(corrupt_path, raw, unix_mode=unix_mode)
                 _chown_if_sudo(corrupt_path)
             except OSError:
                 pass
@@ -586,7 +589,7 @@ def _merge_json_file(
                 data[k] = v
     data.update(updates)
     payload = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
-    atomic_write_bytes(path, payload)
+    atomic_write_bytes(path, payload, unix_mode=unix_mode)
     _chown_if_sudo(path)
 
 
@@ -781,6 +784,23 @@ class PatchEngine:
             defaults_if_missing=appearance_defaults,
         )
 
+        net_updates: Dict[str, Any] = {
+            "enabled": bool(mods.get("smartNetwork", True)),
+            "bypass400": bool(mods.get("bypass400", True)),
+            "loginUnlock": bool(mods.get("loginUnlock", True)),
+        }
+        net_defaults: Dict[str, Any] = {
+            "mode": "auto",
+            "dnsAiEnabled": False,
+            "dnsRotation": False,
+        }
+        _merge_json_file(
+            os.path.join(config_dir, "agy_network.json"),
+            net_updates,
+            defaults_if_missing=net_defaults,
+            unix_mode=0o600,
+        )
+
     def _is_valid_stock_asar(self, path: str) -> bool:
         if not os.path.exists(path):
             return False
@@ -880,6 +900,7 @@ class PatchEngine:
                 "context": True,
                 "i18n": True,
                 "accounts": True,
+                "smartNetwork": True,
             }
 
             if needs_elevation:

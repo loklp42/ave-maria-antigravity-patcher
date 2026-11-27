@@ -39,6 +39,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const electron_1 = require("electron");
 const main_1 = __importDefault(require("electron-log/main"));
 const ipcHandlers_1 = require("./ipcHandlers");
+const appChannel_1 = require("./appChannel");
 const cablev2_1 = require("./cablev2");
 const wcvBrowserRegistry_1 = require("./wcvBrowserRegistry");
 const wcvIpcHandlers_1 = require("./wcvIpcHandlers");
@@ -86,9 +87,9 @@ let agyAccounts = null;
 let wallpaperEngine = null;
 try { agyAccounts = require("./agyAccounts"); } catch {}
 try { wallpaperEngine = require("./wallpaperEngine"); } catch {}
-// Isolate Electron userData ONLY when explicitly launched with --agy-profile=<id> for a separate parallel window
+// Isolate Electron userData when explicitly launched with --agy-profile=<id> (including 'default' in isolated mode)
 const _agyCliProfile = (electron_1.app?.commandLine?.getSwitchValue?.('agy-profile') || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
-if (_agyCliProfile && _agyCliProfile !== 'default') {
+if (_agyCliProfile && (_agyCliProfile !== 'default' || (typeof paths_1.isDefaultProfileIsolated === 'function' && (0, paths_1.isDefaultProfileIsolated)()))) {
     const _profUserData = path.join(electron_1.app.getPath('appData'), 'Antigravity-Profiles', _agyCliProfile);
     try {
         fs.mkdirSync(_profUserData, { recursive: true });
@@ -128,7 +129,7 @@ let sshWindows;
 const HEADLESS = process.env.ELECTRON_OZONE_PLATFORM_HINT === 'headless';
 // When set, skip LS startup and load this URL directly (for dev iteration).
 const DEV_URL = process.env.DEV_URL;
-const IS_INSIDERS = electron_1.app.getName().toLowerCase().includes('insiders');
+const IS_INSIDERS = (0, appChannel_1.isInsidersBuild)();
 // WSL distro to provision and launch the LS in (Windows only, '' = local).
 // Precedence: --wsl-distro switch (empty value forces local) >
 // ANTIGRAVITY_WSL_DISTRO env var > distro persisted from the last session.
@@ -173,9 +174,10 @@ electron_1.app.commandLine.appendSwitch('disable-features', 'FedCm');
 const disabledFeatures = electron_1.app.commandLine.getSwitchValue('disable-features');
 electron_1.app.commandLine.appendSwitch('disable-features', [disabledFeatures, 'CalculateNativeWinOcclusion'].filter(Boolean).join(','));
 electron_1.app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
-// Computer use (macOS): only with the `enable-agy-hub-cua-macos` override, or
-// AGY_ENABLE_CUA=1 in an unpackaged build (src/computer/gate.ts). Off, the Hub
-// sets no loopback WebRTC switch, registers no actuator and starts no helper.
+// Computer use (macOS 14+): the `enable-agy-hub-cua-macos` override, else that
+// Mendel flag as cached by mendelFlagSync last run, or AGY_ENABLE_CUA=1 in an
+// unpackaged build (src/computer/gate.ts). Off, the Hub sets no loopback WebRTC
+// switch, registers no actuator and starts no helper.
 const computerUseOn = (0, computer_1.computerUseEnabledAtStartup)();
 if (computerUseOn) {
     // The computer pane's loopback-only WebRTC preview (P3-1); before ready.
@@ -393,6 +395,9 @@ electron_1.app.on('session-created', (targetSession) => {
     (0, webauthn_1.configureSessionWebAuthn)(targetSession);
     (0, guestPromptController_1.configureSessionPromptPreload)(targetSession);
 });
+electron_1.app.on('browser-window-blur', () => {
+    try { agyTabManager.resetPrivacyModHeld?.(); } catch {}
+});
 electron_1.app.on('web-contents-created', (_event, contents) => {
     // Not SSH or capture sessions: the setup below would undo their hardening
     // (e.g. re-add the session preloads it removed).
@@ -404,6 +409,7 @@ electron_1.app.on('web-contents-created', (_event, contents) => {
     (0, deviceChooser_1.configureSessionDeviceChooser)(contents.session);
     (0, webauthn_1.configureSessionWebAuthn)(contents.session);
     (0, guestPromptController_1.configureSessionPromptPreload)(contents.session);
+    try { agyTabManager.attachPrivacyInputSync?.(contents); } catch {}
     if (contents.getType() !== 'webview') {
         return;
     }
@@ -687,7 +693,7 @@ electron_1.app
         }
     });
     if (computerUseOn) {
-        (0, computer_1.registerComputerUse)({ headless: HEADLESS }); // `computer` actuator
+        (0, computer_1.registerComputerUse)(); // `computer` actuator
     }
     syncBrowserViewerRegistration(false);
     // Desktop multi-account tabbed mode: start directly into single BaseWindow Account Picker (<100ms)

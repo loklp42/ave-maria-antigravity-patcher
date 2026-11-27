@@ -40,6 +40,7 @@ let _pendingActivationSeq = 0;
 let _tabOrder = [];
 let _onActiveLsChanged = null;
 let _lastOverlaySymbolColor = "#f1f5f9";
+let _lastCurtainColor = "";
 let _isQuitting = false;
 let _detachResizeListeners = null;
 let _proxyRefreshTimer = null;
@@ -134,6 +135,136 @@ const bumpTabOpSeq = (id) => {
     return n;
 };
 let _creatingWindowPromise = null;
+let _privacyModHeld = false;
+let _bareAltPending = false;
+const _attachedPrivacyInputWcs = new WeakSet();
+
+function isPrivacyModifierRevealEnabled() {
+    try {
+        const cfg = getWallpaperEngine().readAppearanceConfig?.() || {};
+        if (!cfg.privacyMode) return false;
+        const rev = cfg.privacyRevealMode || "modifier";
+        return rev === "modifier";
+    } catch {
+        return false;
+    }
+}
+
+function getAllPrivacyTargetWebContents() {
+    const out = [];
+    const seen = new Set();
+    const push = (wc) => {
+        if (wc && !wc.isDestroyed?.() && !seen.has(wc)) {
+            seen.add(wc);
+            out.push(wc);
+        }
+    };
+    push(_tabBarView?.webContents);
+    push(_pickerView?.webContents);
+    for (const tab of _tabs.values()) {
+        if (!tab.destroyed) push(tab.view?.webContents);
+    }
+    if (!hasMainWindow()) {
+        try {
+            const wins = utils.getLocalHubWindows?.() || [];
+            for (const w of wins) {
+                const hubWcs = utils.getAllHubWebContents?.(w) || [];
+                for (const wc of hubWcs) push(wc);
+            }
+        } catch {}
+    }
+    return out;
+}
+
+function broadcastPrivacyModHeld(held, targetWc = null) {
+    const active = Boolean(held);
+    const js = `try{window.__agyHostModSync=true;window.dispatchEvent(new CustomEvent("agy-mod-held",{detail:{held:${active},source:"host"}}));}catch{}`;
+    const targets = targetWc ? [targetWc] : getAllPrivacyTargetWebContents();
+    for (const wc of targets) {
+        if (!wc || wc.isDestroyed?.()) continue;
+        try {
+            const res = wc.executeJavaScript?.(js, true);
+            if (res && typeof res.catch === "function") res.catch(() => {});
+        } catch {}
+    }
+}
+
+function setPrivacyModHeld(nextHeld) {
+    const next = Boolean(nextHeld) && isPrivacyModifierRevealEnabled();
+    if (next === _privacyModHeld) return _privacyModHeld;
+    _privacyModHeld = next;
+    broadcastPrivacyModHeld(_privacyModHeld);
+    return _privacyModHeld;
+}
+
+function resetPrivacyModHeld() {
+    _bareAltPending = false;
+    if (_privacyModHeld) {
+        _privacyModHeld = false;
+        broadcastPrivacyModHeld(false);
+    }
+}
+
+function syncPrivacyInputState() {
+    if (!isPrivacyModifierRevealEnabled()) {
+        resetPrivacyModHeld();
+    }
+}
+
+function attachPrivacyInputSync(wc) {
+    if (!wc || typeof wc.on !== "function" || wc.isDestroyed?.()) return;
+    if (_attachedPrivacyInputWcs.has(wc)) return;
+    _attachedPrivacyInputWcs.add(wc);
+
+    const onBeforeInput = (event, input) => {
+        if (!input || typeof input !== "object") return;
+        const type = String(input.type || "");
+        const key = String(input.key || "");
+        const isAltKey = key === "Alt" || key === "AltGraph";
+        const isCtrlKey = key === "Control";
+        const isModifierOnly = isAltKey || isCtrlKey || key === "Shift" || key === "Meta";
+        const modActiveNow = isPrivacyModifierRevealEnabled();
+
+        if (!modActiveNow) {
+            _bareAltPending = false;
+            if (_privacyModHeld) {
+                _privacyModHeld = false;
+                broadcastPrivacyModHeld(false);
+            }
+            return;
+        }
+
+        if (type === "keyDown" || type === "rawKeyDown") {
+            if (isAltKey && !input.control && !input.shift && !input.meta) {
+                _bareAltPending = true;
+            } else if (!isModifierOnly) {
+                _bareAltPending = false;
+            }
+            const held = Boolean(input.alt || input.control || isAltKey || isCtrlKey);
+            if (held) {
+                setPrivacyModHeld(true);
+            } else if (_privacyModHeld && !isModifierOnly) {
+                setPrivacyModHeld(false);
+            }
+        } else if (type === "keyUp") {
+            if (isAltKey && _bareAltPending && process.platform === "win32") {
+                _bareAltPending = false;
+                try { event?.preventDefault?.(); } catch {}
+            } else if (isAltKey) {
+                _bareAltPending = false;
+            }
+            const stillHeld = isAltKey
+                ? Boolean(input.control)
+                : (isCtrlKey ? Boolean(input.alt) : Boolean(input.alt || input.control));
+            setPrivacyModHeld(stillHeld);
+        }
+    };
+
+    wc.on("before-input-event", onBeforeInput);
+    wc.once?.("destroyed", () => {
+        try { wc.off?.("before-input-event", onBeforeInput); } catch {}
+    });
+}
 
 function safeCloseView(view, hostContentView) {
     if (!view) return;
@@ -167,6 +298,10 @@ function teardownAllViews(opts = {}) {
         clearInterval(_proxyRefreshTimer);
         _proxyRefreshTimer = null;
     }
+    if (isQuit && typeof _netConfigUnsub === "function") {
+        try { _netConfigUnsub(); } catch {}
+        _netConfigUnsub = null;
+    }
 
     const win = _mainWin;
     let hostContentView = null;
@@ -186,6 +321,8 @@ function teardownAllViews(opts = {}) {
     _tabBarView = null;
     _pickerView = null;
     _curtainView = null;
+    _privacyModHeld = false;
+    _bareAltPending = false;
     if (!opts.keepMainWinRef) {
         _mainWin = null;
     }
@@ -360,6 +497,59 @@ function resolveOverlaySymbolColor() {
     return "#f1f5f9";
 }
 
+function resolveCurtainColor() {
+    try {
+        const cfg = getWallpaperEngine().readAppearanceConfig?.() || {};
+        const rawMode = String(cfg.themeMode || "dark").toLowerCase();
+        let effMode = rawMode === "light" || rawMode === "dark" ? rawMode : "dark";
+        if (rawMode === "system") {
+            const { nativeTheme } = electron;
+            if (nativeTheme && typeof nativeTheme.shouldUseDarkColors === "boolean") {
+                effMode = nativeTheme.shouldUseDarkColors ? "dark" : "light";
+            }
+        }
+        const isLight = effMode === "light";
+        const useBg = isLight
+            ? (typeof cfg.lightUseCustomBg === "boolean" ? cfg.lightUseCustomBg : Boolean(cfg.useCustomBg))
+            : (typeof cfg.darkUseCustomBg === "boolean" ? cfg.darkUseCustomBg : Boolean(cfg.useCustomBg));
+        const customHex = isLight
+            ? (cfg.lightCustomBgHex || cfg.customBgHex || "")
+            : (cfg.darkCustomBgHex || cfg.customBgHex || "");
+        if (useBg && typeof customHex === "string" && /^#[0-9a-fA-F]{6}$/.test(customHex.trim())) {
+            return customHex.trim().toLowerCase();
+        }
+        return isLight ? "#fafbfe" : "#0c0e14";
+    } catch {}
+    try {
+        return utils.getHubCurtainColor?.(_mainWin) || "#0c0e14";
+    } catch {
+        return "#0c0e14";
+    }
+}
+
+function updateThemeChrome() {
+    updateTitleBarOverlay();
+    if (!hasMainWindow()) return;
+    const nextColor = resolveCurtainColor();
+    if (!nextColor || nextColor === _lastCurtainColor) return;
+    _lastCurtainColor = nextColor;
+    try { _mainWin.setBackgroundColor?.(nextColor); } catch {}
+    if (_curtainView && !_curtainView.webContents?.isDestroyed?.()) {
+        try { _curtainView.setBackgroundColor?.(nextColor); } catch {}
+        try {
+            if (typeof utils.buildHubCurtainDataUrl === "function") {
+                void Promise.resolve(_curtainView.webContents.loadURL(utils.buildHubCurtainDataUrl(nextColor))).catch(() => {});
+            }
+        } catch {}
+    }
+    if (_pickerView && !_pickerView.webContents?.isDestroyed?.()) {
+        try { _pickerView.setBackgroundColor?.(nextColor); } catch {}
+    }
+    if (_tabBarView && !_tabBarView.webContents?.isDestroyed?.()) {
+        try { _tabBarView.setBackgroundColor?.(nextColor); } catch {}
+    }
+}
+
 function updateTitleBarOverlay(symbolColor) {
     if (!hasMainWindow() || utils.isMacOS()) return;
     if (symbolColor) _lastOverlaySymbolColor = symbolColor;
@@ -399,13 +589,35 @@ function setTabBarVisible(visible) {
     return _tabBarVisible;
 }
 
-function sanitizeTitleTextForPrivacy(str, hidePaths) {
+function maskTitleEmail(email) {
+    const s = String(email || "");
+    const at = s.indexOf("@");
+    if (at === -1) return "••••";
+    const local = s.slice(0, at);
+    const domain = s.slice(at + 1);
+    const dot = domain.lastIndexOf(".");
+    const tld = dot > 0 ? domain.slice(dot) : "";
+    return (local.length > 1 ? local[0] : "•") + "••••@••••" + tld;
+}
+
+function sanitizeTitleTextForPrivacy(str, hidePaths, extraNames = []) {
     let out = String(str || "");
-    out = out.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "••••@••••");
+    out = out.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+(?:\.[A-Za-z]{2,}|\.[A-Za-z]?(?:\.\.\.|…))/g, (m) => maskTitleEmail(m));
+    if (Array.isArray(extraNames) && extraNames.length > 0) {
+        const sorted = [...extraNames].map((n) => String(n || "").trim()).filter(Boolean).sort((a, b) => b.length - a.length);
+        for (const nm of sorted) {
+            const escRe = nm.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
+            try {
+                out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}_])${escRe}(?![\\p{L}\\p{N}_])`, "giu"), "Account");
+            } catch {
+                out = out.replace(new RegExp(escRe, "gi"), "Account");
+            }
+        }
+    }
     if (hidePaths) {
         out = out
-            .replace(/([A-Za-z]:[/\\]+Users[/\\]+)([^\\/\s,;:"'<>|]+)/gi, "$1••••")
-            .replace(/(\/(?:home|Users)\/)([^/\s,;:"'<>|]+)/g, "$1••••");
+            .replace(/[A-Za-z]:[/\\]+Users[/\\]+[^\\/\s,;:"'<>|]+(?: [^\s\\/"'<>|:*?]+){0,2}(?=[/\\])|[A-Za-z]:[/\\]+Users[/\\]+[^\\/\s,;:"'<>|]+/gi, "~")
+            .replace(/\/(?:home|Users)\/[^/\s,;:"'<>|]+/g, "~");
     }
     return out;
 }
@@ -419,23 +631,41 @@ function updateWindowTitle() {
         privacyMode = Boolean(cfg.privacyMode);
         if (typeof cfg.privacyHidePaths === "boolean") privacyHidePaths = cfg.privacyHidePaths;
     } catch {}
+    const acc = _activeAccountId ? agyAccounts.getAccountById(_activeAccountId) : null;
+    const allDisplayNames = [];
+    try {
+        const list = agyAccounts.loadAccounts?.();
+        if (Array.isArray(list)) {
+            for (const a of list) {
+                if (a?.displayName) allDisplayNames.push(a.displayName);
+            }
+        }
+    } catch {}
+    if (acc?.displayName) allDisplayNames.push(acc.displayName);
+
     let wslBadge = wsl.getActiveWslDistro?.() ? ` (WSL: ${wsl.getActiveWslDistro()})` : "";
-    if (privacyMode && privacyHidePaths && wslBadge) {
-        wslBadge = sanitizeTitleTextForPrivacy(wslBadge, true);
+    if (privacyMode && wslBadge) {
+        wslBadge = sanitizeTitleTextForPrivacy(wslBadge, privacyHidePaths, allDisplayNames);
     }
     const baseName = app.getName();
     if (_viewMode === "picker" || !_activeAccountId) {
         _mainWin.setTitle(`${baseName}${wslBadge}`);
         return;
     }
-    const acc = agyAccounts.getAccountById(_activeAccountId);
-    let label = acc?.customLabel || acc?.displayName || (!privacyMode ? acc?.email : "") || (_activeAccountId === "default" ? "Primary" : _activeAccountId);
-    if (privacyMode && typeof label === "string") {
-        if (label.includes("@")) {
-            label = _activeAccountId === "default" ? "Primary" : "Account";
-        } else if (privacyHidePaths) {
-            label = sanitizeTitleTextForPrivacy(label, true);
+    const fallbackLabel = _activeAccountId === "default" ? "Primary" : (privacyMode ? "Account" : _activeAccountId);
+    let label = "";
+    if (privacyMode) {
+        const custom = typeof acc?.customLabel === "string" ? acc.customLabel.trim() : "";
+        const disp = typeof acc?.displayName === "string" ? acc.displayName.trim() : "";
+        const customIsDisplay = Boolean(custom && disp && custom.toLowerCase() === disp.toLowerCase());
+        if (custom && !customIsDisplay && !custom.includes("@")) {
+            label = sanitizeTitleTextForPrivacy(custom, privacyHidePaths, allDisplayNames).trim();
         }
+        if (!label || label.includes("@")) {
+            label = fallbackLabel;
+        }
+    } else {
+        label = acc?.customLabel || acc?.displayName || acc?.email || fallbackLabel;
     }
     _mainWin.setTitle(`${baseName} — ${label}${wslBadge}`);
 }
@@ -491,9 +721,32 @@ async function waitForWallpaperServerPort(maxWaitMs = 5000) {
     return wp.getLocalServerPort?.() || 0;
 }
 
+function isAccountIsolated(accountId) {
+    const id = String(accountId || "").trim().toLowerCase() || "default";
+    if (id !== "default") return true;
+    try {
+        const acc = agyAccounts.getAccountById?.("default");
+        if (acc && typeof acc.isolated === "boolean") return acc.isolated;
+        if (acc && typeof acc.isolationMode === "string") return acc.isolationMode !== "native";
+    } catch {}
+    try {
+        const pathsMod = require("./paths");
+        if (typeof pathsMod.isDefaultProfileIsolated === "function") {
+            return Boolean(pathsMod.isDefaultProfileIsolated());
+        }
+    } catch {}
+    return false;
+}
+
+function getPartitionForAccount(accountId) {
+    const id = String(accountId || "").trim().toLowerCase() || "default";
+    if (!isAccountIsolated(id)) return undefined;
+    return `persist:agy_${id}`;
+}
+
 function configureAccountSession(accountId) {
-    const isDefault = accountId === "default";
-    const ses = isDefault ? session.defaultSession : session.fromPartition(`persist:agy_${accountId}`);
+    const partition = getPartitionForAccount(accountId);
+    const ses = partition ? session.fromPartition(partition) : session.defaultSession;
     languageServer.setupLocalCertTrustForSession(ses);
     customScheme.registerCustomSchemeHandlersForSession(ses);
     try {
@@ -502,29 +755,105 @@ function configureAccountSession(accountId) {
     return ses;
 }
 
-const ISOLATED_PROXY_BYPASS_RULES = "localhost,127.0.0.1";
-let _winIsolation = null;
+const ISOLATED_PROXY_BYPASS_RULES = "localhost,127.0.0.1,::1,[::1],<local>";
 const _proxiedSessions = new WeakSet();
+let _netConfigUnsub = null;
 
 function getWinIsolation() {
-    if (_winIsolation === null) {
-        try { _winIsolation = require("./agyWinUserIsolation"); } catch { _winIsolation = false; }
+    try { return require("./agyWinUserIsolation"); } catch { return null; }
+}
+
+function needsDefaultSessionBridge(accountId) {
+    const winIso = getWinIsolation();
+    if (!winIso || typeof winIso.ensureAccountNetworkBridge !== "function") return false;
+    try {
+        const acc = agyAccounts.getAccountById?.(accountId);
+        if (acc && (acc.proxyMode === "custom" || acc.proxyMode === "direct")) return true;
+    } catch {}
+    try {
+        const cfg = typeof winIso.loadNetworkConfig === "function" ? winIso.loadNetworkConfig() : null;
+        if (cfg && cfg.enabled !== false) {
+            const hasCustomDns = Array.isArray(cfg.customDnsServers) && cfg.customDnsServers.length > 0;
+            if (
+                cfg.mode === "custom" ||
+                cfg.mode === "direct" ||
+                cfg.mode === "dns_ai" ||
+                cfg.mode === "geodns" ||
+                cfg.geoDnsEnabled ||
+                (cfg.bypass400 !== false && (cfg.dnsAiEnabled === true || hasCustomDns))
+            ) {
+                return true;
+            }
+        }
+    } catch {}
+    return false;
+}
+
+function ensureNetworkConfigSubscription() {
+    const winIso = getWinIsolation();
+    if (!_netConfigUnsub && winIso && typeof winIso.onNetworkConfigChanged === "function") {
+        _netConfigUnsub = winIso.onNetworkConfigChanged(() => {
+            if (!_isQuitting) {
+                void syncAllTabProxies(true);
+            }
+        });
     }
-    return _winIsolation || null;
 }
 
 /**
- * Routes an isolated account session through the Antigravity Unlocker 2 local proxy
- * (loopback LS / local-server traffic bypassed). Reverts to system proxy once the unlocker is off.
- * Also warms the shared proxy cache used by the isolated LS spawn path.
+ * Routes an account session through its per-account Local Loopback Network Bridge
+ * (loopback LS / local-server traffic bypassed). Native defaultSession stays untouched
+ * unless an explicit global or per-account network override is active.
  */
 async function applyAccountSessionProxy(ses, accountId, opts = {}) {
-    if (accountId === "default" || !ses || typeof ses.setProxy !== "function") return null;
+    if (!ses || typeof ses.setProxy !== "function") return null;
+    const isolated = isAccountIsolated(accountId) && ses !== session?.defaultSession;
+    const winIso = getWinIsolation();
+    let useSmartBridge = true;
+    if (winIso) {
+        try {
+            const netCfg = typeof winIso.loadNetworkConfig === "function" ? winIso.loadNetworkConfig() : null;
+            const acc = agyAccounts.getAccountById?.(accountId);
+            const hasAccountOverride = Boolean(acc && (acc.proxyMode === "custom" || acc.proxyMode === "direct"));
+            if (netCfg && netCfg.enabled === false && !hasAccountOverride) {
+                useSmartBridge = false;
+            }
+        } catch {}
+    }
+    if (!isolated) {
+        if (!needsDefaultSessionBridge(accountId)) {
+            if (_proxiedSessions.has(ses)) {
+                try {
+                    await ses.setProxy({ mode: "system" });
+                    _proxiedSessions.delete(ses);
+                } catch {}
+            }
+            return null;
+        }
+    }
     let proxy = null;
-    try { proxy = (await getWinIsolation()?.resolveUnlockerProxy?.(opts)) || null; } catch {}
+    if (useSmartBridge && winIso && typeof winIso.ensureAccountNetworkBridge === "function") {
+        try { proxy = await winIso.ensureAccountNetworkBridge(accountId); } catch {}
+    }
+    if (!proxy && isolated) {
+        try { proxy = (await winIso?.resolveUnlockerProxy?.(opts)) || null; } catch {}
+    }
+    // Chromium session.setProxy proxyRules does not accept user:pass@ credentials;
+    // upgrade to local loopback bridge when fallback upstream proxy carries credentials.
+    if (proxy && proxy.source !== "agy-bridge" && (proxy.username || proxy.password)) {
+        if (winIso && typeof winIso.ensureAccountNetworkBridge === "function") {
+            try {
+                const bridged = await winIso.ensureAccountNetworkBridge(accountId);
+                if (bridged && bridged.url) proxy = bridged;
+            } catch {}
+        }
+    }
     try {
         if (proxy && proxy.url) {
-            await ses.setProxy({ proxyRules: proxy.url, proxyBypassRules: ISOLATED_PROXY_BYPASS_RULES });
+            const safeRuleUrl = (proxy.source !== "agy-bridge" && (proxy.username || proxy.password) && proxy.protocol && proxy.hostPort)
+                ? `${proxy.protocol}://${proxy.hostPort}`
+                : proxy.url;
+            await ses.setProxy({ proxyRules: safeRuleUrl, proxyBypassRules: ISOLATED_PROXY_BYPASS_RULES });
             _proxiedSessions.add(ses);
         } else if (_proxiedSessions.has(ses)) {
             await ses.setProxy({ mode: "system" });
@@ -536,13 +865,51 @@ async function applyAccountSessionProxy(ses, accountId, opts = {}) {
     return proxy;
 }
 
-async function syncAllTabProxies(force = false) {
-    const entries = [..._tabs.entries()].filter(([id, t]) => id !== "default" && t && !t.destroyed && t.session);
-    if (entries.length === 0) return;
-    if (force) {
-        try { await getWinIsolation()?.resolveUnlockerProxy?.({ force: true }); } catch {}
+async function refreshAccountSessionProxy(accountId) {
+    const id = String(accountId || "").trim().toLowerCase() || "default";
+    const tab = _tabs.get(id);
+    if (tab && !tab.destroyed && tab.session) {
+        return applyAccountSessionProxy(tab.session, id, { force: true });
     }
-    await Promise.all(entries.map(([id, t]) => applyAccountSessionProxy(t.session, id)));
+    if (id === "default" && session?.defaultSession) {
+        if (isAccountIsolated("default")) {
+            if (_proxiedSessions.has(session.defaultSession)) {
+                try {
+                    await session.defaultSession.setProxy({ mode: "system" });
+                    _proxiedSessions.delete(session.defaultSession);
+                } catch {}
+            }
+            return null;
+        }
+        return applyAccountSessionProxy(session.defaultSession, "default", { force: true });
+    }
+    return null;
+}
+
+async function syncAllTabProxies(force = false) {
+    ensureNetworkConfigSubscription();
+    const winIso = getWinIsolation();
+    const entries = [..._tabs.entries()].filter(
+        ([, t]) => t && !t.destroyed && t.session
+    );
+    if (force && winIso && typeof winIso.resetUnlockerProxyCache === "function") {
+        winIso.resetUnlockerProxyCache();
+    }
+    const jobs = entries.map(([id, t]) => applyAccountSessionProxy(t.session, id, { force }));
+    if (session?.defaultSession) {
+        if (isAccountIsolated("default")) {
+            if (_proxiedSessions.has(session.defaultSession)) {
+                jobs.push(
+                    Promise.resolve(session.defaultSession.setProxy({ mode: "system" }))
+                        .then(() => { _proxiedSessions.delete(session.defaultSession); })
+                        .catch(() => {})
+                );
+            }
+        } else if (!entries.some(([, t]) => t.session === session.defaultSession)) {
+            jobs.push(applyAccountSessionProxy(session.defaultSession, "default", { force }));
+        }
+    }
+    await Promise.all(jobs);
 }
 
 async function createMainTabWindow(storageManager, options = {}) {
@@ -576,7 +943,8 @@ async function _createMainTabWindowImpl(storageManager, options = {}) {
     const initialWindowState = windowState.resolveInitialWindowState({
         state: options?.initialState,
     });
-    const curtainColor = utils.getHubCurtainColor();
+    const curtainColor = resolveCurtainColor() || utils.getHubCurtainColor();
+    _lastCurtainColor = curtainColor;
     const wslBadge = wsl.getActiveWslDistro?.() ? ` (WSL: ${wsl.getActiveWslDistro()})` : "";
 
     const baseWin = new BaseWindow({
@@ -671,6 +1039,8 @@ async function _createMainTabWindowImpl(storageManager, options = {}) {
     });
     utils.registerWindowWebContents(baseWin, _pickerView.webContents);
     utils.registerWindowWebContents(baseWin, _tabBarView.webContents);
+    attachPrivacyInputSync(_pickerView.webContents);
+    attachPrivacyInputSync(_tabBarView.webContents);
 
     syncAllViewBounds();
 
@@ -680,10 +1050,22 @@ async function _createMainTabWindowImpl(storageManager, options = {}) {
             void syncAllTabProxies(true);
         }
     };
+    const onWindowBlurResetMod = () => resetPrivacyModHeld();
     const hostContentView = baseWin.contentView;
     baseWin.on("resize", onResize);
     baseWin.on("focus", onFocusSyncProxy);
+    baseWin.on("blur", onWindowBlurResetMod);
     hostContentView?.on?.("bounds-changed", onResize);
+    let unsubAccountsTitle = null;
+    try {
+        if (typeof agyAccounts.onAccountsChanged === "function") {
+            unsubAccountsTitle = agyAccounts.onAccountsChanged(() => {
+                if (hasMainWindow()) updateWindowTitle();
+            });
+        }
+    } catch {}
+    ensureNetworkConfigSubscription();
+    void syncAllTabProxies(false);
     if (!_proxyRefreshTimer) {
         _proxyRefreshTimer = setInterval(() => {
             if (!_isQuitting && _tabs.size > 0) {
@@ -694,9 +1076,13 @@ async function _createMainTabWindowImpl(storageManager, options = {}) {
     }
     _detachResizeListeners = () => {
         try {
+            if (typeof unsubAccountsTitle === "function") unsubAccountsTitle();
+        } catch {}
+        try {
             if (!baseWin.isDestroyed?.()) {
                 baseWin.off?.("resize", onResize);
                 baseWin.off?.("focus", onFocusSyncProxy);
+                baseWin.off?.("blur", onWindowBlurResetMod);
                 hostContentView?.off?.("bounds-changed", onResize);
             }
         } catch {}
@@ -732,13 +1118,21 @@ async function _createMainTabWindowImpl(storageManager, options = {}) {
 
     const wpShellToken = getWallpaperEngine().getShellServerToken?.() || getWallpaperEngine().getLocalServerToken?.() || "";
     const tokenQs = wpShellToken ? `?t=${encodeURIComponent(wpShellToken)}` : "";
+    _tabBarView.webContents.on("did-finish-load", () => {
+        if (_privacyModHeld && isPrivacyModifierRevealEnabled()) {
+            broadcastPrivacyModHeld(true, _tabBarView?.webContents);
+        }
+    });
     void _tabBarView.webContents.loadURL(`${shellBase}/shell/tabbar${tokenQs}`).catch(() => {});
     void _pickerView.webContents.loadURL(`${shellBase}/shell/picker${tokenQs}`).catch(() => {});
 
     const initialAccountId = typeof options?.initialAccountId === "string" ? options.initialAccountId.trim() : "";
-    _pickerView.webContents.once("did-finish-load", () => {
+    _pickerView.webContents.on("did-finish-load", () => {
         if (_viewMode !== "picker" && !_pickerView?.webContents?.isDestroyed?.()) {
             notifyTabVisibility(_pickerView.webContents, false);
+        }
+        if (_privacyModHeld && isPrivacyModifierRevealEnabled()) {
+            broadcastPrivacyModHeld(true, _pickerView?.webContents);
         }
     });
     if (initialAccountId) {
@@ -759,24 +1153,23 @@ function showPicker() {
     if (!hasMainWindow()) return false;
     _pendingActivationSeq++;
     _pendingActivationAccountId = "__picker__";
-    // Hide currently active account tab & pause its wallpaper video
-    if (_viewMode === "tab" && _activeAccountId) {
-        const prev = _tabs.get(_activeAccountId);
-        if (prev && !prev.destroyed && prev.view) {
-            prev.view.setVisible(false);
-            notifyTabVisibility(prev.view.webContents, false);
-        }
-    }
-    hideBrowserViewsNotOwnedBy(null);
+    const prevTab = (_viewMode === "tab" && _activeAccountId) ? _tabs.get(_activeAccountId) : null;
     _viewMode = "picker";
+    // Show Picker & align bounds FIRST before hiding the previous tab to prevent any 1-frame curtain flash (FOUC)
     if (_pickerView && !_pickerView.webContents?.isDestroyed?.()) {
+        syncAllViewBounds();
         _pickerView.setVisible(true);
+        ensureTabBarOnTop();
         notifyTabVisibility(_pickerView.webContents, true);
         utils.setActiveHubViewForWindow(_mainWin, _pickerView, _tabBarVisible ? _tabBarHeight : 0);
         utils.setHubSurfaceTransparent?.(_mainWin, false);
         try { _pickerView.webContents.focus(); } catch {}
     }
-    syncAllViewBounds();
+    hideBrowserViewsNotOwnedBy(null);
+    if (prevTab && !prevTab.destroyed && prevTab.view) {
+        prevTab.view.setVisible(false);
+        notifyTabVisibility(prevTab.view.webContents, false);
+    }
     updateWindowTitle();
     agyAccounts.emitAccountsChanged("show-picker");
     return true;
@@ -795,7 +1188,25 @@ function activateTabView(accountId, expectedSeq = null) {
         return false;
     }
 
-    // Hide picker & pause its live wallpaper video
+    _viewMode = "tab";
+    _activeAccountId = accountId;
+    _pendingActivationAccountId = accountId;
+    if (expectedSeq === null) {
+        _pendingActivationSeq++;
+    }
+    tab.activatedOnce = true;
+
+    // Align bounds and reveal target tab BEFORE hiding previous views to prevent 1-frame FOUC flash
+    syncAllViewBounds();
+    tab.view.setVisible(true);
+    ensureTabBarOnTop();
+    utils.setActiveHubViewForWindow(_mainWin, tab.view, _tabBarVisible ? _tabBarHeight : 0);
+    const hasVisibleBrowser = hideBrowserViewsNotOwnedBy(tab.wcId ?? tab.view.webContents.id);
+    utils.setHubSurfaceTransparent?.(_mainWin, hasVisibleBrowser);
+    notifyTabVisibility(tab.view.webContents, true);
+    try { tab.view.webContents.focus(); } catch {}
+
+    // Hide picker & pause its live wallpaper video after target tab is visible
     if (_pickerView && !_pickerView.webContents?.isDestroyed?.()) {
         _pickerView.setVisible(false);
         notifyTabVisibility(_pickerView.webContents, false);
@@ -808,25 +1219,9 @@ function activateTabView(accountId, expectedSeq = null) {
         notifyTabVisibility(other.view.webContents, false);
     }
 
-    _viewMode = "tab";
-    _activeAccountId = accountId;
-    _pendingActivationAccountId = accountId;
-    if (expectedSeq === null) {
-        _pendingActivationSeq++;
-    }
-    tab.activatedOnce = true;
-
-    tab.view.setVisible(true);
-    syncAllViewBounds();
-    utils.setActiveHubViewForWindow(_mainWin, tab.view, _tabBarVisible ? _tabBarHeight : 0);
-    const hasVisibleBrowser = hideBrowserViewsNotOwnedBy(tab.wcId ?? tab.view.webContents.id);
-    utils.setHubSurfaceTransparent?.(_mainWin, hasVisibleBrowser);
-    notifyTabVisibility(tab.view.webContents, true);
-    try { tab.view.webContents.focus(); } catch {}
-
-    // Retarget active LS pointer, actuator, mendel sync & refresh unlocker proxy
+    // Retarget active LS pointer, actuator, mendel sync & refresh unlocker/network proxy
     languageServer.setActiveProfileServer(accountId);
-    if (accountId !== "default" && tab.session) {
+    if (tab.session) {
         void applyAccountSessionProxy(tab.session, accountId);
     }
     if (tab.lsPort > 0 && tab.lsCsrf) {
@@ -858,7 +1253,7 @@ async function loadTabWithBootstrap(tab, targetUrl) {
 async function createAccountTabView(accountId, lsInfo, activationSeq = null) {
     const ses = configureAccountSession(accountId);
     const curtainColor = utils.getHubCurtainColor(_mainWin);
-    const partition = accountId === "default" ? undefined : `persist:agy_${accountId}`;
+    const partition = getPartitionForAccount(accountId);
 
     const view = new WebContentsView({
         webPreferences: {
@@ -895,6 +1290,7 @@ async function createAccountTabView(accountId, lsInfo, activationSeq = null) {
     }
     utils.registerWindowWebContents(_mainWin, wc);
     utils.registerAccountTabWebContents(_mainWin, wc);
+    attachPrivacyInputSync(wc);
 
     // Navigation guard: keep same-origin on this tab's LS port, send external links (like Google OAuth!) to OS browser
     const guardNav = (event) => {
@@ -917,15 +1313,22 @@ async function createAccountTabView(accountId, lsInfo, activationSeq = null) {
 
     // Inject wallpaperEngine + agyExtras bound explicitly to this tab's accountId (deduplicated per navigation)
     let lastInjectedUrl = "";
+    let lastInjectPromise = null;
     wc.on("did-start-navigation", (e) => {
-        if (e && e.isMainFrame) lastInjectedUrl = "";
+        if (e && e.isMainFrame) {
+            lastInjectedUrl = "";
+            lastInjectPromise = null;
+        }
     });
     const handleInject = () => {
         if (tab.destroyed || !hasMainWindow() || wc.isDestroyed?.()) return;
         const curUrl = wc.getURL() || "";
         if (curUrl && curUrl === lastInjectedUrl) return;
         lastInjectedUrl = curUrl;
-        getWallpaperEngine().injectWallpaperUi(wc, accountId);
+        const injectRes = getWallpaperEngine().injectWallpaperUi(wc, accountId);
+        if (injectRes && typeof injectRes.then === "function") {
+            lastInjectPromise = injectRes;
+        }
         // Allow pre-warming tab to buffer its initial wallpaper frame; only pause other background tabs
         const isVis = (_viewMode === "tab" && _activeAccountId === accountId) || !tab.activatedOnce;
         notifyTabVisibility(wc, isVis);
@@ -934,7 +1337,12 @@ async function createAccountTabView(accountId, lsInfo, activationSeq = null) {
         }
     };
     wc.on("dom-ready", handleInject);
-    wc.on("did-finish-load", handleInject);
+    wc.on("did-finish-load", () => {
+        handleInject();
+        if (_privacyModHeld && isPrivacyModifierRevealEnabled()) {
+            broadcastPrivacyModHeld(true, wc);
+        }
+    });
 
     // Restore & sync shared zoom level
     if (_storageManager) {
@@ -986,7 +1394,7 @@ async function createAccountTabView(accountId, lsInfo, activationSeq = null) {
 
     agyAccounts.updateRuntimeState(accountId, { tabOpen: true, status: "ready", lastError: "" });
     let activated = false;
-    const activateNow = () => {
+    const finishActivate = () => {
         if (activated || tab.destroyed || !hasMainWindow()) return;
         activated = true;
         if (_pendingActivationAccountId && _pendingActivationAccountId !== accountId) {
@@ -997,8 +1405,24 @@ async function createAccountTabView(accountId, lsInfo, activationSeq = null) {
         }
         activateTabView(accountId, activationSeq);
     };
+    const activateNow = () => {
+        if (activated || tab.destroyed || !hasMainWindow()) return;
+        if (lastInjectPromise && typeof lastInjectPromise.then === "function") {
+            let guardTimer = null;
+            const guard = new Promise((r) => {
+                guardTimer = setTimeout(r, 450);
+                guardTimer.unref?.();
+            });
+            Promise.race([lastInjectPromise.catch(() => {}), guard]).then(() => {
+                if (guardTimer) clearTimeout(guardTimer);
+                finishActivate();
+            });
+            return;
+        }
+        finishActivate();
+    };
     wc.once("dom-ready", activateNow);
-    const fallbackTimer = setTimeout(activateNow, 1500);
+    const fallbackTimer = setTimeout(finishActivate, 1500);
     await loadTabWithBootstrap(tab, `${tab.lsOrigin}/`);
     clearTimeout(fallbackTimer);
     activateNow();
@@ -1050,8 +1474,8 @@ async function openOrActivateAccount(accountId) {
             return { ok: false, error: "not_found", message: "Account not found" };
         }
 
-        // If secondary account on Windows lacks isolated user provisioning, run one-time provisioning first
-        if (id !== "default" && process.platform === "win32" && !acc.isolationReady) {
+        // If an isolated account on Windows lacks isolated user provisioning, run one-time provisioning first
+        if (isAccountIsolated(id) && acc?.isolationMode !== "legacy" && process.platform === "win32" && !acc.isolationReady) {
             agyAccounts.updateRuntimeState(id, { status: "starting", lastError: "" });
             const rep = await agyAccounts.repairAccountIsolation(id);
             if (_tabOpSeq.get(id) !== seq || _isQuitting) {
@@ -1077,6 +1501,7 @@ async function openOrActivateAccount(accountId) {
             const lsInfo = await languageServer.ensureProfileServer(id, {
                 winUser: acc?.winUser || "",
                 geminiDir: acc?.geminiDir || "",
+                isolated: isAccountIsolated(id),
             });
             if (!hasMainWindow() || _isQuitting || _tabOpSeq.get(id) !== seq) {
                 return { ok: false, error: "cancelled", message: "Window closed or tab closed while starting" };
@@ -1131,9 +1556,23 @@ async function closeAccountTab(accountId, opts = {}) {
     const tab = _tabs.get(id);
 
     if (tab) {
+        const closedWcId = tab.wcId ?? tab.view?.webContents?.id;
         tab.destroyed = true;
         _tabs.delete(id);
         _tabOrder = _tabOrder.filter((x) => x !== id);
+
+        if (typeof closedWcId === "number") {
+            try {
+                const { wcvBrowserRegistry } = require("./wcvBrowserRegistry");
+                if (wcvBrowserRegistry && wcvBrowserRegistry.entries) {
+                    for (const [bKey, bEntry] of [...wcvBrowserRegistry.entries.entries()]) {
+                        if (bEntry && bEntry.hubSender?.id === closedWcId) {
+                            wcvBrowserRegistry.dispose?.(bKey);
+                        }
+                    }
+                }
+            } catch {}
+        }
 
         let hostCv = null;
         if (hasMainWindow()) {
@@ -1268,6 +1707,8 @@ module.exports = {
     getTabBarHeight,
     setTabBarHeight,
     setTabBarVisible,
+    resolveCurtainColor,
+    updateThemeChrome,
     updateTitleBarOverlay,
     updateWindowTitle,
     getAccountIdForWebContents,
@@ -1278,6 +1719,8 @@ module.exports = {
     createMainTabWindow,
     showPicker,
     openOrActivateAccount,
+    isAccountIsolated,
+    getPartitionForAccount,
     activateTabView,
     closeAccountTab,
     closeAllViewsForQuit,
@@ -1289,4 +1732,10 @@ module.exports = {
     peekOAuthInitiator,
     consumeOAuthInitiator,
     applyAccountSessionProxy,
+    refreshAccountSessionProxy,
+    syncAllTabProxies,
+    attachPrivacyInputSync,
+    syncPrivacyInputState,
+    resetPrivacyModHeld,
+    getPrivacyModHeld: () => _privacyModHeld,
 };

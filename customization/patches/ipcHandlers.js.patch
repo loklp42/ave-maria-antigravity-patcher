@@ -28,7 +28,7 @@
 -        return mapPickedPath(result.filePaths[0]);
 +        const picked = mapPickedPath(result.filePaths[0]);
 +        const accId = agyTabManager.getAccountIdForWebContents(event?.sender);
-+        if (picked && accId && accId !== 'default' && !wsl_1.getActiveWslDistro?.()) {
++        if (picked && accId && !wsl_1.getActiveWslDistro?.()) {
 +            void agyAccounts.grantFolderAccessForAccount(accId, picked).catch(() => {});
 +        }
 +        return picked;
@@ -56,7 +56,7 @@
              .map(mapPickedPath)
              .filter((p) => p !== undefined);
 +        const accId = agyTabManager.getAccountIdForWebContents(event?.sender);
-+        if (accId && accId !== 'default' && !wsl_1.getActiveWslDistro?.()) {
++        if (accId && !wsl_1.getActiveWslDistro?.()) {
 +            for (const dir of pickedList) {
 +                void agyAccounts.grantFolderAccessForAccount(accId, dir).catch(() => {});
 +            }
@@ -120,8 +120,8 @@
 +        }
          // Windows and Linux windows both get a native caption-button overlay
          // (see createWindow in utils.ts), so keep them in sync; macOS has none.
-         if (win && !(0, utils_1.isMacOS)()) {
-@@ -488,8 +531,8 @@
+         // A window whose page draws its own buttons (Insiders by default, or
+@@ -492,8 +535,8 @@
              // skipped because converting it to an int fails quietly.
              const height = (0, windowState_1.titleBarOverlayHeight)(options.height);
              win.setTitleBarOverlay({
@@ -132,7 +132,7 @@
                  ...(height !== undefined ? { height } : {}),
              });
          }
-@@ -1042,13 +1085,17 @@
+@@ -1050,13 +1093,17 @@
      };
      // The renderer only names a conversation; the uploads root itself is always
      // derived here from the app data dir the Language Server was started with.
@@ -152,7 +152,7 @@
          try {
              appDataDir = fsSync.realpathSync(appDataDir);
          }
-@@ -1075,7 +1122,7 @@
+@@ -1083,7 +1130,7 @@
              ...(decision ?? { chooserId: '' }),
          };
          if (Array.isArray(pinned.files) && pinned.files.length > 0) {
@@ -161,7 +161,7 @@
          }
          return guestFileChooserController_1.guestFileChooserController.handleFileChooser(wc, pinned);
      });
-@@ -1083,14 +1130,14 @@
+@@ -1091,14 +1138,14 @@
          const { wc } = resolveMainFrameOwnedGuest(event, webContentsId, 'webview:set-input-files');
          return guestFileChooserController_1.guestFileChooserController.setInputFiles(wc, {
              ...request,

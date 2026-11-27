@@ -5,18 +5,29 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { STRINGS, type BackdropMode, type UiLang } from "./i18n";
+import { AccountsTab } from "./AccountsTab";
+import { BypassNetworkTab } from "./NetworkTab";
 import type {
+  AccountsOverview,
+  AutoPatchResult,
   DiagnosticsResult,
   LogLine,
   ModuleOptions,
+  NetworkOverview,
   PatcherStatus,
+  PatcherTab,
   ProgressEvent,
   ThemeHint,
 } from "./types";
 
 type ModuleKey = keyof Pick<
   ModuleOptions,
-  "wallpaper" | "media" | "context" | "i18n" | "accounts"
+  | "wallpaper"
+  | "media"
+  | "context"
+  | "i18n"
+  | "accounts"
+  | "autoPatch"
 >;
 
 const MODULE_KEYS: ModuleKey[] = [
@@ -25,6 +36,7 @@ const MODULE_KEYS: ModuleKey[] = [
   "context",
   "i18n",
   "accounts",
+  "autoPatch",
 ];
 
 function ModuleIcon({ id }: { id: ModuleKey }) {
@@ -69,6 +81,15 @@ function ModuleIcon({ id }: { id: ModuleKey }) {
           <path d="M10.4 9.7C11.9 9.8 13.1 10.8 13.5 12.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
         </svg>
       );
+    case "autoPatch":
+      return (
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <path d="M13 4.6V7.5H10.1" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M3 11.4V8.5H5.9" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M3.6 6.2A4.8 4.8 0 0 1 12.6 5.6L13 7.4" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+          <path d="M12.4 9.8A4.8 4.8 0 0 1 3.4 10.4L3 8.6" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+        </svg>
+      );
   }
 }
 
@@ -91,6 +112,9 @@ export default function App() {
     return saved === "gradient" || saved === "solid" ? saved : "wallpaper";
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<PatcherTab>("patcher");
+  const [accountsOverview, setAccountsOverview] = useState<AccountsOverview | null>(null);
+  const [networkOverview, setNetworkOverview] = useState<NetworkOverview | null>(null);
 
   const t = STRINGS[lang];
 
@@ -99,12 +123,18 @@ export default function App() {
     customizationFound: true,
     version: "—",
     state: "not_found",
+    binaryState: "missing",
     hasBackup: false,
     asarSize: 0,
     wallpaperPath: "",
     wallpaperCount: 0,
     runningProcesses: [],
     installedAt: null,
+    autoPatch: true,
+    patchDeclined: false,
+    updatePending: false,
+    integrations: [],
+    externalConflict: { found: false, details: [], proxyUrl: "" },
   });
 
   const [options, setOptions] = useState<ModuleOptions>({
@@ -115,6 +145,10 @@ export default function App() {
     context: true,
     i18n: true,
     accounts: true,
+    smartNetwork: true,
+    bypass400: true,
+    loginUnlock: true,
+    autoPatch: true,
   });
 
   const [theme, setTheme] = useState<ThemeHint>({
@@ -188,6 +222,7 @@ export default function App() {
         ...prev,
         antigravityPath: st.antigravityPath,
         wallpaperDir: prev.wallpaperDir || st.wallpaperPath,
+        autoPatch: st.autoPatch,
       }));
       if (!silent) {
         if (st.state === "not_found") {
@@ -218,6 +253,33 @@ export default function App() {
     }
   };
 
+  const refreshAccounts = async () => {
+    try {
+      const res = await invoke<AccountsOverview>("get_accounts_overview");
+      if (mountedRef.current) setAccountsOverview(res);
+    } catch (err) {
+      if (mountedRef.current) pushLog(String(err), "error");
+    }
+  };
+
+  const refreshNetwork = async () => {
+    try {
+      const res = await invoke<NetworkOverview>("get_network_overview");
+      if (mountedRef.current) {
+        setNetworkOverview(res);
+        if (res?.config) {
+          setOptions((prev) => ({
+            ...prev,
+            bypass400: res.config.bypass400,
+            loginUnlock: res.config.loginUnlock,
+          }));
+        }
+      }
+    } catch (err) {
+      if (mountedRef.current) pushLog(String(err), "error");
+    }
+  };
+
   useEffect(() => {
     getVersion()
       .then((ver) => {
@@ -225,16 +287,27 @@ export default function App() {
       })
       .catch(() => {});
     refreshStatus();
+    refreshAccounts();
+    refreshNetwork();
 
-    const unlistenPromise = listen<ProgressEvent>("patch-progress", (event) => {
+    const unlistenProgress = listen<ProgressEvent>("patch-progress", (event) => {
       if (!mountedRef.current) return;
       const payload = event.payload;
       setProgress(payload);
       pushLog(payload.stage, payload.level);
     });
 
+    const unlistenAutoPatch = listen<AutoPatchResult>("auto-patch-event", (event) => {
+      if (!mountedRef.current) return;
+      const ev = event.payload;
+      if (ev.message) pushLog(ev.message, ev.level || "info");
+      void refreshStatus(true);
+      void refreshNetwork();
+    });
+
     return () => {
-      unlistenPromise.then((fn) => fn());
+      unlistenProgress.then((fn) => fn());
+      unlistenAutoPatch.then((fn) => fn());
     };
   }, []);
 
@@ -290,6 +363,7 @@ export default function App() {
     try {
       await invoke("apply_patch", { options });
       await refreshStatus(true);
+      await refreshNetwork();
     } catch (err) {
       const msg = String(err);
       setProgress({ stage: msg, percent: 100, level: "error" });
@@ -310,6 +384,22 @@ export default function App() {
     } catch (err) {
       const msg = String(err);
       setProgress({ stage: msg, percent: 100, level: "error" });
+      pushLog(msg, "error");
+      setDrawerOpen(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunAutoPatchNow = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const res = await invoke<AutoPatchResult>("run_auto_patch_now");
+      if (res.message) pushLog(res.message, res.level || "info");
+      await Promise.all([refreshStatus(true), refreshNetwork()]);
+    } catch (err) {
+      const msg = String(err);
       pushLog(msg, "error");
       setDrawerOpen(true);
     } finally {
@@ -400,6 +490,34 @@ export default function App() {
             <span className="brand-ver">v{appVersion}</span>
           </div>
 
+          <nav className="titlebar-tabs" aria-label="Sections">
+            {(
+              [
+                ["patcher", t.tabs.patcher],
+                ["network", t.tabs.network],
+                ["accounts", t.tabs.accounts],
+              ] as [PatcherTab, string][]
+            ).map(([tabId, label]) => (
+              <button
+                key={tabId}
+                type="button"
+                className={`titlebar-tab ${activeTab === tabId ? "active" : ""}`}
+                onClick={() => {
+                  setActiveTab(tabId);
+                  if (tabId === "network") {
+                    void refreshStatus(true);
+                    void refreshNetwork();
+                  } else if (tabId === "accounts") {
+                    void refreshAccounts();
+                    void refreshNetwork();
+                  }
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+
           <div className="win-controls">
             <button
               type="button"
@@ -445,7 +563,38 @@ export default function App() {
 
         {/* Main */}
         <main className="content">
-          {/* Target Card */}
+          {activeTab === "accounts" ? (
+            <AccountsTab
+              lang={lang}
+              overview={accountsOverview}
+              networkOverview={networkOverview}
+              busyGlobal={busy}
+              onRefresh={async () => {
+                await Promise.all([refreshAccounts(), refreshNetwork()]);
+              }}
+              onOverviewChange={setAccountsOverview}
+              onOpenNetworkTab={() => {
+                setActiveTab("network");
+                void refreshStatus(true);
+                void refreshNetwork();
+              }}
+              onLog={pushLog}
+            />
+          ) : activeTab === "network" ? (
+            <BypassNetworkTab
+              lang={lang}
+              status={status}
+              overview={networkOverview}
+              busyGlobal={busy}
+              onRefreshStatus={async () => {
+                await refreshStatus(true);
+              }}
+              onOverviewChange={setNetworkOverview}
+              onLog={pushLog}
+            />
+          ) : (
+            <>
+              {/* Target Card */}
           <section className="glass-card target-card">
             <div className="target-top">
               <div className="target-title-wrap">
@@ -481,6 +630,28 @@ export default function App() {
               <span className={`metric-chip ${status.hasBackup ? "ok" : ""}`}>
                 {t.backup} <strong>{status.hasBackup ? t.yes : t.no}</strong>
               </span>
+              {status.binaryState !== "missing" && (
+                <span
+                  className={`metric-chip ${
+                    status.binaryState === "patched"
+                      ? "ok"
+                      : status.binaryState === "original" || status.binaryState === "partial"
+                      ? "warn"
+                      : ""
+                  }`}
+                >
+                  LS{" "}
+                  <strong>
+                    {status.binaryState === "patched"
+                      ? t.net.binPatched
+                      : status.binaryState === "partial"
+                      ? t.net.binPartial
+                      : status.binaryState === "signature_missing"
+                      ? t.net.binSigMissing
+                      : t.net.binOriginal}
+                  </strong>
+                </span>
+              )}
               {status.runningProcesses.length > 0 && (
                 <span className="metric-chip warn">
                   {t.running} <strong>{status.runningProcesses.length}</strong>
@@ -492,6 +663,20 @@ export default function App() {
                 </span>
               )}
             </div>
+
+            {status.updatePending && (
+              <div className="inline-notice warn update-row" style={{ marginTop: 8 }}>
+                <span>{t.updateDetectedBanner}</span>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary-sm"
+                  disabled={busy}
+                  onClick={() => void handleRunAutoPatchNow()}
+                >
+                  {t.updateApplyNow}
+                </button>
+              </div>
+            )}
           </section>
 
           {/* Components */}
@@ -577,6 +762,8 @@ export default function App() {
                 />
               </div>
             </div>
+          )}
+            </>
           )}
         </main>
 

@@ -2,6 +2,7 @@
 //! module injection, rollback, and shared Antigravity config synchronization.
 
 use crate::asar::{self, AsarArchive, AsarEntry};
+use crate::binary_patch::{self, BinaryPatchOutcome, ExternalUnlockerConflict, IntegrationProduct};
 use crate::system::{self, RunningProcess};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,10 @@ pub const PATCHED_SYSTEM_FILES: &[&str] = &[
     "keybindings.js",
 ];
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ModuleOptions {
@@ -50,6 +55,58 @@ pub struct ModuleOptions {
     pub context: bool,
     pub i18n: bool,
     pub accounts: bool,
+    #[serde(default = "default_true")]
+    pub smart_network: bool,
+    #[serde(default = "default_true")]
+    pub bypass400: bool,
+    #[serde(default = "default_true")]
+    pub login_unlock: bool,
+    #[serde(default = "default_true")]
+    pub auto_patch: bool,
+}
+
+impl Default for ModuleOptions {
+    fn default() -> Self {
+        Self {
+            antigravity_path: String::new(),
+            wallpaper: true,
+            wallpaper_dir: String::new(),
+            media: true,
+            context: true,
+            i18n: true,
+            accounts: true,
+            smart_network: true,
+            bypass400: true,
+            login_unlock: true,
+            auto_patch: true,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedPatchState {
+    #[serde(default = "default_true")]
+    pub auto_patch: bool,
+    #[serde(default)]
+    pub patch_declined: bool,
+    #[serde(default)]
+    pub antigravity_path: String,
+    #[serde(default)]
+    pub last_options: Option<ModuleOptions>,
+    #[serde(default)]
+    pub last_asar_sha256: String,
+    #[serde(default)]
+    pub last_ls_sha256: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoPatchResult {
+    pub ran: bool,
+    pub updated: bool,
+    pub message: String,
+    pub level: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -58,13 +115,19 @@ pub struct PatcherStatus {
     pub antigravity_path: String,
     pub customization_found: bool,
     pub version: String,
-    pub state: String, // "patched" | "original" | "not_found"
+    pub state: String, // "patched" | "original" | "not_found" | "corrupted"
+    pub binary_state: String, // "patched" | "original" | "partial" | "signature_missing" | "missing"
     pub has_backup: bool,
     pub asar_size: u64,
     pub wallpaper_path: String,
     pub wallpaper_count: usize,
     pub running_processes: Vec<RunningProcess>,
     pub installed_at: Option<String>,
+    pub auto_patch: bool,
+    pub patch_declined: bool,
+    pub update_pending: bool,
+    pub integrations: Vec<IntegrationProduct>,
+    pub external_conflict: ExternalUnlockerConflict,
 }
 
 #[derive(Serialize, Clone)]
@@ -138,11 +201,61 @@ pub fn locate_customization_dir() -> Option<PathBuf> {
     None
 }
 
+fn patch_state_file_in(config_dir: &Path) -> PathBuf {
+    config_dir.join("ave_maria_patch_state.json")
+}
+
+pub fn read_patch_state_in(config_dir: &Path) -> SavedPatchState {
+    let p = patch_state_file_in(config_dir);
+    fs::read_to_string(&p)
+        .ok()
+        .and_then(|s| serde_json::from_str::<SavedPatchState>(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_patch_state_in(config_dir: &Path, state: &SavedPatchState) -> Result<(), String> {
+    system::create_dir_all_for_sudo(config_dir)
+        .map_err(|e| format!("Не удалось создать каталог настроек {}: {e}", config_dir.display()))?;
+    let bytes = serde_json::to_vec_pretty(state)
+        .map_err(|e| format!("Ошибка сериализации состояния патча: {e}"))?;
+    let path = patch_state_file_in(config_dir);
+    asar::atomic_write_bytes_with_mode(&path, &bytes, 0o600)?;
+    system::chown_if_sudo(&path);
+    Ok(())
+}
+
+pub fn read_patch_state() -> SavedPatchState {
+    system::get_antigravity_config_dir()
+        .map(|d| read_patch_state_in(&d))
+        .unwrap_or_default()
+}
+
+pub fn save_patch_state(state: &SavedPatchState) -> Result<(), String> {
+    if let Some(dir) = system::get_antigravity_config_dir() {
+        save_patch_state_in(&dir, state)?;
+    }
+    Ok(())
+}
+
+pub fn set_auto_patch_enabled(ag_dir: &str, enabled: bool) -> Result<PatcherStatus, String> {
+    let mut state = read_patch_state();
+    state.auto_patch = enabled;
+    if enabled {
+        state.patch_declined = false;
+    }
+    if let Some(ref mut opts) = state.last_options {
+        opts.auto_patch = enabled;
+    }
+    save_patch_state(&state)?;
+    Ok(get_status(ag_dir))
+}
+
 pub fn get_status(ag_dir: &str) -> PatcherStatus {
     let ag_dir = ag_dir.trim();
     let customization_found = locate_customization_dir().is_some();
     let running_processes = system::get_running_processes();
     let (wallpaper_path, wallpaper_count) = system::find_wallpaper_workshop();
+    let saved_state = read_patch_state();
 
     if ag_dir.is_empty() {
         return PatcherStatus {
@@ -150,12 +263,18 @@ pub fn get_status(ag_dir: &str) -> PatcherStatus {
             customization_found,
             version: "—".to_string(),
             state: "not_found".to_string(),
+            binary_state: "missing".to_string(),
             has_backup: false,
             asar_size: 0,
             wallpaper_path,
             wallpaper_count,
             running_processes,
             installed_at: None,
+            auto_patch: saved_state.auto_patch,
+            patch_declined: saved_state.patch_declined,
+            update_pending: false,
+            integrations: Vec::new(),
+            external_conflict: ExternalUnlockerConflict::default(),
         };
     }
 
@@ -177,18 +296,31 @@ pub fn get_status(ag_dir: &str) -> PatcherStatus {
                 .map(|s| s.to_string())
         });
 
+    let integrations = binary_patch::discover_integration_products(ag_dir, false);
+    let binary_state = integrations
+        .first()
+        .map(|p| p.binary_state.clone())
+        .unwrap_or_else(|| "missing".to_string());
+    let external_conflict = binary_patch::detect_external_unlocker_fast();
+
     if !asar_path.exists() {
         return PatcherStatus {
             antigravity_path: ag_dir.to_string(),
             customization_found,
             version: "—".to_string(),
             state: "not_found".to_string(),
+            binary_state,
             has_backup,
             asar_size,
             wallpaper_path,
             wallpaper_count,
             running_processes,
             installed_at,
+            auto_patch: saved_state.auto_patch,
+            patch_declined: saved_state.patch_declined,
+            update_pending: false,
+            integrations,
+            external_conflict,
         };
     }
 
@@ -224,17 +356,36 @@ pub fn get_status(ag_dir: &str) -> PatcherStatus {
         "original".to_string()
     };
 
+    let want_bin = saved_state
+        .last_options
+        .as_ref()
+        .map(|o| o.bypass400 || o.login_unlock)
+        .unwrap_or(true);
+    let had_install = has_backup || saved_state.last_options.is_some();
+    let update_pending = saved_state.auto_patch
+        && !saved_state.patch_declined
+        && had_install
+        && ((state == "original") || (want_bin && binary_state == "original"));
+
+    let integrations = binary_patch::discover_integration_products(ag_dir, is_patched);
+
     PatcherStatus {
         antigravity_path: ag_dir.to_string(),
         customization_found,
         version,
         state,
+        binary_state,
         has_backup,
         asar_size,
         wallpaper_path,
         wallpaper_count,
         running_processes,
         installed_at,
+        auto_patch: saved_state.auto_patch,
+        patch_declined: saved_state.patch_declined,
+        update_pending,
+        integrations,
+        external_conflict,
     }
 }
 
@@ -791,6 +942,56 @@ where
     // Sync custom_wallpapers/ folder and user component toggles directly into Antigravity's shared configs
     sync_user_configs(&cust_dir, opts)?;
 
+    // Native Language Server binary patch (ineligible -> inexigible, https_proxy -> AG_LS_PROXY)
+    let want_bin_patch = opts.bypass400 || opts.login_unlock;
+    let bin_targets = binary_patch::primary_binary_targets(Path::new(ag_dir));
+    let mut ls_sha256 = String::new();
+    for bin_path in &bin_targets {
+        if want_bin_patch {
+            emit("Патч бинарника Language Server (обход 400 и AG_LS_PROXY)...", 96, "info");
+            match binary_patch::patch_binary(bin_path, true, true) {
+                Ok(BinaryPatchOutcome::Repatched { field_count, proxy_count }) => {
+                    emit(
+                        &format!(
+                            "Бинарник Language Server обновлён (полей: {field_count}, прокси: {proxy_count})."
+                        ),
+                        98,
+                        "info",
+                    );
+                }
+                Ok(BinaryPatchOutcome::AlreadyPatched) => {}
+                Ok(BinaryPatchOutcome::SignatureMissing) => {
+                    emit(
+                        "Предупреждение: сигнатура обхода 400 не найдена в Language Server (ASAR-патч установлен).",
+                        98,
+                        "warn",
+                    );
+                }
+                Err(e) => {
+                    if !needs_elevation {
+                        return Err(e);
+                    }
+                    emit(&format!("Не удалось обновить Language Server: {e}"), 98, "warn");
+                }
+            }
+        } else {
+            let _ = binary_patch::unpatch_binary(bin_path);
+        }
+        if ls_sha256.is_empty() {
+            ls_sha256 = asar::sha256_file(bin_path).unwrap_or_default();
+        }
+    }
+
+    let final_asar_sha = asar::sha256_file(&asar_path).unwrap_or_default();
+    let _ = save_patch_state(&SavedPatchState {
+        auto_patch: opts.auto_patch,
+        patch_declined: false,
+        antigravity_path: ag_dir.to_string(),
+        last_options: Some(opts.clone()),
+        last_asar_sha256: final_asar_sha,
+        last_ls_sha256: ls_sha256,
+    });
+
     emit("Патч успешно установлен.", 100, "success");
     Ok(())
 }
@@ -812,7 +1013,11 @@ fn build_manifest_json(
             "media": opts.media,
             "context": opts.context,
             "i18n": opts.i18n,
-            "accounts": opts.accounts
+            "accounts": opts.accounts,
+            "smartNetwork": opts.smart_network,
+            "bypass400": opts.bypass400,
+            "loginUnlock": opts.login_unlock,
+            "autoPatch": opts.auto_patch
         },
         "orig_sha256": orig_sha,
         "target_sha256": target_sha
@@ -824,6 +1029,15 @@ fn merge_json_file_with_defaults(
     updates: &[(&str, serde_json::Value)],
     defaults_if_missing: &[(&str, serde_json::Value)],
 ) -> Result<(), String> {
+    merge_json_file_with_defaults_mode(path, updates, defaults_if_missing, 0o644)
+}
+
+fn merge_json_file_with_defaults_mode(
+    path: &Path,
+    updates: &[(&str, serde_json::Value)],
+    defaults_if_missing: &[(&str, serde_json::Value)],
+    unix_mode: u32,
+) -> Result<(), String> {
     let mut obj = if path.exists() {
         match fs::read_to_string(path).ok().and_then(|s| {
             serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&s).ok()
@@ -831,7 +1045,8 @@ fn merge_json_file_with_defaults(
             Some(map) => map,
             None => {
                 let corrupt_path = path.with_extension("json.corrupt");
-                if fs::copy(path, &corrupt_path).is_ok() {
+                if let Ok(raw) = fs::read(path) {
+                    let _ = asar::atomic_write_bytes_with_mode(&corrupt_path, &raw, unix_mode);
                     system::chown_if_sudo(&corrupt_path);
                 }
                 return Ok(()); // Never silently clobber unreadable user config
@@ -850,7 +1065,7 @@ fn merge_json_file_with_defaults(
     }
     let bytes = serde_json::to_vec_pretty(&serde_json::Value::Object(obj))
         .map_err(|e| format!("Ошибка сериализации {}: {e}", path.display()))?;
-    asar::atomic_write_bytes(path, &bytes)?;
+    asar::atomic_write_bytes_with_mode(path, &bytes, unix_mode)?;
     system::chown_if_sudo(path);
     Ok(())
 }
@@ -942,6 +1157,24 @@ fn sync_user_configs_to_dir(config_dir: &Path, custom_dir: &Path, opts: &ModuleO
         &config_dir.join("agy_appearance.json"),
         &appearance_updates,
         &appearance_defaults,
+    )?;
+
+    // 4. agy_network.json (Smart Network Engine & Bypass flags — 0o600 on Unix to protect proxy credentials)
+    let net_updates = vec![
+        ("enabled", serde_json::Value::Bool(opts.smart_network)),
+        ("bypass400", serde_json::Value::Bool(opts.bypass400)),
+        ("loginUnlock", serde_json::Value::Bool(opts.login_unlock)),
+    ];
+    let net_defaults = vec![
+        ("mode", serde_json::Value::String("auto".to_string())),
+        ("dnsAiEnabled", serde_json::Value::Bool(false)),
+        ("dnsRotation", serde_json::Value::Bool(false)),
+    ];
+    merge_json_file_with_defaults_mode(
+        &config_dir.join("agy_network.json"),
+        &net_updates,
+        &net_defaults,
+        0o600,
     )?;
 
     Ok(())
@@ -1179,8 +1412,167 @@ where
         let _ = fs::remove_file(&manifest_path);
     }
 
+    for bin_path in binary_patch::primary_binary_targets(Path::new(ag_dir)) {
+        let _ = binary_patch::unpatch_binary(&bin_path);
+    }
+
+    let mut st = read_patch_state();
+    st.patch_declined = true;
+    let _ = save_patch_state(&st);
+
     emit("Оригинальный Antigravity полностью восстановлен.", 100, "success");
     Ok(())
+}
+
+/// Checks if Antigravity auto-updated (`app.asar` became stock or `language_server` was replaced)
+/// and safely re-applies the saved patch once files settle and no updater is pending.
+pub fn check_and_run_auto_patch<F>(
+    ag_dir: &str,
+    settle_delay: Duration,
+    only_when_not_running: bool,
+    emit: F,
+) -> Result<AutoPatchResult, String>
+where
+    F: Fn(&str, u8, &str),
+{
+    let ag_dir = ag_dir.trim();
+    if ag_dir.is_empty() {
+        return Ok(AutoPatchResult {
+            ran: false,
+            updated: false,
+            message: String::new(),
+            level: "info".to_string(),
+        });
+    }
+
+    let state = read_patch_state();
+    if !state.auto_patch || state.patch_declined {
+        return Ok(AutoPatchResult {
+            ran: false,
+            updated: false,
+            message: String::new(),
+            level: "info".to_string(),
+        });
+    }
+
+    if only_when_not_running && !system::get_running_processes().is_empty() {
+        return Ok(AutoPatchResult {
+            ran: false,
+            updated: false,
+            message: "Antigravity запущен — автопатч отложен до закрытия приложения.".to_string(),
+            level: "info".to_string(),
+        });
+    }
+
+    let ag_path = Path::new(ag_dir);
+    let res_dir = ag_path.join("resources");
+    let asar_path = res_dir.join("app.asar");
+    let orig_path = res_dir.join("app.asar.orig");
+    if !asar_path.is_file() {
+        return Ok(AutoPatchResult {
+            ran: false,
+            updated: false,
+            message: String::new(),
+            level: "info".to_string(),
+        });
+    }
+
+    let mut opts = state.last_options.clone().unwrap_or_else(|| ModuleOptions {
+        antigravity_path: ag_dir.to_string(),
+        ..ModuleOptions::default()
+    });
+    opts.antigravity_path = ag_dir.to_string();
+
+    let backup_state = evaluate_backup_state(&asar_path, &orig_path);
+    let asar_needs_repatch = backup_state == BackupAction::RefreshOrigFromLive
+        && (orig_path.exists() || state.last_options.is_some());
+
+    let bin_targets = binary_patch::primary_binary_targets(ag_path);
+    let want_bin = opts.bypass400 || opts.login_unlock;
+    let bin_needs_repatch = want_bin
+        && bin_targets
+            .iter()
+            .any(|p| binary_patch::inspect_binary(p).state == "original");
+
+    if !asar_needs_repatch && !bin_needs_repatch {
+        return Ok(AutoPatchResult {
+            ran: false,
+            updated: false,
+            message: String::new(),
+            level: "info".to_string(),
+        });
+    }
+
+    let mut settle_files = vec![asar_path.clone()];
+    settle_files.extend(bin_targets.clone());
+    if !binary_patch::check_files_settled(ag_path, &settle_files, settle_delay) {
+        return Ok(AutoPatchResult {
+            ran: false,
+            updated: false,
+            message: "Ожидание завершения автообновления Antigravity...".to_string(),
+            level: "info".to_string(),
+        });
+    }
+
+    let diag = dry_run(ag_dir);
+    if !diag.dry_run_passed {
+        return Ok(AutoPatchResult {
+            ran: true,
+            updated: false,
+            message: format!("Автопатч приостановлен: {}", diag.errors.join("; ")),
+            level: "warn".to_string(),
+        });
+    }
+
+    if asar_needs_repatch {
+        emit("Автопатч: обнаружено обновление Antigravity, переустановка...", 10, "info");
+        apply_patch(&opts, &emit)?;
+        return Ok(AutoPatchResult {
+            ran: true,
+            updated: true,
+            message: "Автопатч: обнаружено обновление Antigravity — патч успешно переустановлен поверх нового app.asar.orig.".to_string(),
+            level: "success".to_string(),
+        });
+    }
+
+    // Only binary changed (e.g. minor LS hotfix update)
+    let _lock = acquire_patch_lock(&res_dir, diag.write_permission)?;
+    let mut repatched_bins = 0usize;
+    for bin_path in &bin_targets {
+        match binary_patch::patch_binary(bin_path, true, true)? {
+            BinaryPatchOutcome::Repatched { .. } => repatched_bins += 1,
+            BinaryPatchOutcome::SignatureMissing => {
+                return Ok(AutoPatchResult {
+                    ran: true,
+                    updated: false,
+                    message: "Автопатч: неизвестная сборка Language Server (сигнатура не найдена, файл не изменён).".to_string(),
+                    level: "warn".to_string(),
+                });
+            }
+            BinaryPatchOutcome::AlreadyPatched => {}
+        }
+    }
+    if repatched_bins > 0 {
+        let mut next_state = state.clone();
+        next_state.last_ls_sha256 = bin_targets
+            .first()
+            .and_then(|p| asar::sha256_file(p).ok())
+            .unwrap_or_default();
+        let _ = save_patch_state(&next_state);
+        return Ok(AutoPatchResult {
+            ran: true,
+            updated: true,
+            message: "Автопатч: бинарник Language Server автоматически пропатчен после обновления.".to_string(),
+            level: "success".to_string(),
+        });
+    }
+
+    Ok(AutoPatchResult {
+        ran: true,
+        updated: false,
+        message: String::new(),
+        level: "info".to_string(),
+    })
 }
 
 #[cfg(test)]
@@ -1358,7 +1750,9 @@ mod tests {
             i18n: true,
             accounts: true,
             context: true,
+            smart_network: true,
             wallpaper_dir: String::new(),
+            ..ModuleOptions::default()
         };
         sync_user_configs_to_dir(&dir, &wp_dir, &opts).unwrap();
 
@@ -1373,6 +1767,87 @@ mod tests {
         assert_eq!(app["lang"], "en", "User EN lang in appearance must survive re-patch");
         assert_eq!(app["showTopTabBar"], false, "User showTopTabBar=false must survive re-patch");
         assert_eq!(app["paused"], true, "User paused=true must survive re-patch");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn smart_network_config_sync_and_serde_default() {
+        // Legacy JSON payloads without smartNetwork must deserialize with smart_network = true
+        let legacy_json = r#"{"antigravityPath":"","wallpaper":true,"wallpaperDir":"","media":true,"context":true,"i18n":true,"accounts":true}"#;
+        let parsed_opts: ModuleOptions = serde_json::from_str(legacy_json).unwrap();
+        assert!(parsed_opts.smart_network, "smartNetwork must default to true for backward compatibility");
+
+        let dir = make_test_dir("smart_network_sync");
+        let wp_dir = dir.join("custom_wallpapers");
+        fs::create_dir_all(&wp_dir).unwrap();
+
+        // Preserve existing user network configuration when smart_network is enabled
+        fs::write(
+            dir.join("agy_network.json"),
+            r#"{"enabled":true,"mode":"custom","customProxyUrl":"socks5://127.0.0.1:10808"}"#,
+        )
+        .unwrap();
+        sync_user_configs_to_dir(&dir, &wp_dir, &parsed_opts).unwrap();
+        let net_cfg: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("agy_network.json")).unwrap()).unwrap();
+        assert_eq!(net_cfg["enabled"], true);
+        assert_eq!(net_cfg["mode"], "custom", "User custom network mode must survive re-patch");
+        assert_eq!(net_cfg["customProxyUrl"], "socks5://127.0.0.1:10808");
+
+        // Disabling smart_network sets enabled=false while keeping user's saved proxy URL
+        let mut disabled_opts = parsed_opts.clone();
+        disabled_opts.smart_network = false;
+        sync_user_configs_to_dir(&dir, &wp_dir, &disabled_opts).unwrap();
+        let net_off: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("agy_network.json")).unwrap()).unwrap();
+        assert_eq!(net_off["enabled"], false);
+        assert_eq!(net_off["customProxyUrl"], "socks5://127.0.0.1:10808");
+
+        // Re-enabling smart_network sets enabled=true again while still preserving user's custom mode & proxy URL
+        sync_user_configs_to_dir(&dir, &wp_dir, &parsed_opts).unwrap();
+        let net_re_on: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("agy_network.json")).unwrap()).unwrap();
+        assert_eq!(net_re_on["enabled"], true, "Re-enabling smartNetwork must restore enabled=true");
+        assert_eq!(net_re_on["mode"], "custom");
+        assert_eq!(net_re_on["customProxyUrl"], "socks5://127.0.0.1:10808");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_patch_state_roundtrip_and_bypass_sync_defaults() {
+        let dir = make_test_dir("patch_state_rt");
+        let st = SavedPatchState {
+            auto_patch: true,
+            patch_declined: false,
+            antigravity_path: "/opt/Antigravity".into(),
+            last_options: Some(ModuleOptions {
+                bypass400: true,
+                login_unlock: false,
+                auto_patch: true,
+                ..ModuleOptions::default()
+            }),
+            last_asar_sha256: "abc".into(),
+            last_ls_sha256: "def".into(),
+        };
+        save_patch_state_in(&dir, &st).unwrap();
+        let read_back = read_patch_state_in(&dir);
+        assert!(read_back.auto_patch);
+        assert!(!read_back.patch_declined);
+        assert_eq!(read_back.antigravity_path, "/opt/Antigravity");
+        let lo = read_back.last_options.unwrap();
+        assert!(lo.bypass400);
+        assert!(!lo.login_unlock);
+
+        let wp = dir.join("custom_wp");
+        fs::create_dir_all(&wp).unwrap();
+        sync_user_configs_to_dir(&dir, &wp, &lo).unwrap();
+        let net: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("agy_network.json")).unwrap()).unwrap();
+        assert_eq!(net["bypass400"], true);
+        assert_eq!(net["loginUnlock"], false);
+        assert_eq!(net["dnsAiEnabled"], false);
 
         let _ = fs::remove_dir_all(&dir);
     }

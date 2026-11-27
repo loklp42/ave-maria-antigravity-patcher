@@ -151,7 +151,7 @@
  /**
   * Starts loading the login-shell env (spawns an interactive shell, which can
   * take seconds with heavy rc files) so it overlaps app startup instead of
-@@ -234,14 +354,43 @@
+@@ -234,14 +354,84 @@
   * crashes that occur after startup.
   */
  async function startLanguageServer(port, csrf, options = {}) {
@@ -159,12 +159,53 @@
 -    const loginShellEnv = await shellEnvReads.take();
 +    const { headless, hostBridgeUrl, hostBridgeToken, wsl, profileId, winUser, geminiDir: explicitGeminiDir } = options;
 +    const profileKey = normalizeProfileKey(profileId !== undefined ? profileId : (0, paths_1.getActiveProfileName)());
-+    const profileArg = profileKey === 'default' ? '' : profileKey;
-+    const useWinIsolation = Boolean(isWindows && profileArg && winUser);
++    let resolvedWinUser = typeof winUser === 'string' ? winUser.trim() : '';
++    let resolvedExplicitGeminiDir = typeof explicitGeminiDir === 'string' ? explicitGeminiDir.trim() : '';
++    let isIsolatedProfile = profileKey !== 'default' || Boolean(options.isolated || resolvedWinUser || resolvedExplicitGeminiDir);
++    if (profileKey === 'default' && !isIsolatedProfile && typeof paths_1.isDefaultProfileIsolated === 'function') {
++        isIsolatedProfile = Boolean((0, paths_1.isDefaultProfileIsolated)());
++    }
++    if (isIsolatedProfile && (!resolvedWinUser || !resolvedExplicitGeminiDir)) {
++        try {
++            const acc = require('./agyAccounts').getAccountById?.(profileKey);
++            if (acc && (profileKey !== 'default' || acc.isolated || (acc.isolationMode && acc.isolationMode !== 'native'))) {
++                if (!resolvedWinUser && typeof acc.winUser === 'string') resolvedWinUser = acc.winUser.trim();
++                if (!resolvedExplicitGeminiDir && typeof acc.geminiDir === 'string') resolvedExplicitGeminiDir = acc.geminiDir.trim();
++            }
++        } catch {}
++    }
++    const profileArg = (profileKey !== 'default' || isIsolatedProfile) ? profileKey : '';
++    const useWinIsolation = Boolean(isWindows && profileArg && resolvedWinUser);
 +    const resolvedGeminiDir = profileArg
-+        ? (explicitGeminiDir || (useWinIsolation ? winIsolation.getIsolatedGeminiDir(profileArg) : (0, paths_1.getGeminiDirForProfile)(profileArg)))
++        ? (resolvedExplicitGeminiDir || (useWinIsolation ? winIsolation.getIsolatedGeminiDir(profileArg) : (0, paths_1.getGeminiDirForProfile)(profileArg)))
 +        : '';
 +    const isForActive = profileKey === getActiveProfileKey();
++    // Start or reuse per-profile Local Loopback Network Bridge inside Electron main process.
++    // Routes both native and isolated (AgyAcc_*) language_server instances across Windows/Linux/macOS
++    // through dynamic VPN/TUN, HTTP/HTTPS/SOCKS5+auth, PAC, AGUnlocker (AG_LS_PROXY), Smart Geo-DNS,
++    // and Per-Account Proxy without needing LS restarts.
++    let launchProxy = null;
++    let useSmartBridge = true;
++    try {
++        const netCfg = typeof winIsolation.loadNetworkConfig === 'function' ? winIsolation.loadNetworkConfig() : null;
++        const accOverride = typeof winIsolation.getAccountProxyOverride === 'function'
++            ? winIsolation.getAccountProxyOverride(profileKey)
++            : null;
++        const hasAccountOverride = Boolean(accOverride && accOverride.mode !== 'inherit');
++        if (netCfg && netCfg.enabled === false && !hasAccountOverride) {
++            useSmartBridge = false;
++        }
++    } catch {}
++    if (useSmartBridge && typeof winIsolation.ensureAccountNetworkBridge === 'function') {
++        try {
++            launchProxy = await winIsolation.ensureAccountNetworkBridge(profileKey);
++        } catch (bridgeErr) {
++            console.warn(`[LS] [${profileKey}] Failed to start network bridge, falling back:`, bridgeErr?.message || bridgeErr);
++        }
++    }
++    if (!launchProxy && (useWinIsolation || (isWindows && profileKey === 'default')) && typeof winIsolation.resolveUnlockerProxy === 'function') {
++        launchProxy = await winIsolation.resolveUnlockerProxy({ force: true });
++    }
 +    const loginShellEnv = _cachedShellEnv !== null
 +        ? _cachedShellEnv
 +        : await shellEnvReads.take();
@@ -199,7 +240,7 @@
          // We need to pass the override flags because the LS is running in standalone mode.
          // Secrets (CSRF token and host bridge token) are passed via child env / stdin
          // rather than CLI argv so they are never exposed in `ps` or `/proc/<pid>/cmdline`.
-@@ -249,10 +398,15 @@
+@@ -249,10 +439,15 @@
              ...(0, lsDefaults_1.baseLsArgs)({
                  ideVersion: electron_1.app.getVersion(),
                  httpsServerPort: port,
@@ -216,7 +257,7 @@
          // Point the LS at the main process' host bridge server. The LS tolerates
          // these being absent, but we always pass them when the server is up.
          const hasHostBridgeToken = Boolean(hostBridgeUrl && hostBridgeToken);
-@@ -264,7 +418,7 @@
+@@ -264,7 +459,7 @@
          }
          let spawnCmd = exports.LS_BINARY;
          let spawnArgs = args;
@@ -225,8 +266,13 @@
              // ANTIGRAVITY_VSCODE_HOST=1 makes the LS print sign-in URLs
              // --exit_on_stdin_close ties the LS lifetime to our stdin pipe
              args.push('--exit_on_stdin_close');
-@@ -276,7 +430,21 @@
+@@ -274,9 +469,26 @@
+         // Electron apps don't inherit shell environment variables when they are not launched through the terminal.
+         // We need to load the shell env explicitly so the language server can discover tools in the user's environment.
          const env = { ...process.env, ...loginShellEnv };
++        if (!useWinIsolation && launchProxy && typeof winIsolation.applyProxyEnv === 'function') {
++            winIsolation.applyProxyEnv(env, launchProxy);
++        }
          env['ANTIGRAVITY_SERVER_CSRF_TOKEN'] = csrf;
          env['AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP'] = '1';
 -        if (wsl) {
@@ -248,7 +294,7 @@
              (0, authBootstrap_1.appendWslAuthEnvForwarding)(env);
          }
          if (electron_1.app.commandLine?.hasSwitch?.('remote-debugging-port')) {
-@@ -287,7 +455,9 @@
+@@ -287,7 +499,9 @@
              delete env['AGY_BROWSER_ACTIVE_PORT_FILE'];
              delete env['AGY_BROWSER_WS_URL'];
          }
@@ -259,7 +305,7 @@
          setupNodeModules(env, [
              {
                  name: 'chrome-devtools-mcp',
-@@ -300,43 +470,84 @@
+@@ -300,43 +514,85 @@
          env['CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY'] = '1';
          env['CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS'] = '1';
          env['CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS'] = '1';
@@ -273,14 +319,15 @@
 +        const stdinPayload = hasHostBridgeToken && hostBridgeToken ? `${hostBridgeToken}\n\n` : '';
 +        let proc;
 +        if (useWinIsolation) {
-+            console.log(`Spawning [${profileKey}] isolated as Windows user "${winUser}": ${exports.LS_BINARY} ${(0, authBootstrap_1.redactSensitiveArgsForLog)(args).join(' ')}`);
++            console.log(`Spawning [${profileKey}] isolated as Windows user "${resolvedWinUser}": ${exports.LS_BINARY} ${(0, authBootstrap_1.redactSensitiveArgsForLog)(args).join(' ')}`);
 +            try {
 +                proc = winIsolation.spawnIsolatedLanguageServer({
 +                    accountId: profileKey,
-+                    winUser,
++                    winUser: resolvedWinUser,
 +                    binaryPath: exports.LS_BINARY,
 +                    args,
 +                    env,
++                    proxy: launchProxy,
 +                    stdinPayload,
 +                });
 +            }
@@ -374,7 +421,7 @@
              const str = data.toString();
              stderrChunks.push(str);
              stderrLength += str.length;
-@@ -345,23 +556,22 @@
+@@ -345,64 +601,99 @@
              }
          });
          let resolved = false;
@@ -399,12 +446,14 @@
          rl.on('line', (line) => {
 -            if (!logStreamEnded) {
 -                logStream.write(line + '\n');
+-            }
 +            if (!logStreamEnded && !logStreamBroken) {
 +                try { logStream.write(line + '\n'); } catch {}
-             }
++            }
++            try { winIsolation?.observeLsLogLine?.(profileKey, line); } catch {}
              if (!resolved) {
                  const m = PORT_PATTERN.exec(line);
-@@ -369,40 +579,73 @@
+                 if (m) {
                      resolved = true;
                      clearTimeout(timer);
                      const actualPort = parseInt(m[1], 10);
@@ -419,6 +468,8 @@
                          exitPromise,
 +                        profileKey,
 +                        stdinIsLiveness,
++                        winUser: resolvedWinUser,
++                        geminiDir: resolvedGeminiDir,
                      });
                  }
              }
@@ -489,7 +540,7 @@
                  const fullStderr = stderrChunks.join('');
                  const crashStackTrace = extractCrashStackTrace(fullStderr);
                  // If we haven't resolved the startup promise yet, reject it.
-@@ -411,7 +654,10 @@
+@@ -411,7 +702,10 @@
                      clearTimeout(timer);
                      reject(new Error(`Language server exited unexpectedly (code=${code}, signal=${signal})`));
                  }
@@ -501,7 +552,7 @@
              });
          });
      });
-@@ -425,133 +671,432 @@
+@@ -425,134 +719,449 @@
   * Resolves with the handle on first successful startup.
   */
  async function startAndMonitorLanguageServer(port, csrf, options = {}) {
@@ -525,8 +576,8 @@
 +        exitPromise: handle.exitPromise,
 +        stdinIsLiveness: handle.stdinIsLiveness,
 +        intentionalStop: false,
-+        winUser: options.winUser || '',
-+        geminiDir: options.geminiDir || '',
++        winUser: handle.winUser || options.winUser || '',
++        geminiDir: handle.geminiDir || options.geminiDir || '',
 +    };
 +    _profileServers.set(profileKey, entry);
 +    _restartCounters.set(profileKey, { count: 0, lastTime: 0 });
@@ -582,15 +633,22 @@
 +        const profileArg = targetKey === 'default' ? '' : targetKey;
 +        let accWinUser = '';
 +        let accGeminiDir = '';
++        let accIsolated = targetKey !== 'default';
 +        try {
 +            const acc = require('./agyAccounts').getAccountById?.(targetKey);
 +            if (acc) {
 +                accWinUser = acc.winUser || '';
 +                accGeminiDir = acc.geminiDir || '';
++                if (targetKey === 'default') {
++                    accIsolated = Boolean(acc.isolated || (acc.isolationMode && acc.isolationMode !== 'native'));
++                }
 +            }
 +        } catch {}
-+        if (profileArg) {
-+            const gDir = accGeminiDir || (0, paths_1.getGeminiDirForProfile)(profileArg);
++        if (targetKey === 'default' && !accIsolated && typeof paths_1.isDefaultProfileIsolated === 'function') {
++            accIsolated = Boolean((0, paths_1.isDefaultProfileIsolated)());
++        }
++        if (profileArg || accIsolated) {
++            const gDir = accGeminiDir || (0, paths_1.getGeminiDirForProfile)(targetKey);
 +            try { fs.mkdirSync(gDir, process.platform === 'win32' ? { recursive: true } : { recursive: true, mode: 0o700 }); } catch {}
 +        }
 +        const gen = bumpProfileGeneration(targetKey);
@@ -599,6 +657,7 @@
 +            profileId: targetKey,
 +            winUser: accWinUser,
 +            geminiDir: accGeminiDir,
++            isolated: accIsolated,
 +        };
 +        const freshCsrf = crypto.randomUUID();
 +        const handle = await startLanguageServer(0, freshCsrf, spawnOptions);
@@ -695,8 +754,8 @@
 +            exitPromise: handle.exitPromise,
 +            stdinIsLiveness: handle.stdinIsLiveness,
 +            intentionalStop: false,
-+            winUser: mergedOptions.winUser || '',
-+            geminiDir: mergedOptions.geminiDir || '',
++            winUser: handle.winUser || mergedOptions.winUser || '',
++            geminiDir: handle.geminiDir || mergedOptions.geminiDir || '',
 +        };
 +        _profileServers.set(profileKey, entry);
 +        _restartCounters.set(profileKey, { count: 0, lastTime: 0 });
@@ -745,6 +804,9 @@
 +        entry.intentionalStop = true;
 +        _profileServers.delete(targetKey);
 +        await killSingleProcess(entry.process, entry.stdinIsLiveness);
++        if (typeof winIsolation.closeAccountNetworkBridge === 'function') {
++            await winIsolation.closeAccountNetworkBridge(targetKey).catch(() => {});
++        }
 +        return { ok: true, stopped: true };
 +    });
 +}
@@ -960,6 +1022,10 @@
      _killLsPromise = (async () => {
 -        const proc = getLsProcess();
 -        if (!proc) {
+-            return;
+-        }
+-        if ((proc.exitCode ?? null) !== null ||
+-            (proc.signalCode ?? null) !== null) {
 +        const targets = new Map();
 +        for (const entry of _profileServers.values()) {
 +            entry.intentionalStop = true;
@@ -972,12 +1038,16 @@
 +        if (activeProc && !targets.has(activeProc)) {
 +            targets.set(activeProc, _lsStdinIsLiveness);
 +        }
-+        if (targets.size === 0) {
-             return;
-         }
--        if ((proc.exitCode ?? null) !== null ||
--            (proc.signalCode ?? null) !== null) {
--            clearLsProcess();
++        try {
++            if (targets.size > 0) {
++                console.log(`Shutting down ${targets.size} language server instance(s)…`);
++                await Promise.all(Array.from(targets.entries()).map(([proc, liveness]) => killSingleProcess(proc, liveness)));
++            }
++        } finally {
++            if (typeof winIsolation.closeAllNetworkBridges === 'function') {
++                await winIsolation.closeAllNetworkBridges().catch(() => {});
++            }
+             clearLsProcess();
 -            return;
 -        }
 -        const pid = proc.pid;
@@ -1019,12 +1089,12 @@
 -                // Process already dead or exited
 -            }
 -        }
-+        console.log(`Shutting down ${targets.size} language server instance(s)…`);
-+        await Promise.all(Array.from(targets.entries()).map(([proc, liveness]) => killSingleProcess(proc, liveness)));
-         clearLsProcess();
+-        clearLsProcess();
++        }
      })().finally(() => {
          clearLsProcess();
-@@ -564,8 +1109,13 @@
+         (0, authBootstrap_1.setActiveLanguageServerAuth)({ port: 0, csrfToken: '' });
+@@ -564,8 +1173,13 @@
   * Sets up certificate verification in Electron to trust local connections
   * (127.0.0.1 or localhost) used by the language server.
   */
@@ -1040,7 +1110,7 @@
          if (request.hostname === '127.0.0.1' || request.hostname === 'localhost') {
              callback(0); // Accept
          }
-@@ -574,3 +1124,6 @@
+@@ -574,3 +1188,6 @@
          }
      });
  }
