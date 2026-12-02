@@ -232,11 +232,162 @@ class TestAsarEngine(unittest.TestCase):
         self.assertFalse(saved_app["showTopTabBar"], "User showTopTabBar=False must survive re-patch")
         self.assertTrue(saved_app["paused"], "User paused=true must survive re-patch")
 
+        mod_state = json.loads(open(os.path.join(cfg_dir, "agy_modules_state.json"), "r", encoding="utf-8").read())
+        self.assertEqual(
+            mod_state,
+            {
+                "wallpaper": True,
+                "media": True,
+                "context": True,
+                "i18n": True,
+                "accounts": True,
+            },
+        )
+        self.assertFalse(os.path.exists(os.path.join(cfg_dir, "agy_network.json")), "Patcher must not create agy_network.json")
+
         # Lock path normalization keeps slashes consistent
         self.assertEqual(
             _normalize_lock_dir(os.path.join(cfg_dir, "")),
             _normalize_lock_dir(cfg_dir),
         )
+
+    def test_patch_lock_reaps_dead_pid_within_two_seconds(self):
+        import time
+        cfg_dir = os.path.join(self.test_dir, "lock_cfg")
+        os.makedirs(cfg_dir, exist_ok=True)
+        # Obtain canonical lockfile path by creating and releasing a lock first
+        with _PatchLock(cfg_dir, writable=True) as lk:
+            lock_path = lk.lock_path
+
+        # Simulate crashed owner (dead PID) aged 3s -> must reap immediately
+        with open(lock_path, "w", encoding="utf-8") as f:
+            f.write("pid=999999\ncreated=1000\n")
+        old_ts = time.time() - 3.0
+        os.utime(lock_path, (old_ts, old_ts))
+        with _PatchLock(cfg_dir, writable=True):
+            self.assertTrue(os.path.exists(lock_path))
+
+        # Live PID aged 3s must NOT be reaped
+        with open(lock_path, "w", encoding="utf-8") as f:
+            f.write(f"pid={os.getpid()}\ncreated=1000\n")
+        os.utime(lock_path, (old_ts, old_ts))
+        try:
+            with self.assertRaises(RuntimeError):
+                with _PatchLock(cfg_dir, writable=True):
+                    pass
+        finally:
+            if os.path.exists(lock_path):
+                os.unlink(lock_path)
+
+    def test_is_system_protected_dir_and_wallpapers_fallback(self):
+        cfg_dir = os.path.join(self.test_dir, "wp_cfg")
+        os.makedirs(cfg_dir, exist_ok=True)
+        if os.name == "nt":
+            pf_dir = os.environ.get("ProgramFiles") or r"C:\Program Files"
+            self.assertTrue(PatchEngine._is_system_protected_dir(os.path.join(pf_dir, "SomePatcher")))
+        else:
+            self.assertTrue(PatchEngine._is_system_protected_dir("/opt/ave-maria-patcher"))
+            self.assertTrue(PatchEngine._is_system_protected_dir("/usr/share/ave-maria-patcher"))
+        self.assertFalse(PatchEngine._is_system_protected_dir(self.test_dir))
+
+    def test_sync_user_configs_creates_portable_user_config_and_pointer(self):
+        from unittest import mock
+        patcher_root = os.path.join(self.test_dir, "portable_patcher")
+        cust_dir = os.path.join(patcher_root, "customization")
+        ag_dir = os.path.join(self.test_dir, "ag_app")
+        appdata_cfg = os.path.join(self.test_dir, "appdata_cfg")
+        os.makedirs(cust_dir, exist_ok=True)
+        os.makedirs(ag_dir, exist_ok=True)
+        os.makedirs(appdata_cfg, exist_ok=True)
+
+        # Pre-populate legacy configs in AppData including private agy_accounts.json
+        with open(os.path.join(appdata_cfg, "agy_appearance.json"), "w", encoding="utf-8") as f:
+            json.dump({"blur": 19, "accentRgb": "10, 200, 100"}, f)
+        with open(os.path.join(appdata_cfg, "agy_extras_settings.json"), "w", encoding="utf-8") as f:
+            json.dump({"showPlayer": False}, f)
+        with open(os.path.join(appdata_cfg, "agy_accounts.json"), "w", encoding="utf-8") as f:
+            json.dump({"accounts": [{"email": "private@example.com"}]}, f)
+
+        eng = PatchEngine(ag_dir, cust_dir)
+        with mock.patch("patcher_core.engine.get_antigravity_config_dir", return_value=appdata_cfg):
+            eng.sync_user_configs(
+                wallpaper_dir="",
+                enabled_modules={"wallpaper": True, "media": True, "context": True, "i18n": True, "accounts": True},
+            )
+
+        user_cfg = os.path.join(patcher_root, "user_config")
+        self.assertTrue(os.path.isdir(user_cfg), "sync_user_configs must create portable user_config/ next to customization/")
+        self.assertFalse(os.path.exists(os.path.join(user_cfg, "agy_accounts.json")), "Private agy_accounts.json must NEVER be migrated into user_config/")
+
+        migrated_app = json.loads(open(os.path.join(user_cfg, "agy_appearance.json"), "r", encoding="utf-8").read())
+        migrated_ex = json.loads(open(os.path.join(user_cfg, "agy_extras_settings.json"), "r", encoding="utf-8").read())
+        self.assertEqual(migrated_app["blur"], 19)
+        self.assertEqual(migrated_app["accentRgb"], "10, 200, 100")
+        self.assertFalse(migrated_ex["showPlayer"])
+
+        pointer = json.loads(open(os.path.join(appdata_cfg, "wallpaper_config.json"), "r", encoding="utf-8").read())
+        self.assertEqual(os.path.abspath(pointer.get("userConfigDir", "")), os.path.abspath(user_cfg))
+        self.assertEqual(os.path.abspath(pointer.get("patcherRootDir", "")), os.path.abspath(patcher_root))
+
+    def test_rejects_overlapping_asar_bomb_entries(self):
+        bomb_path = os.path.join(self.test_dir, "bomb.asar")
+        chunk_size = 65536
+        files_map = {f"f{i}.bin": {"size": chunk_size, "offset": "0"} for i in range(500)}
+        json_bytes = json.dumps({"files": files_map}, separators=(",", ":")).encode("utf-8")
+        json_len = len(json_bytes)
+        padding = (4 - (json_len % 4)) % 4
+        padded_json = json_bytes + (b"\x00" * padding)
+        total_size = len(padded_json) + 8
+        payload_size = total_size - 4
+        with open(bomb_path, "wb") as f:
+            f.write(struct.pack("<IIII", 4, total_size, payload_size, json_len))
+            f.write(padded_json)
+            f.write(b"A" * chunk_size)
+
+        arc = AsarArchive(bomb_path)
+        with self.assertRaises(ValueError):
+            arc.verify_structural_bounds()
+        with self.assertRaises(ValueError):
+            arc.read_all_entries()
+        with self.assertRaises(ValueError):
+            arc.extract_all(os.path.join(self.test_dir, "bomb_out"))
+
+    def test_list_files_enforces_entry_count_limit(self):
+        import patcher_core.asar_engine as ae
+        asar_p = os.path.join(self.test_dir, "lim.asar")
+        pack_asar_from_dict({f"f{i}.txt": b"x" for i in range(5)}, asar_p)
+        arc = AsarArchive(asar_p)
+        orig_limit = ae.MAX_ARCHIVE_ENTRIES
+        ae.MAX_ARCHIVE_ENTRIES = 3
+        try:
+            with self.assertRaises(ValueError):
+                arc.list_files()
+        finally:
+            ae.MAX_ARCHIVE_ENTRIES = orig_limit
+
+    def test_dry_run_validate_handles_corrupt_orig_when_live_is_stock(self):
+        from patcher_core.engine import PatchEngine
+        cust_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "customization"))
+        hooks_path = os.path.join(cust_dir, "hooks", "host-hooks.json")
+        if not os.path.isfile(hooks_path):
+            return
+        with open(hooks_path, "r", encoding="utf-8") as f:
+            hooks = json.load(f)
+        ag_dir = os.path.join(self.test_dir, "ag_dry_eval")
+        res_dir = os.path.join(ag_dir, "resources")
+        files_map = {}
+        for item in hooks["files"]:
+            rel = item["target"]
+            base = rel[len("dist/"):] if rel.startswith("dist/") else rel
+            with open(os.path.join(cust_dir, "original_system", base), "rb") as sf:
+                files_map[rel] = sf.read()
+        os.makedirs(res_dir, exist_ok=True)
+        pack_asar_from_dict(files_map, os.path.join(res_dir, "app.asar"))
+        with open(os.path.join(res_dir, "app.asar.orig"), "wb") as f:
+            f.write(b"corrupt_orig")
+        eng = PatchEngine(ag_dir, cust_dir)
+        ok, errs = eng.dry_run_validate()
+        self.assertTrue(ok, f"dry_run_validate should validate live stock app.asar when .orig is corrupt: {errs}")
 
 
 if __name__ == "__main__":

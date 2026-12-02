@@ -8,18 +8,40 @@ import os
 import subprocess
 import sys
 
-from .detector import find_antigravity_dir, find_wallpaper_engine_workshop
+from .detector import find_antigravity_dir, find_wallpaper_engine_workshop, get_real_user_home
 from .engine import PatchEngine
+
+
+def _is_valid_customization_root(cand: str) -> bool:
+    return (
+        os.path.isfile(os.path.join(cand, "patch-manifest.json"))
+        and os.path.isfile(os.path.join(cand, "hooks", "host-hooks.json"))
+        and os.path.isdir(os.path.join(cand, "agy"))
+    )
 
 
 def _locate_customization_root() -> str:
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     cand = os.path.join(here, "customization")
-    if os.path.isdir(os.path.join(cand, "modules")) and os.path.isdir(os.path.join(cand, "patched_system")):
+    if _is_valid_customization_root(cand):
         return cand
     cwd_cand = os.path.join(os.getcwd(), "customization")
-    if os.path.isdir(os.path.join(cwd_cand, "modules")):
+    if _is_valid_customization_root(cwd_cand):
         return cwd_cand
+    if sys.platform.startswith("linux"):
+        fallbacks = [
+            "/usr/share/ave-maria-patcher/customization",
+            "/usr/local/share/ave-maria-patcher/customization",
+        ]
+        xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+        if xdg_data:
+            fallbacks.append(os.path.join(xdg_data, "ave-maria-patcher", "customization"))
+        home = get_real_user_home()
+        if home:
+            fallbacks.append(os.path.join(home, ".local", "share", "ave-maria-patcher", "customization"))
+        for fb in fallbacks:
+            if _is_valid_customization_root(fb):
+                return fb
     raise FileNotFoundError("Каталог customization/ не найден рядом с патчером.")
 
 

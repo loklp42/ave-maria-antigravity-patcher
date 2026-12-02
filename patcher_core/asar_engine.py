@@ -15,6 +15,12 @@ from typing import Dict, Any, Tuple, Optional, Callable, Set
 BLOCK_SIZE = 4 * 1024 * 1024  # 4 MB blocks for Electron integrity verification
 MAX_HEADER_JSON_BYTES = 64 * 1024 * 1024  # 64 MiB anti-OOM ceiling
 MAX_ENTRY_BYTES = 512 * 1024 * 1024  # 512 MiB single-entry ceiling
+MAX_TOTAL_PACKED_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB cumulative packed ceiling
+MAX_ARCHIVE_ENTRIES = 200_000
+
+
+def _max_cumulative_packed_bytes(file_len: int) -> int:
+    return min(max(file_len * 4, 16 * 1024 * 1024), MAX_TOTAL_PACKED_BYTES)
 
 
 def _validate_node_name(name: str):
@@ -205,11 +211,19 @@ class AsarArchive:
         if not isinstance(self.header, dict) or not isinstance(self.header.get("files"), dict):
             raise ValueError("Invalid ASAR header: missing root 'files' object")
 
+        entry_count = 0
+        total_packed = 0
+        max_total = _max_cumulative_packed_bytes(self.file_len)
+
         def traverse(node: Dict[str, Any], prefix: str = ""):
+            nonlocal entry_count, total_packed
             files = node.get("files")
             if not isinstance(files, dict):
                 raise ValueError(f"Invalid ASAR directory node: {prefix or '<root>'}")
             for name, child in files.items():
+                entry_count += 1
+                if entry_count > MAX_ARCHIVE_ENTRIES:
+                    raise ValueError(f"ASAR entry count exceeds ceiling ({entry_count} > {MAX_ARCHIVE_ENTRIES})")
                 _validate_node_name(name)
                 sub = f"{prefix}/{name}" if prefix else name
                 if not isinstance(child, dict):
@@ -227,6 +241,9 @@ class AsarArchive:
                     offset = _parse_int_field(child, "offset", sub, required=(size > 0), default=0)
                     if size > MAX_ENTRY_BYTES or self.base_offset + offset + size > self.file_len:
                         raise EOFError(f"Truncated or out-of-bounds ASAR entry: {sub}")
+                    total_packed += size
+                    if total_packed > max_total:
+                        raise ValueError(f"Overlapping/bomb ASAR cumulative size {total_packed} exceeds ceiling {max_total}")
 
         traverse(self.header)
 
@@ -246,6 +263,8 @@ class AsarArchive:
                         raise ValueError(f"Invalid ASAR entry metadata: {sub}")
                     traverse(child, sub)
             else:
+                if len(out) >= MAX_ARCHIVE_ENTRIES:
+                    raise ValueError(f"ASAR archive exceeds entry count limit ({MAX_ARCHIVE_ENTRIES})")
                 out[prefix] = node
 
         traverse(self.header)
@@ -273,8 +292,12 @@ class AsarArchive:
         executable flags, symlinks, and unpacked directory markers.
         """
         files = self.list_files()
+        if len(files) > MAX_ARCHIVE_ENTRIES:
+            raise ValueError(f"ASAR entry count exceeds ceiling ({len(files)} > {MAX_ARCHIVE_ENTRIES})")
         unpacked_dirs = self.list_unpacked_dirs()
         entries: Dict[str, Dict[str, Any]] = {}
+        total_packed = 0
+        max_total = _max_cumulative_packed_bytes(self.file_len)
 
         with open(self.asar_path, "rb") as f:
             for rel_path, meta in files.items():
@@ -294,6 +317,9 @@ class AsarArchive:
                     offset = _parse_int_field(meta, "offset", rel_path, required=(size > 0), default=0)
                     if size > MAX_ENTRY_BYTES or self.base_offset + offset + size > self.file_len:
                         raise EOFError(f"ASAR entry out of bounds: {rel_path}")
+                    total_packed += size
+                    if total_packed > max_total:
+                        raise ValueError(f"Overlapping/bomb ASAR cumulative size {total_packed} exceeds ceiling {max_total}")
                     if size > 0:
                         f.seek(self.base_offset + offset)
                         data = f.read(size)
@@ -335,8 +361,12 @@ class AsarArchive:
     def extract_all(self, dest_dir: str, filter_fn: Optional[Callable[[str], bool]] = None):
         """Extracts all or filtered files from the archive to a destination directory."""
         files = self.list_files()
+        if len(files) > MAX_ARCHIVE_ENTRIES:
+            raise ValueError(f"ASAR entry count exceeds ceiling ({len(files)} > {MAX_ARCHIVE_ENTRIES})")
         real_dest = os.path.realpath(dest_dir)
         os.makedirs(real_dest, exist_ok=True)
+        total_packed = 0
+        max_total = _max_cumulative_packed_bytes(self.file_len)
         with open(self.asar_path, "rb") as f:
             for rel_path, meta in files.items():
                 if filter_fn and not filter_fn(rel_path):
@@ -347,6 +377,9 @@ class AsarArchive:
                 offset = _parse_int_field(meta, "offset", rel_path, required=(size > 0), default=0)
                 if size > MAX_ENTRY_BYTES or self.base_offset + offset + size > self.file_len:
                     raise EOFError(f"ASAR entry out of bounds: {rel_path}")
+                total_packed += size
+                if total_packed > max_total:
+                    raise ValueError(f"Overlapping/bomb ASAR cumulative size {total_packed} exceeds ceiling {max_total}")
                 f.seek(self.base_offset + offset)
                 content = f.read(size)
                 if len(content) != size:

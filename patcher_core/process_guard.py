@@ -40,9 +40,51 @@ def _extract_argv0(cmdline_bytes: bytes) -> str:
     return argv0.decode("utf-8", errors="replace")
 
 
-def get_running_antigravity_pids() -> List[Tuple[int, str]]:
-    """Returns list of (PID, ProcessName) for active Antigravity components."""
+def _norm_compare_path(p: str) -> str:
+    if not p:
+        return ""
+    norm = os.path.abspath(p)
+    if norm.startswith("\\\\?\\"):
+        norm = norm[4:]
+    norm = os.path.normcase(norm).rstrip("\\/")
+    return norm
+
+
+def _is_exe_under_install_dir(exe_path: str, install_dir: str) -> bool:
+    """Returns True if `exe_path` resides inside `install_dir` (case-insensitive on Windows)."""
+    target_dir = _norm_compare_path(install_dir)
+    proc_exe = _norm_compare_path(exe_path)
+    if not target_dir:
+        return True
+    if not proc_exe:
+        return False
+    return proc_exe == target_dir or proc_exe.startswith(target_dir + os.path.sep)
+
+
+def _get_windows_process_exe_path(pid: int) -> str:
+    try:
+        import ctypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        k32 = ctypes.windll.kernel32
+        handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return ""
+        try:
+            buf_len = ctypes.c_ulong(1024)
+            buf = ctypes.create_unicode_buffer(1024)
+            if k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(buf_len)):
+                return buf.value
+        finally:
+            k32.CloseHandle(handle)
+    except Exception:
+        pass
+    return ""
+
+
+def get_running_antigravity_pids(ag_dir: str = "") -> List[Tuple[int, str]]:
+    """Returns list of (PID, ProcessName) for active Antigravity components (optionally scoped to `ag_dir`)."""
     found: List[Tuple[int, str]] = []
+    scope_dir = (ag_dir or "").strip()
 
     if sys.platform == "win32":
         try:
@@ -51,13 +93,21 @@ def get_running_antigravity_pids() -> List[Tuple[int, str]]:
                 encoding="utf-8",
                 errors="replace",
             )
+            self_pid = os.getpid()
             for line in output.splitlines():
                 parts = [p.strip(' "') for p in line.split('","')]
                 if len(parts) >= 2:
                     pname = parts[0].lower()
                     if pname in WINDOWS_TARGETS:
                         try:
-                            found.append((int(parts[1]), parts[0]))
+                            pid = int(parts[1])
+                            if pid == self_pid:
+                                continue
+                            if scope_dir:
+                                exe_path = _get_windows_process_exe_path(pid)
+                                if exe_path and not _is_exe_under_install_dir(exe_path, scope_dir):
+                                    continue
+                            found.append((pid, parts[0]))
                         except ValueError:
                             pass
         except Exception:
@@ -85,6 +135,7 @@ def get_running_antigravity_pids() -> List[Tuple[int, str]]:
                 continue
 
             matched = None
+            exe_path = ""
             try:
                 exe_path = os.readlink(os.path.join(proc_dir, "exe"))
                 if _is_patcher_text(exe_path):
@@ -107,21 +158,25 @@ def get_running_antigravity_pids() -> List[Tuple[int, str]]:
                     pass
 
             if matched:
+                if scope_dir and exe_path:
+                    clean_exe = exe_path[:-10] if exe_path.endswith(" (deleted)") else exe_path
+                    if not _is_exe_under_install_dir(clean_exe, scope_dir):
+                        continue
                 found.append((pid, matched))
 
     return found
 
 
-def terminate_antigravity_processes(timeout_sec: float = 4.0) -> bool:
+def terminate_antigravity_processes(timeout_sec: float = 4.0, ag_dir: str = "") -> bool:
     """Gracefully requests termination, then force kills if still running."""
-    pids = get_running_antigravity_pids()
+    pids = get_running_antigravity_pids(ag_dir=ag_dir)
     if not pids:
         return True
 
     if sys.platform == "win32":
         start = time.time()
         while True:
-            current = get_running_antigravity_pids()
+            current = get_running_antigravity_pids(ag_dir=ag_dir)
             if not current:
                 return True
             for pid, _ in current:
@@ -135,7 +190,7 @@ def terminate_antigravity_processes(timeout_sec: float = 4.0) -> bool:
                 except Exception:
                     pass
             if time.time() - start >= timeout_sec:
-                return len(get_running_antigravity_pids()) == 0
+                return len(get_running_antigravity_pids(ag_dir=ag_dir)) == 0
             time.sleep(0.2)
 
     if sys.platform.startswith("linux"):
@@ -148,11 +203,11 @@ def terminate_antigravity_processes(timeout_sec: float = 4.0) -> bool:
         soft_wait = min(2.5, timeout_sec * 0.6)
         start = time.time()
         while time.time() - start < soft_wait:
-            if not get_running_antigravity_pids():
+            if not get_running_antigravity_pids(ag_dir=ag_dir):
                 return True
             time.sleep(0.2)
 
-        remaining = get_running_antigravity_pids()
+        remaining = get_running_antigravity_pids(ag_dir=ag_dir)
         if remaining:
             for pid, _ in remaining:
                 try:
@@ -160,10 +215,10 @@ def terminate_antigravity_processes(timeout_sec: float = 4.0) -> bool:
                 except OSError:
                     pass
             while time.time() - start < timeout_sec:
-                if not get_running_antigravity_pids():
+                if not get_running_antigravity_pids(ag_dir=ag_dir):
                     return True
                 time.sleep(0.2)
-        return len(get_running_antigravity_pids()) == 0
+        return len(get_running_antigravity_pids(ag_dir=ag_dir)) == 0
 
     return True
 

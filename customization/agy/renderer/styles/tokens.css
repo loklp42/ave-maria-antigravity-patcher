@@ -1,0 +1,422 @@
+/* ===== 1. Clean Unified Design Tokens (Zero Neon, Unified Corner Radius, Consistent Transparency) ===== */
+:root,
+:host {
+    --agy-accent-rgb: {{ACCENT_RGB}};
+    --agy-tint-rgb: {{TINT_RGB}};
+    --agy-ui-font: {{UI_FONT}};
+    --agy-mono-font: {{MONO_FONT}};
+    --agy-base-font-size: {{FONT_SIZE}};
+    --agy-font-scale: 1;
+
+    --agy-fg: #f8fafc;
+    --agy-fg-secondary: #e2e8f0;
+    --agy-fg-muted: #b8c4d4;
+    --agy-fg-subtle: #8b9bb0;
+    --agy-border: rgba(255, 255, 255, 0.15);
+    --agy-border-strong: rgba(255, 255, 255, 0.26);
+    --agy-divider: rgba(255, 255, 255, 0.11);
+    --agy-hover-bg: rgba(255, 255, 255, 0.08);
+    --agy-subtle-bg: rgba(255, 255, 255, 0.06);
+    --agy-subtle-bg-strong: rgba(255, 255, 255, 0.14);
+    --agy-backdrop-bg: rgba(4, 6, 10, 0.56);
+    --agy-nav-bg: rgba(255, 255, 255, 0.02);
+    --agy-card-bg: rgba(255, 255, 255, 0.035);
+    --agy-scrim-color: rgba(6, 8, 14, 0.88);
+    --agy-scrollbar-thumb: rgba(255, 255, 255, 0.16);
+    --agy-scrollbar-thumb-hover: rgba(255, 255, 255, 0.30);
+    --agy-shadow-panel: 0 18px 46px rgba(0, 0, 0, 0.42);
+    --agy-shadow-card: 0 10px 30px rgba(0, 0, 0, 0.36);
+    --agy-shadow-card-focus: 0 12px 34px rgba(0, 0, 0, 0.44);
+
+    --agy-radius: 10px;
+    --agy-radius-sm: 7px;
+    --agy-radius-lg: 10px;
+
+    /* Override Tailwind v4 / native radius variables so the ENTIRE app shares one unified corner radius */
+    --radius: var(--agy-radius);
+    --radius-sm: var(--agy-radius-sm);
+    --radius-md: var(--agy-radius-sm);
+    --radius-lg: var(--agy-radius);
+    --radius-xl: var(--agy-radius);
+    --radius-2xl: var(--agy-radius);
+    --radius-3xl: var(--agy-radius);
+    --nux-radius-sm: var(--agy-radius-sm);
+    --nux-radius-md: var(--agy-radius);
+    --nux-radius-lg: var(--agy-radius);
+    --nux-radius-xl: var(--agy-radius);
+
+    --agy-wp-dim: 0.36;
+    --agy-video-blur: 0px;
+    --agy-video-blur-num: 0;
+    --agy-panel-alpha: 0.68;
+    --agy-surface-base-alpha: 0.380;
+    --agy-surface-sidebar-alpha: 0.641;
+    --agy-surface-card-alpha: 0.698;
+    --agy-surface-composer-alpha: 0.732;
+    --agy-surface-editor-alpha: 0.800;
+    --agy-surface-modal-alpha: 0.773;
+    --agy-surface-titlebar-alpha: 0.724;
+    --agy-effective-alpha: var(--agy-surface-sidebar-alpha);
+    --agy-panel-blur: 20px;
+    --agy-surface-base: rgba(var(--agy-tint-rgb), var(--agy-surface-base-alpha));
+    --agy-surface-sidebar: rgba(var(--agy-tint-rgb), var(--agy-surface-sidebar-alpha));
+    --agy-surface-card: rgba(var(--agy-tint-rgb), var(--agy-surface-card-alpha));
+    --agy-surface-composer: rgba(var(--agy-tint-rgb), var(--agy-surface-composer-alpha));
+    --agy-surface-editor: rgba(var(--agy-tint-rgb), var(--agy-surface-editor-alpha));
+    --agy-surface-modal: rgba(var(--agy-tint-rgb), var(--agy-surface-modal-alpha));
+    --agy-surface-dialog: var(--agy-surface-modal);
+    --agy-surface-titlebar: rgba(var(--agy-tint-rgb), var(--agy-surface-titlebar-alpha));
+    --agy-surface-popover: rgba(var(--agy-tint-rgb), 0.90);
+    --agy-surface-dropdown: rgba(var(--agy-tint-rgb), 0.90);
+    --agy-surface-sticky: var(--agy-surface-popover);
+    --agy-luma-boost: 0;
+    --agy-hc-scrim-lift: 0;
+    --agy-scrim-opacity: 0.36;
+    --agy-video-sat: 1.00;
+    --agy-video-contrast: 1.00;
+    --agy-video-fit: cover;
+
+    --agy-danger-fg: #f87171;
+    --agy-warn-fg: #fbbf24;
+    --agy-ok-fg: #4ade80;
+    --agy-code-fg: #e2e8f0;
+    --code-foreground: var(--agy-code-fg) !important;
+    --color-code: var(--agy-code-fg) !important;
+
+    --agy-diff-add-bg: rgba(34, 197, 94, 0.16);
+    --agy-diff-add-word-bg: rgba(34, 197, 94, 0.32);
+    --agy-diff-add-border: rgba(74, 222, 128, 0.72);
+    --agy-diff-add-fg: #86efac;
+    --agy-diff-del-bg: rgba(239, 68, 68, 0.16);
+    --agy-diff-del-word-bg: rgba(239, 68, 68, 0.32);
+    --agy-diff-del-border: rgba(248, 113, 113, 0.72);
+    --agy-diff-del-fg: #fca5a5;
+
+    --agy-on-solid-accent: #000000;
+    --agy-on-tinted-accent: #ffffff;
+    --agy-accent-text: #93c5fd;
+
+    --shell: transparent !important;
+    --shell-canvas: transparent !important;
+    color-scheme: dark;
+}
+
+html[data-agy-surface="light"] {
+    --agy-fg: #111827;
+    --agy-fg-secondary: #1f2937;
+    --agy-fg-muted: #475569;
+    --agy-fg-subtle: #64748b;
+    --agy-border: rgba(15, 23, 42, 0.16);
+    --agy-border-strong: rgba(15, 23, 42, 0.28);
+    --agy-divider: rgba(15, 23, 42, 0.12);
+    --agy-hover-bg: rgba(255, 255, 255, 0.54);
+    --agy-subtle-bg: rgba(248, 250, 252, 0.56);
+    --agy-subtle-bg-strong: rgba(241, 245, 249, 0.74);
+    --agy-backdrop-bg: rgba(241, 245, 249, 0.20);
+    --agy-nav-bg: rgba(255, 255, 255, 0.38);
+    --agy-card-bg: rgba(255, 255, 255, 0.50);
+    --agy-scrim-color: rgba(250, 251, 254, 0.92);
+    --agy-scrollbar-thumb: rgba(15, 23, 42, 0.22);
+    --agy-scrollbar-thumb-hover: rgba(15, 23, 42, 0.38);
+    --agy-shadow-panel: 0 16px 40px rgba(15, 23, 42, 0.14);
+    --agy-shadow-card: 0 8px 24px rgba(15, 23, 42, 0.10);
+    --agy-shadow-card-focus: 0 10px 28px rgba(15, 23, 42, 0.16);
+    --agy-danger-fg: #b91c1c;
+    --agy-warn-fg: #b45309;
+    --agy-ok-fg: #15803d;
+    --agy-code-fg: #0f172a;
+    --agy-diff-add-bg: rgba(22, 163, 74, 0.14);
+    --agy-diff-add-word-bg: rgba(22, 163, 74, 0.28);
+    --agy-diff-add-border: #16a34a;
+    --agy-diff-add-fg: #14532d;
+    --agy-diff-del-bg: rgba(220, 38, 38, 0.13);
+    --agy-diff-del-word-bg: rgba(220, 38, 38, 0.26);
+    --agy-diff-del-border: #dc2626;
+    --agy-diff-del-fg: #7f1d1d;
+    color-scheme: light;
+}
+
+html[data-agy-contrast="high"] {
+    --agy-fg: #ffffff;
+    --agy-fg-secondary: #f8fafc;
+    --agy-fg-muted: #e2e8f0;
+    --agy-fg-subtle: #cbd5e1;
+    --agy-border: rgba(255, 255, 255, 0.42);
+    --agy-border-strong: rgba(255, 255, 255, 0.68);
+    --agy-divider: rgba(255, 255, 255, 0.32);
+    --agy-hover-bg: rgba(255, 255, 255, 0.15);
+    --agy-subtle-bg: rgba(255, 255, 255, 0.12);
+    --agy-subtle-bg-strong: rgba(255, 255, 255, 0.25);
+    --agy-nav-bg: rgba(255, 255, 255, 0.035);
+    --agy-card-bg: rgba(255, 255, 255, 0.065);
+    --agy-hc-scrim-lift: 0.12;
+    --agy-danger-fg: #fca5a5;
+    --agy-warn-fg: #fde047;
+    --agy-ok-fg: #86efac;
+    --agy-diff-add-bg: rgba(34, 197, 94, 0.22);
+    --agy-diff-del-bg: rgba(239, 68, 68, 0.22);
+}
+
+html[data-agy-surface="light"][data-agy-contrast="high"] {
+    --agy-fg: #000000;
+    --agy-fg-secondary: #0f172a;
+    --agy-fg-muted: #1e293b;
+    --agy-fg-subtle: #334155;
+    --agy-border: rgba(15, 23, 42, 0.44);
+    --agy-border-strong: rgba(15, 23, 42, 0.68);
+    --agy-divider: rgba(15, 23, 42, 0.34);
+    --agy-hover-bg: rgba(255, 255, 255, 0.74);
+    --agy-subtle-bg: rgba(241, 245, 249, 0.72);
+    --agy-subtle-bg-strong: rgba(226, 232, 240, 0.86);
+    --agy-nav-bg: rgba(248, 250, 252, 0.56);
+    --agy-card-bg: rgba(255, 255, 255, 0.66);
+    --agy-hc-scrim-lift: 0.12;
+    --agy-danger-fg: #991b1b;
+    --agy-warn-fg: #92400e;
+    --agy-ok-fg: #14532d;
+    --agy-diff-add-bg: rgba(22, 163, 74, 0.20);
+    --agy-diff-del-bg: rgba(220, 38, 38, 0.19);
+}
+
+/* Hide visual blocks moved from Antigravity's native Appearance tab into Personalization */
+[data-agy-hidden-native-appearance="1"] {
+    display: none !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+}
+
+/* Prevent dropdown menus, top bar options, and buttons from wrapping awkwardly onto 2 lines at 18px font */
+[data-testid="title-menu-bar-item"],
+[data-testid="title-menu-bar-option"],
+[data-testid="title-menu-bar-option"] > span,
+[data-testid="settings-sidebar"] button[data-testid^="settings-nav-item-"],
+[data-testid="model-selector-item"],
+[data-testid="model-selector-orchestrator"],
+[data-testid="model-selector-effort-option"],
+[data-slot="toggle-group"] > button,
+.agy-select-trigger,
+button.agy-button {
+    white-space: nowrap !important;
+}
+
+[data-testid="title-menu-bar"] [data-browser-occluder="true"] {
+    width: max-content !important;
+    min-width: max(225px, max-content) !important;
+    max-width: min(440px, 92vw) !important;
+}
+
+[role="menu"],
+[role="listbox"],
+[data-radix-menu-content] {
+    min-width: max(210px, max-content) !important;
+    max-width: min(460px, 92vw) !important;
+}
+
+[role="menu"] [role="menuitem"],
+[role="menu"] [role="menuitemcheckbox"],
+[role="menu"] [role="menuitemradio"],
+[data-radix-menu-content] [role="menuitem"] {
+    white-space: nowrap !important;
+}
+
+/* Keep multi-line helper descriptions inside menus/popovers readable without breaking single-line truncated rows */
+[role="menu"] .text-muted-foreground:not(.truncate),
+[role="listbox"] .text-muted-foreground:not(.truncate),
+[role="dialog"] .text-muted-foreground:not(.truncate),
+[role="tooltip"] {
+    white-space: normal !important;
+}
+
+[data-split-root="true"] > div:has([data-testid="settings-sidebar"]) {
+    width: clamp(240px, 15.5em, 300px) !important;
+    min-width: clamp(240px, 15.5em, 300px) !important;
+    flex: 0 0 clamp(240px, 15.5em, 300px) !important;
+}
+
+[data-split-root="true"] > div:has([data-testid="settings-sidebar"]) > div,
+[data-testid="settings-sidebar"] {
+    width: 100% !important;
+    min-width: 0 !important;
+}
+
+[data-testid="settings-sidebar"] button[data-testid^="settings-nav-item-"] {
+    max-width: 100% !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+}
+
+/* Fully neutralize native Antigravity theme classes/attributes (.light, .dark, data-theme, data-color-mode) */
+:root,
+html,
+:root.light,
+html.light,
+html[data-theme="light"],
+html[data-color-mode="light"],
+body.light,
+body[data-theme="light"],
+body[data-color-mode="light"],
+:root.dark,
+html.dark,
+html[data-theme="dark"],
+html[data-color-mode="dark"],
+body.dark,
+body[data-theme="dark"],
+body[data-color-mode="dark"],
+html[data-agy-theme-mode] [data-theme],
+html[data-agy-theme-mode] [data-color-mode] {
+    --background: transparent !important;
+    --color-background: transparent !important;
+    --sidebar: var(--agy-surface-sidebar) !important;
+    --color-sidebar: var(--agy-surface-sidebar) !important;
+    --sidebar-secondary: rgba(var(--agy-accent-rgb), 0.20) !important;
+    --color-sidebar-secondary: rgba(var(--agy-accent-rgb), 0.20) !important;
+
+    --card: var(--agy-surface-card) !important;
+    --color-card: var(--agy-surface-card) !important;
+    --popover: var(--agy-surface-popover, var(--agy-surface-modal)) !important;
+    --color-popover: var(--agy-surface-popover, var(--agy-surface-modal)) !important;
+    --glass: var(--agy-surface-card) !important;
+    --glass-border: var(--agy-border) !important;
+    --glass-highlight: var(--agy-hover-bg) !important;
+
+    --foreground: var(--agy-fg) !important;
+    --color-foreground: var(--agy-fg) !important;
+    --card-foreground: var(--agy-fg) !important;
+    --color-card-foreground: var(--agy-fg) !important;
+    --popover-foreground: var(--agy-fg) !important;
+    --color-popover-foreground: var(--agy-fg) !important;
+    --sidebar-foreground: var(--agy-fg) !important;
+    --color-sidebar-foreground: var(--agy-fg) !important;
+    --sidebar-muted: var(--agy-subtle-bg) !important;
+    --color-sidebar-muted: var(--agy-subtle-bg) !important;
+    --sidebar-border: var(--agy-divider) !important;
+    --color-sidebar-border: var(--agy-divider) !important;
+    --card-border: var(--agy-border) !important;
+    --color-card-border: var(--agy-border) !important;
+    --secondary: var(--agy-subtle-bg) !important;
+    --color-secondary: var(--agy-subtle-bg) !important;
+    --secondary-foreground: var(--agy-fg-secondary) !important;
+    --color-secondary-foreground: var(--agy-fg-secondary) !important;
+    --muted-foreground: var(--agy-fg-muted) !important;
+    --color-muted-foreground: var(--agy-fg-muted) !important;
+    --accent-foreground: var(--agy-on-solid-accent) !important;
+    --color-accent-foreground: var(--agy-on-solid-accent) !important;
+    --border: var(--agy-border) !important;
+    --color-border: var(--agy-border) !important;
+    --input: var(--agy-border) !important;
+    --color-input: var(--agy-border) !important;
+    --card-edge: var(--agy-divider) !important;
+
+    --onyx-frame: var(--agy-surface-sidebar) !important;
+    --onyx-raised: var(--agy-surface-card) !important;
+    --onyx-selected: rgba(var(--agy-accent-rgb), 0.20) !important;
+    --onyx-well: var(--agy-surface-sidebar) !important;
+    --onyx-key: rgba(var(--agy-accent-rgb), 0.28) !important;
+
+    --primary: rgb(var(--agy-accent-rgb)) !important;
+    --color-primary: rgb(var(--agy-accent-rgb)) !important;
+    --primary-foreground: var(--agy-on-solid-accent) !important;
+    --color-primary-foreground: var(--agy-on-solid-accent) !important;
+    --cta: rgb(var(--agy-accent-rgb)) !important;
+    --cta-foreground: var(--agy-on-solid-accent) !important;
+    --accent: rgb(var(--agy-accent-rgb)) !important;
+    --link: var(--agy-accent-text) !important;
+    --color-link: var(--agy-accent-text) !important;
+    --home-glow: transparent !important;
+    --code-foreground: color-mix(in srgb, var(--foreground, #f8fafc) 65%, rgb(var(--agy-accent-rgb))) !important;
+    --color-code: color-mix(in srgb, var(--foreground, #f8fafc) 65%, rgb(var(--agy-accent-rgb))) !important;
+    --ring: rgba(var(--agy-accent-rgb), 0.45) !important;
+    --focus-ring-color: rgba(var(--agy-accent-rgb), 0.45) !important;
+    --nux-focus-ring: rgba(var(--agy-accent-rgb), 0.50) !important;
+    --muted: var(--agy-surface-sidebar) !important;
+    --color-muted: var(--agy-surface-sidebar) !important;
+    --sash-line: rgba(var(--agy-accent-rgb), 0.45) !important;
+    --sash-glow: transparent !important;
+    --editor-selection-background: rgba(var(--agy-accent-rgb), 0.30) !important;
+    --editor-comment-selection-background: rgba(var(--agy-accent-rgb), 0.20) !important;
+
+    --vscode-editor-background: transparent !important;
+    --vscode-editor-foreground: var(--agy-fg) !important;
+    --vscode-editorGutter-background: transparent !important;
+    --vscode-editorLineNumber-foreground: var(--agy-fg-subtle) !important;
+    --vscode-editorLineNumber-activeForeground: var(--agy-fg) !important;
+    --vscode-editor-lineHighlightBackground: var(--agy-hover-bg) !important;
+    --vscode-editor-selectionBackground: rgba(var(--agy-accent-rgb), 0.26) !important;
+    --vscode-editorWidget-background: var(--agy-surface-popover, var(--agy-surface-modal)) !important;
+    --vscode-editorWidget-border: var(--agy-border) !important;
+    --vscode-sideBar-background: var(--agy-surface-sidebar) !important;
+    --vscode-sideBarSectionHeader-background: transparent !important;
+    --vscode-panel-background: var(--agy-surface-sidebar) !important;
+    --vscode-quickInput-background: var(--agy-surface-popover, var(--agy-surface-modal)) !important;
+    --vscode-quickInput-foreground: var(--agy-fg) !important;
+    --vscode-quickInputList-focusBackground: var(--agy-hover-bg) !important;
+    --vscode-menu-background: var(--agy-surface-popover, var(--agy-surface-modal)) !important;
+    --vscode-menu-foreground: var(--agy-fg) !important;
+    --vscode-menu-selectionBackground: rgba(var(--agy-accent-rgb), 0.22) !important;
+    --vscode-menu-separatorBackground: var(--agy-divider) !important;
+    --vscode-editorHoverWidget-background: var(--agy-surface-popover, var(--agy-surface-modal)) !important;
+    --vscode-editorHoverWidget-border: var(--agy-border) !important;
+    --vscode-editorSuggestWidget-background: var(--agy-surface-popover, var(--agy-surface-modal)) !important;
+    --vscode-editorSuggestWidget-border: var(--agy-border) !important;
+    --vscode-input-background: var(--agy-subtle-bg) !important;
+    --vscode-input-foreground: var(--agy-fg) !important;
+    --vscode-input-border: var(--agy-border) !important;
+    --vscode-dropdown-background: var(--agy-subtle-bg) !important;
+    --vscode-dropdown-listBackground: var(--agy-surface-popover, var(--agy-surface-modal)) !important;
+    --vscode-dropdown-foreground: var(--agy-fg) !important;
+    --vscode-dropdown-border: var(--agy-border) !important;
+    --vscode-button-secondaryBackground: var(--agy-subtle-bg) !important;
+    --vscode-button-secondaryHoverBackground: var(--agy-subtle-bg-strong) !important;
+    --vscode-button-secondaryForeground: var(--agy-fg) !important;
+    --vscode-notifications-background: var(--agy-surface-popover, var(--agy-surface-modal)) !important;
+    --vscode-notifications-foreground: var(--agy-fg) !important;
+    --vscode-notifications-border: var(--agy-border) !important;
+    --vscode-list-hoverBackground: var(--agy-hover-bg) !important;
+    --vscode-list-activeSelectionBackground: rgba(var(--agy-accent-rgb), 0.22) !important;
+    --vscode-list-inactiveSelectionBackground: var(--agy-subtle-bg-strong) !important;
+    --vscode-editorStickyScroll-background: var(--agy-surface-sticky, var(--agy-surface-editor)) !important;
+    --vscode-diffEditor-insertedLineBackground: var(--agy-diff-add-bg) !important;
+    --vscode-diffEditor-insertedTextBackground: var(--agy-diff-add-word-bg) !important;
+    --vscode-diffEditor-removedLineBackground: var(--agy-diff-del-bg) !important;
+    --vscode-diffEditor-removedTextBackground: var(--agy-diff-del-word-bg) !important;
+    --vscode-editorGutter-addedBackground: var(--agy-diff-add-border) !important;
+    --vscode-editorGutter-deletedBackground: var(--agy-diff-del-border) !important;
+    --vscode-badge-background: var(--agy-subtle-bg) !important;
+    --vscode-badge-foreground: var(--agy-fg) !important;
+    --vscode-breadcrumb-background: transparent !important;
+    --surface: var(--agy-surface-card) !important;
+    --color-surface: var(--agy-surface-card) !important;
+    --surface-raised: var(--agy-surface-card) !important;
+    --color-surface-raised: var(--agy-surface-card) !important;
+    --surface-overlay: var(--agy-surface-popover, var(--agy-surface-modal)) !important;
+    --color-surface-overlay: var(--agy-surface-popover, var(--agy-surface-modal)) !important;
+    --surface-secondary: var(--agy-subtle-bg) !important;
+    --color-surface-secondary: var(--agy-subtle-bg) !important;
+    --panel: var(--agy-surface-sidebar) !important;
+    --color-panel: var(--agy-surface-sidebar) !important;
+    --header: var(--agy-surface-sticky, var(--agy-surface-popover)) !important;
+    --color-header: var(--agy-surface-sticky, var(--agy-surface-popover)) !important;
+    --modal: var(--agy-surface-dialog, var(--agy-surface-modal)) !important;
+    --color-modal: var(--agy-surface-dialog, var(--agy-surface-modal)) !important;
+    --ide-background: transparent !important;
+    --ide-surface: var(--agy-surface-card) !important;
+    --ide-panel: var(--agy-surface-sidebar) !important;
+    --badge: var(--agy-subtle-bg) !important;
+    --color-badge: var(--agy-subtle-bg) !important;
+    --chip: var(--agy-subtle-bg) !important;
+    --color-chip: var(--agy-subtle-bg) !important;
+    --onyx-surface: var(--agy-surface-card) !important;
+    --onyx-badge: var(--agy-subtle-bg) !important;
+    --onyx-chip: var(--agy-subtle-bg) !important;
+    --onyx-pill: var(--agy-subtle-bg) !important;
+
+    --font-sans: var(--agy-ui-font) !important;
+    --font-ui: var(--agy-ui-font) !important;
+
+    --color-blue-300: color-mix(in srgb, rgb(var(--agy-accent-rgb)) 70%, #ffffff) !important;
+    --color-blue-400: color-mix(in srgb, rgb(var(--agy-accent-rgb)) 85%, #ffffff) !important;
+    --color-blue-500: rgb(var(--agy-accent-rgb)) !important;
+    --color-blue-600: color-mix(in srgb, rgb(var(--agy-accent-rgb)) 85%, #000000) !important;
+    --color-blue-700: color-mix(in srgb, rgb(var(--agy-accent-rgb)) 70%, #000000) !important;
+    --color-blue-800: color-mix(in srgb, rgb(var(--agy-accent-rgb)) 55%, #000000) !important;
+}

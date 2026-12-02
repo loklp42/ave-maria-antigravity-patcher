@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ru"{{PRIV_ATTR}}>
+<head>
+<meta charset="utf-8">
+<title>Antigravity — Accounts</title>
+{{STYLE}}
+</head>
+<body class="agy-picker">
+<div class="bg-layer">
+    <canvas id="bg-shader"></canvas>
+    <video id="bg-video" autoplay loop muted playsinline></video>
+    <img id="bg-img" alt="">
+    <div class="bg-dim"></div>
+</div>
+<div class="page">
+    <div class="wrap">
+        <div class="header">
+            <div class="header-left">
+                <h1 id="hdr-title">Выбор аккаунта</h1>
+                <p id="hdr-sub">Отдельные аккаунты Google со своими тарифами и лимитами в одном окне</p>
+            </div>
+            <div class="header-actions">
+                <form class="add-form" id="add-form">
+                    <input class="inp" id="new-label" type="text" maxlength="48" placeholder="Метка нового аккаунта...">
+                    <button class="btn btn-primary" id="btn-add" type="submit">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                        <span id="lbl-add">Добавить аккаунт</span>
+                    </button>
+                </form>
+                <button class="btn" id="btn-vault-hub" type="button" data-agy-tip="Общие навыки, правила для ИИ, проекты и наборы">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+                    <span id="lbl-vault-hub">Навыки</span>
+                </button>
+                <button class="btn" id="btn-stats-toggle" type="button" data-agy-tip="Время работы и картинка с итогами недели">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                    <span id="lbl-stats-toggle">Статистика</span>
+                </button>
+                <button class="btn btn-icon" id="btn-isolation-info" type="button" data-agy-tip="Что разделяется между аккаунтами, а что нет" aria-label="Как работает разделение">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                </button>
+                <button class="btn" id="btn-lang" type="button" data-agy-tip="RU / EN">RU</button>
+            </div>
+        </div>
+        <div class="banner" id="banner" role="status"><span id="banner-text"></span><div class="banner-bar"><div class="banner-bar-fill"></div></div></div>
+        <section class="stats-drawer" id="stats-drawer" aria-hidden="true"></section>
+        <div class="grid" id="grid"></div>
+    </div>
+</div>
+<div class="iso-modal-backdrop" id="isolation-disclaimer-modal" role="dialog" aria-modal="true" aria-labelledby="iso-modal-title" hidden>
+    <div class="iso-modal-card">
+        <div class="iso-modal-head">
+            <div class="iso-modal-title-wrap">
+                <span class="iso-badge" id="iso-modal-badge"></span>
+                <h2 id="iso-modal-title"></h2>
+            </div>
+            <button class="icon-btn" id="btn-iso-x" type="button" aria-label="Close">×</button>
+        </div>
+        <div class="iso-guide-tabs" id="iso-guide-tabs" role="tablist" hidden></div>
+        <p class="iso-lead" id="iso-modal-lead"></p>
+        <div class="iso-cols" id="iso-cols-box">
+            <div class="iso-col iso-col-ok">
+                <div class="iso-col-hdr" id="iso-yes-hdr"></div>
+                <ul id="iso-yes-list"></ul>
+            </div>
+            <div class="iso-col iso-col-warn">
+                <div class="iso-col-hdr" id="iso-no-hdr"></div>
+                <ul id="iso-no-list"></ul>
+            </div>
+        </div>
+        <div class="iso-guide-body" id="iso-guide-body"></div>
+        <label class="iso-chk-row" id="iso-chk-row">
+            <input type="checkbox" id="chk-iso-confirm">
+            <span id="lbl-iso-confirm"></span>
+        </label>
+        <div class="iso-modal-foot">
+            <button class="btn" id="btn-iso-cancel" type="button"></button>
+            <button class="btn btn-primary" id="btn-iso-proceed" type="button"></button>
+        </div>
+    </div>
+</div>
+<div class="iso-modal-backdrop" id="vault-hub-modal" role="dialog" aria-modal="true" hidden>
+    <div class="iso-modal-card vault-modal-card" id="vault-hub-card"></div>
+</div>
+{{SCRIPT}}
+</body>
+</html>

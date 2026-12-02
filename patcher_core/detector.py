@@ -112,6 +112,73 @@ def _find_linux_dir_from_desktop_entries(home: str) -> Optional[str]:
     return None
 
 
+def _extract_windows_install_dir(raw_val: str) -> Optional[str]:
+    """Extracts a valid Antigravity install root from InstallLocation or UninstallString."""
+    if not raw_val or not isinstance(raw_val, str):
+        return None
+    s = raw_val.strip().strip('"')
+    if not s:
+        return None
+    if _is_valid_antigravity_dir(s):
+        return s
+    parent = os.path.dirname(s)
+    if _is_valid_antigravity_dir(parent):
+        return parent
+    return None
+
+
+def _find_windows_antigravity_in_registry() -> Optional[str]:
+    """Queries 64-bit and 32-bit Uninstall hives (including InnoSetup subkeys) for Antigravity."""
+    if not winreg:
+        return None
+    uninstall_root = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    views = [0, winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY]
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in views:
+            try:
+                with winreg.OpenKey(root, uninstall_root + r"\antigravity", 0, winreg.KEY_READ | view) as key:
+                    for val_name in ("InstallLocation", "Inno Setup: App Path"):
+                        try:
+                            loc, _ = winreg.QueryValueEx(key, val_name)
+                            resolved = _extract_windows_install_dir(loc)
+                            if resolved:
+                                return resolved
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+            try:
+                with winreg.OpenKey(root, uninstall_root, 0, winreg.KEY_READ | view) as ukey:
+                    idx = 0
+                    while True:
+                        try:
+                            sub_name = winreg.EnumKey(ukey, idx)
+                            idx += 1
+                        except OSError:
+                            break
+                        try:
+                            with winreg.OpenKey(ukey, sub_name, 0, winreg.KEY_READ | view) as sk:
+                                try:
+                                    disp = str(winreg.QueryValueEx(sk, "DisplayName")[0] or "")
+                                except OSError:
+                                    disp = ""
+                                if "antigravity" not in sub_name.lower() and "antigravity" not in disp.lower():
+                                    continue
+                                for val_name in ("InstallLocation", "Inno Setup: App Path", "UninstallString"):
+                                    try:
+                                        raw_v, _ = winreg.QueryValueEx(sk, val_name)
+                                        resolved = _extract_windows_install_dir(raw_v)
+                                        if resolved:
+                                            return resolved
+                                    except OSError:
+                                        pass
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+    return None
+
+
 def find_antigravity_dir() -> Optional[str]:
     """
     Locates the Antigravity installation directory.
@@ -122,33 +189,29 @@ def find_antigravity_dir() -> Optional[str]:
         return env_dir
 
     if sys.platform == "win32":
-        # 1. Registry check
-        if winreg:
-            for root in [winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE]:
-                for view in [0, winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY]:
-                    try:
-                        with winreg.OpenKey(
-                            root,
-                            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\antigravity",
-                            0,
-                            winreg.KEY_READ | view,
-                        ) as key:
-                            loc, _ = winreg.QueryValueEx(key, "InstallLocation")
-                            if loc and _is_valid_antigravity_dir(loc):
-                                return loc
-                    except OSError:
-                        pass
+        # 1. Registry check across 32/64-bit views & Uninstall subkeys
+        reg_hit = _find_windows_antigravity_in_registry()
+        if reg_hit:
+            return reg_hit
 
-        # 2. LocalAppData & ProgramFiles check
+        # 2. LocalAppData, ProgramFiles (x64/x86) & common custom drives
+        candidates: List[str] = []
         local_app_data = os.environ.get("LOCALAPPDATA", "")
         if local_app_data:
             for sub in ("antigravity", "Antigravity"):
-                candidate = os.path.join(local_app_data, "Programs", sub)
-                if _is_valid_antigravity_dir(candidate):
-                    return candidate
-        prog_files = os.environ.get("ProgramFiles", "")
-        if prog_files:
-            candidate = os.path.join(prog_files, "Antigravity")
+                candidates.append(os.path.join(local_app_data, "Programs", sub))
+        for env_key in ("ProgramFiles", "ProgramFiles(x86)"):
+            pf = os.environ.get(env_key, "")
+            if pf:
+                for sub in ("Antigravity", "antigravity"):
+                    candidates.append(os.path.join(pf, sub))
+        candidates.extend([
+            r"C:\Antigravity",
+            r"D:\Antigravity",
+            r"D:\Programs\Antigravity",
+            r"E:\Antigravity",
+        ])
+        for candidate in candidates:
             if _is_valid_antigravity_dir(candidate):
                 return candidate
         return None

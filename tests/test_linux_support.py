@@ -15,7 +15,14 @@ from patcher_core.detector import (
     _resolve_linux_dir_from_binary,
     find_antigravity_dir,
 )
-from patcher_core.engine import AUTONOMOUS_MODULES, PATCHED_SYSTEM_FILES, PATCHER_VERSION, PatchEngine
+from patcher_core.engine import (
+    AGY_CORE_MARKER,
+    AGY_IN_ASAR_MANIFEST,
+    PATCHER_VERSION,
+    PatchEngine,
+    _load_host_hooks,
+    _load_patch_manifest,
+)
 from patcher_core.process_guard import _extract_argv0, _is_patcher_text
 
 
@@ -69,9 +76,13 @@ class TestLinuxSupport(unittest.TestCase):
             "bin/ls-link": {"kind": "symlink", "link": "../resources/bin/language_server"},
         }
         orig_sys_dir = os.path.join(self.cust_root, "original_system")
-        for fname in PATCHED_SYSTEM_FILES:
-            with open(os.path.join(orig_sys_dir, fname), "rb") as f:
-                entries[f"dist/{fname}"] = {"kind": "packed", "data": f.read(), "executable": False}
+        hooks_spec = _load_host_hooks(self.cust_root)
+        manifest_spec = _load_patch_manifest(self.cust_root)
+        for file_entry in hooks_spec["files"]:
+            rel = file_entry["target"]
+            base = rel.replace("dist/", "", 1)
+            with open(os.path.join(orig_sys_dir, base), "rb") as f:
+                entries[rel] = {"kind": "packed", "data": f.read(), "executable": False}
 
         pack_asar_from_entries(entries, asar_path, unpacked_dirs={"node_modules/chrome-devtools-mcp"})
 
@@ -97,18 +108,22 @@ class TestLinuxSupport(unittest.TestCase):
             patched_entries, patched_unpacked = patched_arc.read_all_entries()
             self.assertIn("node_modules/chrome-devtools-mcp", patched_unpacked)
             self.assertEqual(patched_entries["bin/ls-link"], {"kind": "symlink", "link": "../resources/bin/language_server"})
-            for m in AUTONOMOUS_MODULES:
-                self.assertIn(f"dist/{m}", patched_entries)
+            self.assertIn(AGY_CORE_MARKER, patched_entries)
+            self.assertIn(AGY_IN_ASAR_MANIFEST, patched_entries)
+            self.assertIsNone(patched_arc.extract_file("dist/wallpaperEngine.js"))
+            for rel in manifest_spec["files"]:
+                self.assertIn(f"dist/agy/{rel}", patched_entries)
 
-            wp_js = patched_arc.extract_file("dist/wallpaperEngine.js").decode("utf-8")
-            self.assertIn("/home/tester/.local/share/Steam/steamapps/workshop/content/431960", wp_js)
+            main_js = patched_arc.extract_file("dist/main.js").decode("utf-8")
+            self.assertIn("applyEarlyCliProfileIsolation", main_js)
 
             # Restore original
             engine.restore_original()
             st_restored = engine.get_status()
             self.assertEqual(st_restored["status"], "original")
             restored_arc = AsarArchive(asar_path)
-            self.assertIsNone(restored_arc.extract_file("dist/wallpaperEngine.js"))
+            self.assertIsNone(restored_arc.extract_file(AGY_CORE_MARKER))
+            self.assertIsNone(restored_arc.extract_file(AGY_IN_ASAR_MANIFEST))
             self.assertIn("node_modules/chrome-devtools-mcp", restored_arc.list_unpacked_dirs())
 
     def test_detector_env_override_and_wrapper_script(self):
@@ -198,6 +213,35 @@ class TestLinuxSupport(unittest.TestCase):
         gitignore = open(os.path.join(self.repo_root, ".gitignore"), "r", encoding="utf-8").read()
         self.assertIn("custom_fonts/", gitignore)
         self.assertIn("docs/разработка/", gitignore)
+
+    def test_process_guard_dir_scoping_and_detector_helpers(self):
+        from patcher_core.process_guard import _is_exe_under_install_dir
+        from patcher_core.detector import _extract_windows_install_dir
+        from patcher_core.cli import _locate_customization_root
+
+        if os.name == "nt":
+            self.assertTrue(_is_exe_under_install_dir(r"C:\Apps\Antigravity\Antigravity.exe", r"c:\apps\antigravity"))
+            self.assertFalse(_is_exe_under_install_dir(r"D:\Other\Antigravity\Antigravity.exe", r"C:\Apps\Antigravity"))
+            self.assertFalse(_is_exe_under_install_dir(r"C:\Apps\Antigravity2\Antigravity.exe", r"C:\Apps\Antigravity"))
+        else:
+            self.assertTrue(_is_exe_under_install_dir("/opt/Antigravity/antigravity", "/opt/Antigravity"))
+            self.assertFalse(_is_exe_under_install_dir("/home/user/Antigravity/antigravity", "/opt/Antigravity"))
+
+        fake_ag = os.path.join(self.tmp_dir, "WinAg")
+        os.makedirs(os.path.join(fake_ag, "resources"), exist_ok=True)
+        with open(os.path.join(fake_ag, "resources", "app.asar"), "wb") as f:
+            f.write(b"asar")
+        quoted_exe = f'"{os.path.join(fake_ag, "unins000.exe")}"'
+        self.assertEqual(_extract_windows_install_dir(fake_ag), fake_ag)
+        self.assertEqual(_extract_windows_install_dir(quoted_exe), fake_ag)
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(self.tmp_dir)
+            cust = _locate_customization_root()
+            self.assertTrue(os.path.isdir(cust))
+        finally:
+            os.chdir(old_cwd)
 
 
 if __name__ == "__main__":

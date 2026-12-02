@@ -1,0 +1,136 @@
+/* ===== 2. Root, Typography & Hardware-Accelerated Wallpaper Layer ===== */
+html, body {
+    background-color: transparent !important;
+    color: var(--agy-fg) !important;
+    font-family: var(--agy-ui-font, 'Segoe UI Variable', system-ui, sans-serif);
+    -webkit-font-smoothing: antialiased;
+}
+
+body {
+    font-size: var(--agy-base-font-size, inherit);
+}
+
+#root, #app {
+    position: relative !important;
+    z-index: 1 !important;
+    background: transparent !important;
+    color: var(--agy-fg) !important;
+    font-family: var(--agy-ui-font) !important;
+    font-size: var(--agy-base-font-size);
+}
+
+body[data-agy-theme] button,
+body[data-agy-theme] input,
+body[data-agy-theme] select,
+body[data-agy-theme] textarea {
+    font-family: var(--agy-ui-font);
+}
+
+code, pre, kbd, samp, .font-mono, [class*="monospace"] {
+    font-family: var(--agy-mono-font) !important;
+}
+
+::-webkit-scrollbar { width: 6px !important; height: 6px !important; }
+::-webkit-scrollbar-track { background: transparent !important; }
+::-webkit-scrollbar-thumb { background: var(--agy-scrollbar-thumb) !important; border-radius: min(6px, calc(var(--agy-radius-sm, 7px) * 0.5)) !important; }
+::-webkit-scrollbar-thumb:hover { background: var(--agy-scrollbar-thumb-hover) !important; }
+
+#agy-wallpaper-layer {
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 0 !important;
+    pointer-events: none !important;
+    overflow: hidden !important;
+    background: rgb(var(--agy-tint-rgb)) !important;
+    contain: strict !important;
+    transform: translateZ(0);
+}
+
+#agy-wallpaper-layer video,
+#agy-wallpaper-layer img.agy-scene-bg {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    object-fit: var(--agy-video-fit, cover) !important;
+    transform: perspective(1200px) translate3d(var(--agy-parallax-x, 0px), var(--agy-parallax-y, 0px), 0) rotateX(var(--agy-parallax-rx, 0deg)) rotateY(var(--agy-parallax-ry, 0deg)) scale(var(--agy-media-scale, 1));
+    will-change: transform;
+    transition: opacity 0.35s ease !important;
+}
+
+#agy-shader-canvas {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    z-index: 0 !important;
+    pointer-events: none !important;
+    transform: perspective(1200px) translate3d(var(--agy-parallax-x, 0px), var(--agy-parallax-y, 0px), 0) rotateX(var(--agy-parallax-rx, 0deg)) rotateY(var(--agy-parallax-ry, 0deg)) scale(var(--agy-media-scale, 1));
+    will-change: transform;
+    display: none;
+}
+
+html:not([data-agy-parallax="1"]) #agy-wallpaper-layer video,
+html:not([data-agy-parallax="1"]) #agy-wallpaper-layer img.agy-scene-bg,
+html:not([data-agy-parallax="1"]) #agy-shader-canvas {
+    transform: translateZ(0) scale(var(--agy-media-scale, 1)) !important;
+    will-change: auto !important;
+}
+
+html[data-agy-bg-mode="shader"] #agy-shader-canvas {
+    display: block !important;
+}
+
+html[data-agy-bg-mode="shader"] #agy-wallpaper-layer video,
+html[data-agy-bg-mode="shader"] #agy-wallpaper-layer img.agy-scene-bg {
+    display: none !important;
+    opacity: 0 !important;
+}
+
+#agy-wallpaper-scrim {
+    position: absolute !important;
+    inset: 0 !important;
+    z-index: 1 !important;
+    background: var(--agy-scrim-color) !important;
+    opacity: var(--agy-scrim-opacity, min(0.92, calc(var(--agy-wp-dim) + var(--agy-luma-boost) + var(--agy-hc-scrim-lift)))) !important;
+    pointer-events: none !important;
+}
+
+#agy-parallax-particles,
+#agy-weather-canvas {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    pointer-events: none !important;
+}
+
+#agy-parallax-particles {
+    z-index: 2 !important;
+    transform: translate3d(calc(var(--agy-parallax-x, 0px) * -0.45), calc(var(--agy-parallax-y, 0px) * -0.45), 0);
+}
+
+#agy-weather-canvas {
+    z-index: 3 !important;
+    transform: translate3d(calc(var(--agy-parallax-x, 0px) * -0.35), calc(var(--agy-parallax-y, 0px) * -0.35), 0);
+}
+
+html[data-agy-plain-bg="1"],
+html[data-agy-plain-bg="1"] body[data-agy-theme],
+html[data-agy-plain-bg="1"] #agy-wallpaper-layer {
+    background: rgb(var(--agy-tint-rgb)) !important;
+}
+html[data-agy-plain-bg="1"] #agy-wallpaper-layer video,
+html[data-agy-plain-bg="1"] #agy-wallpaper-layer img.agy-scene-bg,
+html[data-agy-plain-bg="1"] #agy-shader-canvas,
+html[data-agy-plain-bg="1"] #agy-wallpaper-scrim {
+    display: none !important;
+    opacity: 0 !important;
+}
+
+html[data-agy-tab-hidden="1"] *,
+html[data-agy-tab-hidden="1"] *::before,
+html[data-agy-tab-hidden="1"] *::after {
+    animation-play-state: paused !important;
+    transition: none !important;
+}

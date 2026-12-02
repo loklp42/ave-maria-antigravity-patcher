@@ -1,0 +1,1153 @@
+<div class="modal-backdrop" id="backdrop" aria-hidden="true">
+  <div class="panel" id="panel" role="dialog" aria-modal="true" aria-labelledby="panel-title">
+    <aside class="sidebar">
+      <nav class="nav" role="tablist">
+        <button class="nav-item active" id="tab-wallpapers" type="button" role="tab" aria-selected="true" data-tab="wallpapers">
+          <span class="tab-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><circle cx="8.5" cy="9" r="1.4" fill="currentColor" stroke="none"/><path d="M4 15l4-3.5 3.5 2.5 3.5-4.5 5 5.5"/></svg></span>
+          <span id="t-tab-wallpapers">Фон и обои</span>
+        </button>
+        <button class="nav-item" id="tab-theme" type="button" role="tab" aria-selected="false" data-tab="theme">
+          <span class="tab-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 0 0 0 18h1.2a2 2 0 0 0 2-2v-.5a2 2 0 0 1 2-2h1.3a2.5 2.5 0 0 0 2.5-2.5A9 9 0 0 0 12 3z"/><circle cx="7.5" cy="10.5" r="1.25" fill="currentColor" stroke="none"/><circle cx="10.5" cy="7.5" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.5" cy="7.8" r="1.25" fill="currentColor" stroke="none"/><circle cx="16.5" cy="11.5" r="1.25" fill="currentColor" stroke="none"/></svg></span>
+          <span id="t-tab-theme">Внешний вид</span>
+        </button>
+        <button class="nav-item" id="tab-widgets" type="button" role="tab" aria-selected="false" data-tab="widgets">
+          <span class="tab-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg></span>
+          <span id="t-tab-widgets">Плеер и виджеты</span>
+        </button>
+        <button class="nav-item" id="tab-accounts" type="button" role="tab" aria-selected="false" data-tab="accounts">
+          <span class="tab-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2.2"/><path d="M5.5 16.5a3.5 3.5 0 0 1 7 0"/><line x1="15" y1="9.5" x2="18.5" y2="9.5"/><line x1="15" y1="13" x2="18.5" y2="13"/></svg></span>
+          <span id="t-tab-accounts">Окна и приватность</span>
+        </button>
+        <button class="nav-item" id="tab-hotkeys" type="button" role="tab" aria-selected="false" data-tab="hotkeys">
+          <span class="tab-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="6.5" cy="10" r="1" fill="currentColor" stroke="none"/><circle cx="10.2" cy="10" r="1" fill="currentColor" stroke="none"/><circle cx="13.8" cy="10" r="1" fill="currentColor" stroke="none"/><circle cx="17.5" cy="10" r="1" fill="currentColor" stroke="none"/><line x1="7" y1="14.2" x2="17" y2="14.2"/></svg></span>
+          <span id="t-tab-hotkeys">Горячие клавиши</span>
+        </button>
+        <button class="nav-item" id="tab-perf" type="button" role="tab" aria-selected="false" data-tab="perf">
+          <span class="tab-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/><line x1="12" y1="4" x2="12" y2="6"/></svg></span>
+          <span id="t-tab-perf">Производительность</span>
+        </button>
+      </nav>
+      <div class="sidebar-foot">
+        <button class="nav-item sidebar-update-btn" id="btn-check-updates" type="button" data-agy-tip="Проверить наличие обновлений Antigravity">
+          <span class="tab-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg></span>
+          <span id="t-check-updates">Проверить обновления</span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="panel-head">
+        <div class="panel-head-left">
+          <h3 id="panel-title">Фон и обои</h3>
+          <span class="panel-head-sub" id="panel-sub">Источник, режим смены, цветокоррекция и погодные эффекты</span>
+        </div>
+        <div class="head-actions">
+          <div class="segmented export-kind-seg" id="seg-export-kind" data-agy-tip="Что сохранить в файл: только оформление или все настройки">
+            <button type="button" data-expkind="theme" id="lbl-exp-theme">Тема</button>
+            <button type="button" data-expkind="settings" id="lbl-exp-full" class="active">Всё</button>
+          </div>
+          <button class="btn-outline" id="btn-export-settings" type="button" data-agy-tip="Сохранить тему или все настройки в файл">
+            <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span id="t-export-settings">Сохранить</span>
+          </button>
+          <button class="btn-outline" id="btn-import-settings" type="button" data-agy-tip="Загрузить тему или настройки из файла">
+            <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span id="t-import-settings">Загрузить</span>
+          </button>
+          <div class="reset-wrap" id="reset-wrap">
+            <button class="btn-outline" id="btn-reset" type="button" aria-expanded="false" aria-controls="reset-confirm-pop">
+              <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/></svg>
+              <span id="t-reset">Сбросить</span>
+            </button>
+            <div class="reset-pop" id="reset-confirm-pop" role="dialog" aria-labelledby="t-reset-title" hidden>
+              <div class="reset-pop-head">
+                <div class="reset-pop-title" id="t-reset-title">Сброс настроек</div>
+                <div class="reset-pop-sub" id="t-reset-sub">Выберите, что вернуть к исходным значениям</div>
+              </div>
+              <div class="reset-pop-actions">
+                <button class="reset-opt danger" id="btn-reset-all" type="button">
+                  <span class="reset-opt-title" id="t-reset-all">Сбросить всё</span>
+                  <span class="reset-opt-desc" id="t-reset-all-sub">Фон, тема, окна, плеер, виджеты и звук UI</span>
+                </button>
+                <button class="reset-opt" id="btn-reset-appearance" type="button">
+                  <span class="reset-opt-title" id="t-reset-app">Только фон, тема и окна</span>
+                  <span class="reset-opt-desc" id="t-reset-app-sub">Обои, цвета, шрифты, приватность и хоткеи</span>
+                </button>
+                <button class="reset-opt" id="btn-reset-widgets" type="button">
+                  <span class="reset-opt-title" id="t-reset-wid">Только плеер, виджеты и звук UI</span>
+                  <span class="reset-opt-desc" id="t-reset-wid-sub">Плеер, караоке, кольцо контекста, Agent Pulse и SFX</span>
+                </button>
+              </div>
+              <div class="reset-pop-foot">
+                <button class="btn-outline sm" id="btn-reset-cancel" type="button">Отмена</button>
+              </div>
+            </div>
+          </div>
+          <button class="btn-close" id="btn-close" type="button" aria-label="Закрыть" data-agy-tip="Закрыть настройки (Esc)">
+            <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="content">
+        <!-- ================= PANE 1: WALLPAPERS & BACKGROUND ================= -->
+        <section class="pane active" id="pane-wallpapers" role="tabpanel" aria-labelledby="tab-wallpapers">
+          <div class="cat-title" id="t-cat-bg-mode">Режим фона</div>
+          <div class="card-box">
+            <div class="row-top">
+              <div class="row-text">
+                <div class="row-lbl" id="t-bg-mode">Какой фон использовать</div>
+                <div class="row-sub" id="t-bg-mode-sub">Картинки и видео, плавный живой фон или один ровный цвет</div>
+              </div>
+            </div>
+            <div class="segmented cols-3" id="seg-bg-mode">
+              <button type="button" data-bgmode="wallpaper" id="lbl-bgmode-wp" class="active">Обои</button>
+              <button type="button" data-bgmode="shader" id="lbl-bgmode-shader">Живой фон</button>
+              <button type="button" data-bgmode="solid" id="lbl-bgmode-solid">Один цвет</button>
+            </div>
+            <div class="info-banner" id="banner-solid-bg" hidden>
+              <div class="info-banner-text" id="t-solid-bg-note">Включён однотонный фон; оттенок задаётся во вкладке «Внешний вид» → «Цвета и акцент».</div>
+              <button class="btn-inline" id="btn-goto-theme-colors" type="button">Открыть цвета</button>
+            </div>
+          </div>
+
+          <div id="sec-wp-shader-group" class="pane-stack" hidden>
+            <div class="cat-title" id="t-cat-wp-shader">Живой анимированный фон</div>
+            <div class="card-box">
+              <div class="row-top">
+                <div class="row-text">
+                  <div class="row-lbl" id="t-shader-presets">Готовые эффекты</div>
+                  <div class="row-sub" id="t-shader-presets-sub">Подстраиваются под цвета темы, движение мыши, набор текста, статус ИИ и музыку</div>
+                </div>
+                <button class="btn-outline sm" id="btn-open-glsl-editor" type="button" data-agy-tip="Открыть окно для своего кода фона (для продвинутых)">
+                  <span id="t-open-glsl">Свой код (GLSL)</span>
+                </button>
+              </div>
+              <div class="shader-preset-grid" id="shader-preset-grid"></div>
+              <div class="info-banner" id="banner-shader-custom" hidden>
+                <div class="info-banner-text" id="t-shader-custom-active">Сейчас работает ваш собственный код фона.</div>
+                <button class="btn-inline" id="btn-edit-custom-glsl" type="button">Изменить</button>
+              </div>
+              <div class="info-banner warn" id="banner-shader-motion" hidden>
+                <div class="info-banner-text" id="t-shader-motion-note">При включении «Упрощённых анимаций» живой фон замирает на одном кадре.</div>
+              </div>
+              <div class="slider-group">
+                <div class="slider-head"><span class="row-lbl" id="t-shader-speed">Скорость движения</span><span class="slider-val" id="v-shader-speed">1.00x</span></div>
+                <input id="r-shader-speed" type="range" min="0.2" max="2.5" step="0.05" />
+              </div>
+              <div class="slider-group">
+                <div class="slider-head"><span class="row-lbl" id="t-shader-scale">Масштаб и чёткость</span><span class="slider-val" id="v-shader-scale">1.00x</span></div>
+                <input id="r-shader-scale" type="range" min="0.4" max="2.5" step="0.05" />
+              </div>
+              <div class="slider-group">
+                <div class="slider-head"><span class="row-lbl" id="t-shader-react">Отклик на звук, текст и ИИ</span><span class="slider-val" id="v-shader-react">75%</span></div>
+                <input id="r-shader-react" type="range" min="0" max="100" step="5" />
+              </div>
+              <div class="slider-group">
+                <div class="slider-head"><span class="row-lbl" id="t-shader-dim">Затемнение фона</span><span class="slider-val" id="v-shader-dim">36%</span></div>
+                <input id="r-shader-dim" type="range" min="0" max="90" step="1" />
+              </div>
+            </div>
+          </div>
+
+          <div id="sec-wp-media-group" class="pane-stack">
+            <div class="cat-title" id="t-cat-wp-lib">Источник и библиотека</div>
+            <div class="card-box">
+              <div class="preview-row">
+                <div class="preview-card">
+                  <img id="preview-img" alt="" />
+                  <video id="preview-video" autoplay loop muted playsinline></video>
+                </div>
+                <div class="preview-meta">
+                  <div class="preview-name" id="preview-name">Нет обоев</div>
+                  <div class="preview-info" id="preview-info">—</div>
+                  <div class="controls">
+                    <button class="ctrl-btn" id="c-prev" type="button" data-agy-tip="Предыдущие обои"><svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg></button>
+                    <button class="ctrl-btn primary" id="c-play" type="button" data-agy-tip="Пауза / Воспроизведение"><svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg></button>
+                    <button class="ctrl-btn" id="c-next" type="button" data-agy-tip="Следующие обои"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></button>
+                    <button class="ctrl-btn" id="c-mute" type="button" data-agy-tip="Вкл / Выкл звук видео"><svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg></button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="action-grid">
+                <button class="btn-outline" id="btn-add-wp" type="button"><svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span id="t-add-wp">Добавить файл</span></button>
+                <button class="btn-outline" id="btn-folder" type="button"><svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg><span id="t-folder">Папка обоев</span></button>
+                <button class="btn-outline" id="btn-rescan" type="button"><svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg><span id="t-rescan">Обновить</span></button>
+                <button class="btn-outline" id="btn-manage-hidden" type="button"><svg viewBox="0 0 24 24"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 0 1-4.24-4.24"/><line x1="2" y1="2" x2="22" y2="22"/></svg><span id="t-hidden-btn">Скрытые</span><span class="badge-pill" id="hidden-count">0</span></button>
+              </div>
+
+              <div class="hidden-drawer" id="hidden-drawer">
+                <div class="hidden-drawer-head">
+                  <span id="hidden-drawer-title">Скрытые обои</span>
+                  <button class="btn-outline sm" id="btn-unhide-all" type="button">Восстановить все</button>
+                </div>
+                <div class="hidden-list" id="hidden-list"></div>
+              </div>
+
+              <div class="filter-row">
+                <div class="search-wrap">
+                  <svg class="search-ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <input class="search-inp" id="inp-search" type="text" placeholder="Поиск по названию…" autocomplete="off" />
+                </div>
+                <div class="filter-tabs" role="tablist">
+                  <button class="ftab active" id="t-flt-all" type="button" data-filter="all">Все</button>
+                  <button class="ftab" id="t-flt-vid" type="button" data-filter="video">Видео</button>
+                  <button class="ftab" id="t-flt-img" type="button" data-filter="image">Фото</button>
+                  <div class="flt-pop-wrap">
+                    <button class="ftab icon-only" id="btn-flt-opts" type="button" data-agy-tip="Фильтры качества и контента" aria-expanded="false">
+                      <svg viewBox="0 0 24 24"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                    </button>
+                    <div class="popover" id="flt-popover">
+                      <div class="pop-title" id="t-flt-opts-title">Фильтры библиотеки</div>
+                      <div class="pop-row">
+                        <div class="pop-lbl" id="t-hide-mature">Скрывать 18+ (NSFW)</div>
+                        <button class="switch" id="sw-mature" type="button" role="switch" aria-checked="true" aria-label="18+"></button>
+                      </div>
+                      <div class="pop-row">
+                        <div class="pop-lbl" id="t-hide-lowres">Скрывать низкое качество</div>
+                        <button class="switch" id="sw-lowres" type="button" role="switch" aria-checked="true" aria-label="LowRes"></button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="listbox" id="wp-list" role="listbox"></div>
+            </div>
+
+            <div class="cat-title" id="t-cat-wp-play">Воспроизведение и смена</div>
+            <div class="card-box">
+              <div class="row-top"><div class="row-lbl" id="t-play-mode">Режим смены обоев</div></div>
+              <div class="segmented cols-3">
+                <button class="active" id="t-m-lock" type="button" data-mode="lock">Фиксировать</button>
+                <button id="t-m-seq" type="button" data-mode="seq">По очереди</button>
+                <button id="t-m-rnd" type="button" data-mode="random">Случайно</button>
+              </div>
+
+              <div class="dep-group" id="timer-section" data-collapsed="true">
+                <div class="dep-inner">
+                  <div class="dep-indent">
+                    <div class="slider-group">
+                      <div class="slider-head">
+                        <span class="row-lbl" id="t-timer">Таймер автосмены</span>
+                        <span class="slider-val" id="v-timer">15 мин</span>
+                      </div>
+                      <div class="range-act">
+                        <input id="r-timer" type="range" min="1" max="120" step="1" />
+                        <button class="btn-outline sm" id="btn-timer-next" type="button">Далее</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="row-top"><div class="row-lbl" id="t-fit">Масштаб фона</div></div>
+              <div class="segmented cols-2">
+                <button class="active" id="t-fit-cov" type="button" data-fit="cover">Заполнить (Обрезка)</button>
+                <button id="t-fit-con" type="button" data-fit="contain">Вместить целиком</button>
+              </div>
+
+              <div class="dep-group" id="sec-wp-video-params" data-collapsed="false">
+                <div class="dep-inner">
+                  <div class="slider-group">
+                    <div class="slider-head"><span class="row-lbl" id="t-speed">Скорость видео</span><span class="slider-val" id="v-speed">1.00x</span></div>
+                    <input id="r-speed" type="range" min="0.5" max="2.0" step="0.05" />
+                  </div>
+                  <div class="slider-group">
+                    <div class="slider-head"><span class="row-lbl" id="t-vol">Громкость звука обоев</span><span class="slider-val" id="v-vol">35%</span></div>
+                    <input id="r-vol" type="range" min="0" max="100" step="1" />
+                  </div>
+                </div>
+              </div>
+              <div class="info-banner" id="banner-static-wp-video" hidden>
+                <div class="info-banner-text" id="t-static-wp-video-note">Выбраны статичные обои (изображение/сцена) — параметры скорости и громкости видео скрыты.</div>
+              </div>
+            </div>
+
+            <div class="cat-title" id="t-cat-wp-fx">Коррекция обоев</div>
+            <div class="card-box">
+              <div class="slider-group">
+                <div class="slider-head"><span class="row-lbl" id="t-dim">Затемнение обоев</span><span class="slider-val" id="v-dim">36%</span></div>
+                <input id="r-dim" type="range" min="0" max="90" step="1" />
+              </div>
+              <div class="slider-group">
+                <div class="slider-head"><span class="row-lbl" id="t-vblur">Размытие обоев</span><span class="slider-val" id="v-vblur">0 px</span></div>
+                <input id="r-vblur" type="range" min="0" max="24" step="1" />
+              </div>
+              <div class="slider-group">
+                <div class="slider-head"><span class="row-lbl" id="t-vsat">Насыщенность</span><span class="slider-val" id="v-vsat">100%</span></div>
+                <input id="r-vsat" type="range" min="40" max="200" step="5" />
+              </div>
+              <div class="slider-group">
+                <div class="slider-head"><span class="row-lbl" id="t-vcon">Контрастность обоев</span><span class="slider-val" id="v-vcon">100%</span></div>
+                <input id="r-vcon" type="range" min="50" max="160" step="5" />
+              </div>
+            </div>
+          </div>
+
+          <div class="cat-title" id="t-cat-wp-depth">3D-параллакс и глубина</div>
+          <div class="card-box" id="sec-wp-parallax-card">
+            <div class="row">
+              <div class="row-text">
+                <div class="row-lbl" id="t-wp-parallax">3D-параллакс фона</div>
+                <div class="row-sub" id="t-wp-parallax-sub">Сдвиг фона и слоёв глубины вслед за курсором</div>
+              </div>
+              <button class="switch" id="sw-wp-parallax" type="button" role="switch" aria-checked="false" aria-label="3D-параллакс"></button>
+            </div>
+            <div class="info-banner warn" id="banner-parallax-conflict" hidden>
+              <div class="info-banner-text" id="t-parallax-conflict">Параллакс временно остановлен «Упрощёнными анимациями».</div>
+              <button class="btn-inline" id="btn-fix-parallax-conflict" type="button">Разрешить</button>
+            </div>
+            <div class="dep-group" id="sec-wp-parallax-sub" data-collapsed="true">
+              <div class="dep-inner">
+                <div class="dep-indent">
+                  <div class="slider-group">
+                    <div class="slider-head">
+                      <span class="row-lbl" id="t-parallax-str">Глубина параллакса</span>
+                      <span class="slider-val" id="v-parallax-str">100%</span>
+                    </div>
+                    <input id="r-parallax-str" type="range" min="20" max="200" step="5" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="sec-weather-block" class="pane-stack">
+            <div class="cat-title" id="t-cat-wp-weather">Погода поверх фона</div>
+            <div class="card-box">
+              <div class="row-top">
+                <div class="row-text">
+                  <div class="row-lbl" id="t-weather-mode">Эффект погоды</div>
+                  <div class="row-sub" id="t-weather-sub">Анимированные осадки и атмосферный шум поверх обоев или однотонного фона</div>
+                </div>
+              </div>
+              <div class="segmented cols-auto" id="seg-weather-mode">
+                <button class="active" type="button" data-weather="off" id="lbl-wm-off">Выкл</button>
+                <button type="button" data-weather="rain" id="lbl-wm-rain">Дождь</button>
+                <button type="button" data-weather="storm" id="lbl-wm-storm">Гроза</button>
+                <button type="button" data-weather="snow" id="lbl-wm-snow">Снег</button>
+                <button type="button" data-weather="wind" id="lbl-wm-wind">Ветер</button>
+                <button type="button" data-weather="fog" id="lbl-wm-fog">Туман</button>
+                <button type="button" data-weather="auto" id="lbl-wm-auto">Авто</button>
+              </div>
+              <div class="info-banner warn" id="banner-weather-conflict" hidden>
+                <div class="info-banner-text" id="t-weather-conflict">Погода остановлена режимом «Упрощённые анимации».</div>
+                <button class="btn-inline" id="btn-fix-weather-conflict" type="button">Разрешить</button>
+              </div>
+
+              <div class="dep-group" id="sec-weather-controls" data-collapsed="true">
+                <div class="dep-inner">
+                  <div class="dep-group" id="sec-weather-city" data-collapsed="true">
+                    <div class="dep-inner">
+                      <div class="dep-indent">
+                        <div class="weather-city-box">
+                          <div class="row-lbl" id="t-weather-city">Город для живой погоды (Open-Meteo)</div>
+                          <div class="weather-city-row">
+                            <input class="search-inp plain" id="inp-weather-city" type="text" placeholder="Москва, Лондон, Токио…" autocomplete="off" />
+                            <button class="btn-outline sm" id="btn-weather-refresh" type="button">Обновить</button>
+                          </div>
+                          <div class="row-sub" id="t-weather-live-status" role="status">Укажите город для автоматического режима</div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="slider-group">
+                    <div class="slider-head">
+                      <span class="row-lbl" id="t-weather-intensity">Интенсивность погоды</span>
+                      <span class="slider-val" id="v-weather-intensity">70%</span>
+                    </div>
+                    <input id="r-weather-intensity" type="range" min="20" max="100" step="5" />
+                  </div>
+                  <div class="row">
+                    <div class="row-text">
+                      <div class="row-lbl" id="t-weather-sound">Звук погоды</div>
+                      <div class="row-sub" id="t-weather-sound-sub">Процедурный фоновый шум дождя, грома, метели или ветра</div>
+                    </div>
+                    <button class="switch" id="sw-weather-sound" type="button" role="switch" aria-checked="false" aria-label="Звук погоды"></button>
+                  </div>
+                  <div class="dep-group" id="sec-weather-vol" data-collapsed="true">
+                    <div class="dep-inner">
+                      <div class="dep-indent">
+                        <div class="slider-group">
+                          <div class="slider-head">
+                            <span class="row-lbl" id="t-weather-vol">Громкость звука погоды</span>
+                            <span class="slider-val" id="v-weather-vol">45%</span>
+                          </div>
+                          <input id="r-weather-vol" type="range" min="0" max="100" step="5" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= PANE 2: APPEARANCE ================= -->
+        <section class="pane" id="pane-theme" role="tabpanel" aria-labelledby="tab-theme">
+          <div class="cat-title" id="t-cat-lang">Язык интерфейса</div>
+          <div class="card-box">
+            <div class="row">
+              <div class="row-text">
+                <div class="row-lbl" id="t-lang">Язык настроек и модулей</div>
+                <div class="row-sub" id="t-lang-sub">Переключает интерфейс персонализации, плеера, окон и меню</div>
+              </div>
+              <div class="cselect compact" id="cs-lang">
+                <button class="cselect-btn" id="cs-lang-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
+                  <span id="cs-lang-lbl">Русский</span>
+                  <svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+                <div class="cselect-menu" id="cs-lang-menu" role="listbox">
+                  <button class="cselect-opt active" type="button" role="option" data-lang="ru">Русский</button>
+                  <button class="cselect-opt" type="button" role="option" data-lang="en">English</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="cat-title" id="t-cat-theme-surface">Тема, контраст и поверхности</div>
+          <div class="card-box">
+            <div class="row-top"><div class="row-lbl" id="t-theme">Цветовая тема</div></div>
+            <div class="segmented cols-3">
+              <button class="active" id="t-th-dark" type="button" data-theme="dark">Тёмная</button>
+              <button id="t-th-light" type="button" data-theme="light">Светлая</button>
+              <button id="t-th-sys" type="button" data-theme="system">Системная</button>
+            </div>
+
+            <div class="row-top"><div class="row-lbl" id="t-contrast">Контрастность текста и границ</div></div>
+            <div class="segmented cols-2">
+              <button class="active" id="t-ct-def" type="button" data-contrast="default">Обычная</button>
+              <button id="t-ct-high" type="button" data-contrast="high">Высокая (WCAG)</button>
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head"><span class="row-lbl" id="t-alpha">Плотность панелей</span><span class="slider-val" id="v-alpha">68%</span></div>
+              <input id="r-alpha" type="range" min="0" max="100" step="1" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head"><span class="row-lbl" id="t-panel-blur">Размытие за панелями</span><span class="slider-val" id="v-panel-blur">Выкл (0 px)</span></div>
+              <input id="r-panel-blur" type="range" min="0" max="32" step="1" />
+            </div>
+            <div class="info-banner" id="banner-blur-alpha-skip" hidden>
+              <div class="info-banner-text" id="t-blur-alpha-skip">При плотности от 96% панели почти непрозрачны — размытие автоматически пропускается без изменения ползунка.</div>
+            </div>
+
+            <div class="dep-group" id="row-autocontrast" data-collapsed="false">
+              <div class="dep-inner">
+                <div class="row">
+                  <div class="row-text">
+                    <div class="row-lbl" id="t-auto-c">Автоконтраст обоев</div>
+                    <div class="row-sub" id="t-auto-c-sub">Подстройка подложки под яркость текущих обоев</div>
+                  </div>
+                  <button class="switch" id="sw-autocontrast" type="button" role="switch" aria-checked="true" aria-label="Автоконтраст"></button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="cat-title" id="t-cat-colors">Цвета и акцент</div>
+          <div class="card-box">
+            <div class="row-top">
+              <div class="row-text">
+                <div class="row-lbl" id="t-cedit-mode">Редактируемая палитра</div>
+                <div class="row-sub" id="t-cedit-sub">Отдельные сохранённые цвета для тёмного и светлого режима</div>
+              </div>
+            </div>
+            <div class="segmented cols-2" id="seg-color-edit">
+              <button type="button" data-cedit="dark" id="t-cedit-dark">Тёмная палитра</button>
+              <button type="button" data-cedit="light" id="t-cedit-light">Светлая палитра</button>
+            </div>
+            <div class="info-banner" id="color-edit-banner" hidden>
+              <div class="info-banner-text" id="color-edit-banner-txt">Вы редактируете неактивную палитру — изменения вступят в силу при переключении на неё.</div>
+            </div>
+
+            <div class="dep-group" id="row-adapt-acc" data-collapsed="false">
+              <div class="dep-inner">
+                <div class="row">
+                  <div class="row-text">
+                    <div class="row-lbl" id="t-adapt-acc">Авто-акцент из обоев</div>
+                    <div class="row-sub" id="t-adapt-acc-sub">Извлекает доминирующий оттенок из обоев; ручной выбор отключает режим</div>
+                  </div>
+                  <button class="switch" id="sw-adapt-acc" type="button" role="switch" aria-checked="true" aria-label="Авто-акцент"></button>
+                </div>
+              </div>
+            </div>
+
+            <div class="info-banner" id="accent-mode-hint">
+              <div class="info-banner-text" id="t-accent-mode-hint">Авто-акцент включён — нажатие на цвет переключит режим в ручной.</div>
+            </div>
+
+            <div class="swatches" id="swatches"></div>
+
+            <div class="color-trio">
+              <button class="color-btn" type="button" data-target="bg" data-agy-tip="Настроить цвет фона панелей">
+                <span class="color-dot" id="prev-bg"></span>
+                <span class="color-meta"><span id="t-col-bg">Фон</span><small id="badge-bg">Авто</small></span>
+              </button>
+              <button class="color-btn" type="button" data-target="text" data-agy-tip="Настроить цвет основного текста">
+                <span class="color-dot" id="prev-text"></span>
+                <span class="color-meta"><span id="t-col-txt">Текст</span><small id="badge-text">Авто</small></span>
+              </button>
+              <button class="color-btn" type="button" data-target="accent" data-agy-tip="Настроить акцентный цвет">
+                <span class="color-dot" id="prev-accent"></span>
+                <span class="color-meta"><span id="t-col-acc">Акцент</span><small id="badge-accent">Авто</small></span>
+              </button>
+              <button class="btn-outline sm" id="btn-reset-colors" type="button" data-agy-tip="Сбросить все цвета выбранной палитры к значениям по умолчанию">Сброс</button>
+            </div>
+
+            <div class="cpicker-pop" id="cpicker-pop">
+              <div class="cp-head">
+                <span id="cp-title">Настройка цвета</span>
+                <button class="btn-close sm" id="cp-close" type="button" aria-label="Закрыть"><svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+              </div>
+              <div class="cp-sv" id="cp-sv"><div class="cp-sv-thumb" id="cp-sv-thumb"></div></div>
+              <div class="cp-hue" id="cp-hue"><div class="cp-hue-thumb" id="cp-hue-thumb"></div></div>
+              <div class="cp-foot">
+                <span class="cp-preview" id="cp-preview"></span>
+                <input class="cp-hex" id="cp-hex" type="text" maxlength="7" spellcheck="false" />
+                <button class="btn-outline sm" id="btn-cp-reset-one" type="button">Авто</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="cat-title" id="t-cat-typo">Типографика и геометрия</div>
+          <div class="card-box">
+            <div class="row-top"><div class="row-lbl" id="t-font">Шрифт интерфейса</div></div>
+            <div class="font-controls">
+              <div class="cselect" id="cs-font">
+                <button class="cselect-btn" id="cs-font-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
+                  <span id="cs-font-lbl">Segoe UI Variable</span>
+                  <svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+                <div class="cselect-menu" id="cs-font-menu" role="listbox"></div>
+              </div>
+              <button class="btn-outline sm" id="btn-upload-font" type="button" data-agy-tip="Добавить файл шрифта (.ttf, .otf, .woff2)">
+                <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <span id="t-add-font">Загрузить</span>
+              </button>
+              <button class="btn-outline sm" id="btn-open-fonts" type="button" data-agy-tip="Открыть папку пользовательских шрифтов">
+                <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              </button>
+            </div>
+
+            <div class="custom-fonts-drawer" id="custom-fonts-drawer" style="display:none">
+              <div class="cf-head" id="t-cf-title">Загруженные шрифты</div>
+              <div class="cf-list" id="custom-fonts-list"></div>
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head"><span class="row-lbl" id="t-fsize">Масштаб и шрифт интерфейса</span><span class="slider-val" id="v-fsize">14 px · 100%</span></div>
+              <input id="r-fsize" type="range" min="12" max="18" step="1" />
+            </div>
+            <div class="slider-group">
+              <div class="slider-head"><span class="row-lbl" id="t-radius">Скругление углов</span><span class="slider-val" id="v-radius">10 px</span></div>
+              <input id="r-radius" type="range" min="0" max="18" step="1" />
+            </div>
+          </div>
+
+          <div class="cat-title" id="t-cat-presets">Темы и готовые наборы</div>
+          <div class="card-box" id="sec-theme-presets">
+            <div class="row-top">
+              <div class="row-text">
+                <div class="row-lbl" id="t-theme-io">Поделиться темой или настройками</div>
+                <div class="row-sub" id="t-theme-io-sub">Файл темы (.agy-theme.json) передаёт только цвета, фон и эффекты — без ваших аккаунтов и приватных настроек</div>
+              </div>
+            </div>
+            <div class="row-actions">
+              <button class="btn-outline sm" id="btn-export-theme" type="button"><span id="t-export-theme">Сохранить тему (.agy-theme.json)</span></button>
+              <button class="btn-outline sm" id="btn-export-full" type="button"><span id="t-export-full">Все настройки (.agy-settings.json)</span></button>
+              <button class="btn-outline sm" id="btn-import-theme-tab" type="button"><span id="t-import-theme-tab">Загрузить из файла…</span></button>
+            </div>
+            <div class="sub-heading" id="t-presets-heading">Быстрые наборы настроек</div>
+            <div class="preset-save-row">
+              <input class="search-inp" id="inp-preset-name" type="text" maxlength="64" placeholder="Название набора…" autocomplete="off" />
+              <div class="segmented export-kind-seg" id="seg-preset-kind">
+                <button type="button" data-pkind="theme" id="lbl-pk-theme" class="active">Тема</button>
+                <button type="button" data-pkind="settings" id="lbl-pk-full">Всё</button>
+              </div>
+              <button class="btn-inline" id="btn-save-preset" type="button">Сохранить</button>
+            </div>
+            <div class="presets-list" id="presets-list"></div>
+          </div>
+        </section>
+
+        <!-- ================= PANE 3: PLAYER & WIDGETS ================= -->
+        <section class="pane" id="pane-widgets" role="tabpanel" aria-labelledby="tab-widgets">
+          <div class="info-banner" id="w-unavailable-banner" hidden>
+            <div class="info-banner-text" id="t-w-hint">Модуль плеера и виджетов отключён в сборке этого окна или не загружен.</div>
+          </div>
+
+          <div id="sec-w-player" class="pane-stack">
+            <div class="cat-title" id="t-cat-w-player">Музыкальный плеер</div>
+            <div class="card-box">
+              <div class="row">
+                <div class="row-text">
+                  <div class="row-lbl" id="t-w-player">Включить музыкальный плеер</div>
+                  <div class="row-sub" id="t-w-player-sub">Автоматический перехват треков, управление медиа и синхронизация текстов</div>
+                </div>
+                <button class="switch" id="sw-w-player" type="button" role="switch" aria-checked="true" aria-label="Плеер"></button>
+              </div>
+
+              <div class="dep-group" id="sec-w-player-children" data-collapsed="false">
+                <div class="dep-inner">
+                  <div class="row-top"><div class="row-lbl" id="t-w-ppos">Расположение плеера</div></div>
+                  <div class="segmented cols-2" id="seg-w-ppos">
+                    <button class="active" type="button" data-ppos="tabbar" id="lbl-w-ppos-tabbar">Панель вкладок</button>
+                    <button type="button" data-ppos="sidebar" id="lbl-w-ppos-sidebar">Сайдбар</button>
+                  </div>
+                  <div class="info-banner warn" id="banner-ppos-topbar-hidden" hidden>
+                    <div class="info-banner-text" id="t-ppos-topbar-hidden">Верхняя панель вкладок отключена — плеер автоматически перенесён в сайдбар.</div>
+                    <button class="btn-inline" id="btn-goto-topbar" type="button">Открыть вкладки</button>
+                  </div>
+
+                  <div class="row">
+                    <div class="row-text">
+                      <div class="row-lbl" id="t-w-hide-idle">Скрывать при простое</div>
+                      <div class="row-sub" id="t-w-hide-idle-sub">Убирает плашку плеера, если в ОС нет активного воспроизведения</div>
+                    </div>
+                    <button class="switch" id="sw-w-hide-idle" type="button" role="switch" aria-checked="false" aria-label="Скрывать при простое"></button>
+                  </div>
+
+                  <div class="row-top"><div class="row-lbl" id="t-w-pop">Открытие карточки плеера</div></div>
+                  <div class="segmented cols-2" id="seg-w-pop">
+                    <button class="active" type="button" data-pop="click" id="lbl-w-pop-click">По нажатию</button>
+                    <button type="button" data-pop="hover" id="lbl-w-pop-hover">По наведению</button>
+                  </div>
+
+                  <div class="row-top">
+                    <div class="row-text">
+                      <div class="row-lbl" id="t-w-eq">Визуализация бита</div>
+                      <div class="row-sub" id="t-w-eq-sub">Реактивная волна и ритмическая пульсация в такт активному треку</div>
+                    </div>
+                  </div>
+                  <div class="segmented cols-3" id="seg-w-eq">
+                    <button class="active" type="button" data-eqpos="composer" id="lbl-w-eq-comp">Над полем ввода</button>
+                    <button type="button" data-eqpos="header" id="lbl-w-eq-player">В плеере</button>
+                    <button type="button" data-eqpos="off" id="lbl-w-eq-hide">Скрыть</button>
+                  </div>
+                  <div class="info-banner warn" id="banner-eq-motion-conflict" hidden>
+                    <div class="info-banner-text" id="t-eq-motion-conflict">«Упрощённые анимации» останавливает волны визуализации бита.</div>
+                    <button class="btn-inline" id="btn-fix-eq-motion" type="button">Разрешить анимации</button>
+                  </div>
+
+                  <div class="sub-heading" id="t-w-audio-heading">Полосы и подсветка под музыку</div>
+                  <div class="row">
+                    <div class="row-text">
+                      <div class="row-lbl" id="t-w-audio-spec">Живые полосы звука</div>
+                      <div class="row-sub" id="t-w-audio-spec-sub">Показывает ритм играющей на ПК музыки в плеере, караоке и над полем ввода</div>
+                    </div>
+                    <button class="switch" id="sw-w-audio-spec" type="button" role="switch" aria-checked="true" aria-label="Живые полосы звука"></button>
+                  </div>
+                  <div class="row">
+                    <div class="row-text">
+                      <div class="row-lbl" id="t-w-audio-pulse">Пульсация рамок в такт басу</div>
+                      <div class="row-sub" id="t-w-audio-pulse-sub">Рамки поля ввода и плеера слегка пульсируют под бас и замирают в тишине</div>
+                    </div>
+                    <button class="switch" id="sw-w-audio-pulse" type="button" role="switch" aria-checked="true" aria-label="Пульсация рамок"></button>
+                  </div>
+                  <div class="slider-group">
+                    <div class="slider-head">
+                      <span class="row-lbl" id="t-w-audio-sens">Чувствительность к громкости</span>
+                      <span class="slider-val" id="v-w-audio-sens">1.00x</span>
+                    </div>
+                    <input id="r-w-audio-sens" type="range" min="0.2" max="2.5" step="0.05" />
+                  </div>
+                  <div class="info-banner" id="w-audio-status-row">
+                    <div class="info-banner-text" id="v-w-audio-status">Состояние: ждём, пока заиграет музыка</div>
+                  </div>
+
+                  <div class="dep-group" id="sec-w-eq-size" data-collapsed="false">
+                    <div class="dep-inner">
+                      <div class="dep-indent">
+                        <div class="row-top"><div class="row-lbl" id="t-w-eqsize">Размер полосы бита (над полем ввода)</div></div>
+                        <div class="segmented cols-2" id="seg-w-eqsize">
+                          <button class="active" type="button" data-eqsize="small" id="lbl-w-eqsize-compact">Компактный</button>
+                          <button type="button" data-eqsize="large" id="lbl-w-eqsize-large">Крупный</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="row-top">
+                    <div class="row-text">
+                      <div class="row-lbl" id="t-w-lyricsmode">Строка караоке</div>
+                      <div class="row-sub" id="t-w-lyricsmode-sub">Где показывать текущую строчку текста (в дополнение к полноэкранному караоке)</div>
+                    </div>
+                  </div>
+                  <div class="segmented cols-3" id="seg-w-lyricsmode">
+                    <button class="active" type="button" data-lyricsmode="player" id="lbl-w-lm-player">В плеере</button>
+                    <button type="button" data-lyricsmode="composer" id="lbl-w-lm-comp">Над полем ввода</button>
+                    <button type="button" data-lyricsmode="off" id="lbl-w-lm-hide">Скрыть</button>
+                  </div>
+
+                  <div class="dep-group" id="sec-w-comp-lyrics" data-collapsed="true">
+                    <div class="dep-inner">
+                      <div class="dep-indent">
+                        <div class="dep-group" id="sec-w-comp-ly-pos" data-collapsed="false">
+                          <div class="dep-inner">
+                            <div class="row-top"><div class="row-lbl" id="t-w-clypos">Позиция строки относительно бита</div></div>
+                            <div class="segmented cols-2" id="seg-w-complypos">
+                              <button class="active" type="button" data-complypos="overlay" id="lbl-w-cly-overlay">Поверх волны бита</button>
+                              <button type="button" data-complypos="above" id="lbl-w-cly-above">Над волной бита</button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div class="slider-group">
+                          <div class="slider-head">
+                            <span class="row-lbl" id="t-w-clysize">Размер строки над полем ввода</span>
+                            <span class="slider-val" id="v-w-cly-size">15 px</span>
+                          </div>
+                          <input id="r-w-cly-size" type="range" min="11" max="20" step="1" />
+                        </div>
+
+                        <div class="row-top"><div class="row-lbl" id="t-w-compfont">Шрифт строки над полем ввода</div></div>
+                        <div class="cselect" id="cs-w-compfont">
+                          <button class="cselect-btn" id="cs-w-compfont-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
+                            <span id="cs-w-compfont-lbl">Шрифт интерфейса</span>
+                            <svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+                          </button>
+                          <div class="cselect-menu" id="cs-w-compfont-menu" role="listbox"></div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="sub-heading" id="t-w-fs-heading">Синхронизация и полноэкранное караоке</div>
+                  <div class="slider-group">
+                    <div class="slider-head">
+                      <span class="row-lbl" id="t-w-loffset">Синхронизация текста (все режимы)</span>
+                      <span class="slider-val" id="v-w-loffset">0.0 с</span>
+                    </div>
+                    <input id="r-w-loffset" type="range" min="-5" max="5" step="0.1" />
+                  </div>
+                  <div class="slider-group">
+                    <div class="slider-head">
+                      <span class="row-lbl" id="t-w-lsize">Размер текста (полноэкранный режим)</span>
+                      <span class="slider-val" id="v-w-lsize">24 px</span>
+                    </div>
+                    <input id="r-w-lsize" type="range" min="18" max="36" step="1" />
+                  </div>
+                  <div class="row-top"><div class="row-lbl" id="t-w-lalign">Выравнивание (полноэкранный режим)</div></div>
+                  <div class="segmented cols-2" id="seg-w-lalign">
+                    <button class="active" type="button" data-lalign="center" id="lbl-w-la-center">По центру</button>
+                    <button type="button" data-lalign="left" id="lbl-w-la-left">Слева</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="sec-w-chat" class="pane-stack">
+            <div class="cat-title" id="t-cat-w-chat">Чат и поле ввода</div>
+            <div class="card-box">
+              <div id="sec-w-ctx-wrap">
+                <div class="row">
+                  <div class="row-text">
+                    <div class="row-lbl" id="t-w-ctx">Индикатор контекстного окна</div>
+                    <div class="row-sub" id="t-w-ctx-sub">Круговое кольцо заполнения контекста рядом с полем ввода</div>
+                  </div>
+                  <button class="switch" id="sw-w-ctx" type="button" role="switch" aria-checked="true" aria-label="Контекст"></button>
+                </div>
+                <div class="dep-group" id="row-w-ctx-pct" data-collapsed="false">
+                  <div class="dep-inner">
+                    <div class="dep-indent">
+                      <div class="row">
+                        <div class="row-text">
+                          <div class="row-lbl" id="t-w-ctx-pct">Процент внутри кольца</div>
+                          <div class="row-sub" id="t-w-ctx-pct-sub">Отображает точное числовое значение заполнения</div>
+                        </div>
+                        <button class="switch" id="sw-w-ctx-pct" type="button" role="switch" aria-checked="true" aria-label="Процент"></button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row-text">
+                  <div class="row-lbl" id="t-w-pulse">Agent Pulse (подсветка поля ввода)</div>
+                  <div class="row-sub" id="t-w-pulse-sub">Статусная рамка поля ввода: зелёная — готов, голубая — думает, янтарная — ожидает ввода</div>
+                </div>
+                <button class="switch" id="sw-w-pulse" type="button" role="switch" aria-checked="true" aria-label="Agent Pulse"></button>
+              </div>
+              <div class="info-banner warn" id="banner-pulse-motion-conflict" hidden>
+                <div class="info-banner-text" id="t-pulse-motion-conflict">«Упрощённые анимации» отключает пульсацию и луч по рамке Agent Pulse (остаётся статичный цвет статуса).</div>
+                <button class="btn-inline" id="btn-fix-pulse-motion" type="button">Разрешить анимации</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="sec-w-sfx" class="pane-stack">
+            <div class="cat-title" id="t-cat-w-sfx">Интерфейсный звук (SFX)</div>
+            <div class="card-box">
+              <div class="row">
+                <div class="row-text">
+                  <div class="row-lbl" id="t-w-sfx">Звуковое сопровождение интерфейса</div>
+                  <div class="row-sub" id="t-w-sfx-sub">Тактильные звуковые сигналы клавиатуры, кликов и событий агента</div>
+                </div>
+                <button class="switch" id="sw-w-sfx" type="button" role="switch" aria-checked="false" aria-label="Звуки интерфейса"></button>
+              </div>
+
+              <div class="dep-group" id="sec-w-sfx-children" data-collapsed="true">
+                <div class="dep-inner">
+                  <div class="row-top"><div class="row-lbl" id="t-w-sfx-profile">Звуковой профиль</div></div>
+                  <div class="segmented cols-3" id="seg-w-sfx-profile">
+                    <button class="active" type="button" data-sfxprofile="soft" id="lbl-w-sfx-soft">Механика</button>
+                    <button type="button" data-sfxprofile="glass" id="lbl-w-sfx-glass">Кристалл</button>
+                    <button type="button" data-sfxprofile="minimal" id="lbl-w-sfx-min">Минимал</button>
+                  </div>
+
+                  <div class="slider-group">
+                    <div class="slider-head">
+                      <span class="row-lbl" id="t-w-sfx-vol">Громкость звуков UI</span>
+                      <span class="slider-val" id="v-w-sfx-vol">35%</span>
+                    </div>
+                    <input id="r-w-sfx-vol" type="range" min="0" max="100" step="1" />
+                  </div>
+
+                  <div class="row">
+                    <div class="row-text">
+                      <div class="row-lbl" id="t-w-sfx-type">Печать в поле ввода</div>
+                      <div class="row-sub" id="t-w-sfx-type-sub">Лёгкий клавишный клик при наборе текста в чате</div>
+                    </div>
+                    <button class="switch" id="sw-w-sfx-typing" type="button" role="switch" aria-checked="true" aria-label="Печать в чате"></button>
+                  </div>
+                  <div class="row">
+                    <div class="row-text">
+                      <div class="row-lbl" id="t-w-sfx-ui">Клики и переключатели</div>
+                      <div class="row-sub" id="t-w-sfx-ui-sub">Отклик кнопок, вкладок и элементов настроек</div>
+                    </div>
+                    <button class="switch" id="sw-w-sfx-ui" type="button" role="switch" aria-checked="true" aria-label="Клики интерфейса"></button>
+                  </div>
+                  <div class="row">
+                    <div class="row-text">
+                      <div class="row-lbl" id="t-w-sfx-agent">События агента</div>
+                      <div class="row-sub" id="t-w-sfx-agent-sub">Оповещения о завершении работы или запросе подтверждения</div>
+                    </div>
+                    <button class="switch" id="sw-w-sfx-agent" type="button" role="switch" aria-checked="true" aria-label="Сигналы агента"></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= PANE 4: WINDOWS, TABS & PRIVACY ================= -->
+        <section class="pane" id="pane-accounts" role="tabpanel" aria-labelledby="tab-accounts">
+          <div id="sec-acc-unavailable" hidden>
+            <div class="info-banner"><div class="info-banner-text" id="t-acc-unavail">Модуль мультиаккаунтов не активен в текущем запуске.</div></div>
+          </div>
+
+          <div id="sec-acc-multi">
+            <div class="cat-title" id="t-cat-acc-launch">Запуск и сессии</div>
+            <div class="card-box">
+              <div class="row-top">
+                <div class="row-text">
+                  <div class="row-lbl" id="t-acc-startup">Действие при старте приложения</div>
+                  <div class="row-sub" id="t-acc-startup-sub">Какие профили открывать при запуске IDE</div>
+                </div>
+              </div>
+              <div class="segmented cols-auto" id="seg-acc-startup">
+                <button class="active" type="button" data-startup="picker" id="lbl-acc-st-picker">Выбор аккаунта</button>
+                <button type="button" data-startup="primary" id="lbl-acc-st-primary">Основной</button>
+                <button type="button" data-startup="last" id="lbl-acc-st-last">Последний</button>
+                <button type="button" data-startup="all_open" id="lbl-acc-st-all-open">Все открытые</button>
+              </div>
+
+              <div class="dep-group" id="sec-primary-acc" data-collapsed="true">
+                <div class="dep-inner">
+                  <div class="dep-indent">
+                    <div class="row-top"><div class="row-lbl" id="t-acc-primary">Основной профиль для быстрого входа</div></div>
+                    <div class="cselect" id="cs-primary-acc">
+                      <button class="cselect-btn" id="cs-primary-acc-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
+                        <span id="cs-primary-acc-lbl">По умолчанию</span>
+                        <svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+                      </button>
+                      <div class="cselect-menu" id="cs-primary-acc-menu" role="listbox"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row-text">
+                  <div class="row-lbl" id="t-acc-stop-close">Завершать фоновый процесс при закрытии вкладки</div>
+                  <div class="row-sub" id="t-acc-stop-close-sub">Останавливает внутренний Language Server аккаунта ради экономии ОЗУ</div>
+                </div>
+                <button class="switch" id="sw-acc-stop-close" type="button" role="switch" aria-checked="true" aria-label="Завершать процесс"></button>
+              </div>
+
+              <div class="row-actions">
+                <button class="btn-outline" id="btn-open-picker" type="button">
+                  <svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                  <span id="t-btn-picker">Открыть окно выбора профиля</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="cat-title" id="t-cat-acc-topbar">Верхняя панель вкладок</div>
+            <div class="card-box">
+              <div class="row">
+                <div class="row-text">
+                  <div class="row-lbl" id="t-acc-topbar">Показывать верхнюю панель вкладок</div>
+                  <div class="row-sub" id="t-acc-topbar-sub">Отображает вкладки аккаунтов и верхний плеер; при выключении переключатель профилей переносится в сайдбар</div>
+                </div>
+                <button class="switch" id="sw-acc-topbar" type="button" role="switch" aria-checked="true" aria-label="Верхняя панель"></button>
+              </div>
+
+              <div class="dep-group" id="sec-acc-tb-priority" data-collapsed="false">
+                <div class="dep-inner">
+                  <div class="dep-indent">
+                    <div class="row-top">
+                      <div class="row-text">
+                        <div class="row-lbl" id="t-acc-tb-priority">Приоритет ширины на верхней панели</div>
+                        <div class="row-sub" id="t-acc-tb-priority-sub">Какой блок сжимается последним на узких экранах</div>
+                      </div>
+                    </div>
+                    <div class="segmented cols-2" id="seg-acc-tb-priority">
+                      <button class="active" type="button" data-tbpriority="player" id="lbl-acc-tbp-player">Плеер и караоке</button>
+                      <button type="button" data-tbpriority="tabs" id="lbl-acc-tbp-tabs">Вкладки аккаунтов</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="cat-title" id="t-cat-privacy">Режим приватности (стрим / запись экрана)</div>
+          <div class="card-box">
+            <div class="row">
+              <div class="row-text">
+                <div class="row-lbl" id="t-priv">Включить режим приватности</div>
+                <div class="row-sub" id="t-priv-sub">Скрывает email, аккаунты, пути проектов и чувствительный текст на экране</div>
+              </div>
+              <button class="switch" id="sw-privacy" type="button" role="switch" aria-checked="false" aria-label="Режим приватности"></button>
+            </div>
+
+            <div class="dep-group" id="sec-privacy-sub" data-collapsed="true">
+              <div class="dep-inner">
+                <div class="dep-indent">
+                  <div class="row-top"><div class="row-lbl" id="t-priv-reveal">Условие временного раскрытия</div></div>
+                  <div class="segmented cols-3">
+                    <button id="t-priv-rev-never" type="button" data-preveal="never">Никогда</button>
+                    <button class="active" id="t-priv-rev-mod" type="button" data-preveal="modifier">Alt / Ctrl</button>
+                    <button id="t-priv-rev-hover" type="button" data-preveal="hover">Наведение</button>
+                  </div>
+
+                  <div class="row-top"><div class="row-lbl" id="t-priv-style">Стиль скрытия данных</div></div>
+                  <div class="segmented cols-2">
+                    <button class="active" id="t-priv-st-blur" type="button" data-pstyle="blur">Размытие</button>
+                    <button id="t-priv-st-mask" type="button" data-pstyle="mask">Плотная маска</button>
+                  </div>
+
+                  <div class="row">
+                    <div class="row-text">
+                      <div class="row-lbl" id="t-priv-paths">Скрывать пути, имена файлов и заголовок окна</div>
+                      <div class="row-sub" id="t-priv-paths-sub">Маскирует открытые папки в дереве файлов и верхнем заголовке</div>
+                    </div>
+                    <button class="switch" id="sw-priv-paths" type="button" role="switch" aria-checked="true" aria-label="Скрывать пути"></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= PANE 5: HOTKEYS ================= -->
+        <section class="pane" id="pane-hotkeys" role="tabpanel" aria-labelledby="tab-hotkeys">
+          <div id="sec-hk-unavailable" hidden>
+            <div class="info-banner"><div class="info-banner-text" id="t-hk-unavail">Модуль мультиаккаунтов отключён — глобальные сочетания клавиш недоступны.</div></div>
+          </div>
+
+          <div id="sec-acc-gshortcuts-wrap">
+            <div class="cat-title" id="t-cat-shortcuts">Глобальные хоткеи ОС</div>
+            <div class="card-box">
+              <div class="row">
+                <div class="row-text">
+                  <div class="row-lbl" id="t-acc-gshortcuts">Включить глобальные сочетания клавиш</div>
+                  <div class="row-sub" id="t-acc-gshortcuts-sub">Работают поверх любых окон системы (с учётом занятых ОС комбинаций)</div>
+                </div>
+                <button class="switch" id="sw-acc-gshortcuts" type="button" role="switch" aria-checked="false" aria-label="Глобальные хоткеи"></button>
+              </div>
+
+              <div class="dep-group" id="sec-acc-gshortcuts-children" data-collapsed="true">
+                <div class="dep-inner">
+                  <div class="dep-indent">
+                    <div class="row">
+                      <div class="row-text">
+                        <div class="row-lbl" id="t-acc-gs-tabs">Переключение аккаунтов <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1..9</kbd></div>
+                        <div class="row-sub" id="t-acc-gs-tabs-sub">Мгновенный переход к профилю по номеру или стрелками влево/вправо</div>
+                      </div>
+                      <button class="switch" id="sw-acc-gs-tabs" type="button" role="switch" aria-checked="true" aria-label="Хоткеи аккаунтов"></button>
+                    </div>
+                    <div class="row">
+                      <div class="row-text">
+                        <div class="row-lbl" id="t-acc-gs-privacy">Режим приватности <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd></div>
+                        <div class="row-sub" id="t-acc-gs-privacy-sub">Быстрое включение и отключение маскировки во время созвона</div>
+                      </div>
+                      <button class="switch" id="sw-acc-gs-privacy" type="button" role="switch" aria-checked="true" aria-label="Хоткей приватности"></button>
+                    </div>
+                    <div class="row">
+                      <div class="row-text">
+                        <div class="row-lbl" id="t-acc-gs-summon">Вызов окна IDE <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd></div>
+                        <div class="row-sub" id="t-acc-gs-summon-sub">Разворачивает окно на передний план или сворачивает обратно</div>
+                      </div>
+                      <button class="switch" id="sw-acc-gs-summon" type="button" role="switch" aria-checked="true" aria-label="Вызов окна"></button>
+                    </div>
+                    <div class="info-banner" id="acc-gshortcuts-status">Статус регистрации хоткеев…</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= PANE 6: PERFORMANCE ================= -->
+        <section class="pane" id="pane-perf" role="tabpanel" aria-labelledby="tab-perf">
+          <div class="cat-title" id="t-cat-perf-preset">Профиль энергосбережения</div>
+          <div class="card-box" id="card-perf-preset">
+            <div class="row-top split">
+              <div class="row-text">
+                <div class="row-lbl" id="t-perf-preset">Быстрый профиль ресурсов GPU/CPU</div>
+                <div class="row-sub" id="t-perf-preset-sub">Переключает параметры ниже; при ручной корректировке режим помечается как «Пользовательский»</div>
+              </div>
+              <span class="badge-pill" id="perf-preset-badge">Баланс</span>
+            </div>
+            <div class="segmented cols-3" id="seg-perf-preset">
+              <button type="button" data-perfpreset="quality" id="lbl-perf-quality">Макс. качество</button>
+              <button class="active" type="button" data-perfpreset="balanced" id="lbl-perf-balanced">Баланс</button>
+              <button type="button" data-perfpreset="eco" id="lbl-perf-eco">Экономия ресурсов</button>
+            </div>
+          </div>
+
+          <div class="cat-title" id="t-cat-perf-video">Видео-обои и фоновые паузы</div>
+          <div class="info-banner" id="banner-perf-solid-bg" hidden>
+            <div class="info-banner-text" id="t-perf-solid-bg">Выбран однотонный фон — декодирование видео-обоев уже полностью остановлено.</div>
+          </div>
+          <div class="dep-group" id="card-perf-video" data-collapsed="false">
+            <div class="dep-inner">
+              <div class="card-box">
+                <div class="row">
+                  <div class="row-text">
+                    <div class="row-lbl" id="t-p-static">Статичный кадр вместо видео</div>
+                    <div class="row-sub" id="t-p-static-sub">Останавливает только декодирование видео-обоев (постер); погода и параллакс продолжают работать</div>
+                  </div>
+                  <button class="switch" id="sw-p-static" type="button" role="switch" aria-checked="false" aria-label="Статичный режим"></button>
+                </div>
+
+                <div class="dep-group" id="sec-perf-video-pause" data-collapsed="false">
+                  <div class="dep-inner">
+                    <div class="dep-indent">
+                      <div class="row">
+                        <div class="row-text">
+                          <div class="row-lbl" id="t-p-modal">Пауза видео при открытых настройках</div>
+                          <div class="row-sub" id="t-p-modal-sub">Снижает нагрузку, пока открыто окно персонализации</div>
+                        </div>
+                        <button class="switch" id="sw-p-modal" type="button" role="switch" aria-checked="false" aria-label="Пауза в модалке"></button>
+                      </div>
+                      <div class="row">
+                        <div class="row-text">
+                          <div class="row-lbl" id="t-p-blur">Пауза фоновых процессов в неактивном окне</div>
+                          <div class="row-sub" id="t-p-blur-sub">Ставит видео, параллакс и погоду на паузу при сворачивании или потере фокуса ОС</div>
+                        </div>
+                        <button class="switch" id="sw-p-blur" type="button" role="switch" aria-checked="true" aria-label="Пауза вне фокуса"></button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="cat-title" id="t-cat-perf-motion">Анимации интерфейса</div>
+          <div class="card-box">
+            <div class="row">
+              <div class="row-text">
+                <div class="row-lbl" id="t-p-motion">Упрощённые анимации</div>
+                <div class="row-sub" id="t-p-motion-sub">Отключает плавные переходы, параллакс, погодные частицы, волны бита и пульсацию Agent Pulse</div>
+              </div>
+              <button class="switch" id="sw-p-motion" type="button" role="switch" aria-checked="false" aria-label="Упрощённые анимации"></button>
+            </div>
+            <div class="info-banner warn" id="banner-perf-motion-fx" hidden>
+              <div class="info-banner-text" id="t-perf-motion-fx">Сейчас подавляются активные эффекты.</div>
+            </div>
+          </div>
+
+          <div class="cat-title" id="t-cat-perf-dev">Инструменты разработчика</div>
+          <div class="card-box">
+            <div class="row">
+              <div class="row-text">
+                <div class="row-lbl" id="t-p-devmode">Режим разработчика (Dev Tools)</div>
+                <div class="row-sub" id="t-p-devmode-sub">Включает плавающую Dev-панель, DOM-дамп, Hot-Reload стилей с диска и инспектор</div>
+              </div>
+              <button class="switch" id="sw-p-devmode" type="button" role="switch" aria-checked="false" aria-label="Режим разработчика"></button>
+            </div>
+            <div class="dep-group" id="sec-perf-dev-children" data-collapsed="true">
+              <div class="dep-inner">
+                <div class="dep-indent">
+                  <div class="dev-btn-grid">
+                    <button class="btn-outline" id="btn-dev-dump" type="button" data-agy-tip="Сохранить полный DOM-дамп и конфиг в dev_dumps/ (Ctrl+Alt+Shift+D)"><span id="t-dev-dump">DOM-дамп</span></button>
+                    <button class="btn-outline" id="btn-dev-reload" type="button" data-agy-tip="Перезагрузить CSS/HTML с диска из customization/agy/ (Ctrl+Alt+Shift+R)"><span id="t-dev-reload">Hot-Reload стилей</span></button>
+                    <button class="btn-outline" id="btn-dev-inspect" type="button" data-agy-tip="Подсветить элемент под курсором и его стили/блюр (Ctrl+Alt+Shift+I)"><span id="t-dev-inspect">Hover-инспектор</span></button>
+                    <button class="btn-outline" id="btn-dev-resample" type="button" data-agy-tip="Заново снять адаптивный акцент и яркость с текущих обоев"><span id="t-dev-resample">Переснять акцент</span></button>
+                  </div>
+                  <div class="dev-trace-pre" id="dev-tracer-box">—</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+      <div class="io-toast" id="settings-io-toast" hidden></div>
+    </main>
+  </div>
+</div>
+
+<!-- Floating Dev Tools Dock & Hover Inspector (mounted only when devModeEnabled=true) -->
+<div class="dev-dock" id="agy-dev-dock" hidden>
+  <div class="dev-dock-head" id="dev-dock-head">
+    <span class="dev-dock-title" id="t-dev-dock-title">Dev Tools</span>
+    <div class="dev-dock-head-btns">
+      <button class="dev-dock-mini" id="btn-dev-dock-min" type="button" data-agy-tip="Свернуть / развернуть панель">—</button>
+      <button class="dev-dock-mini" id="btn-dev-dock-close" type="button" data-agy-tip="Отключить режим разработчика">×</button>
+    </div>
+  </div>
+  <div class="dev-dock-body" id="dev-dock-body">
+    <div class="dev-dock-actions">
+      <button class="btn-outline sm" id="btn-dock-dump" type="button" data-agy-tip="Полный DOM-дамп в dev_dumps/ (Ctrl+Alt+Shift+D)">DOM-дамп</button>
+      <button class="btn-outline sm" id="btn-dock-reload" type="button" data-agy-tip="Hot-Reload стилей с диска (Ctrl+Alt+Shift+R)">Hot-Reload</button>
+      <button class="btn-outline sm" id="btn-dock-inspect" type="button" data-agy-tip="Инспектор стекла и стилей (Ctrl+Alt+Shift+I)">Инспектор</button>
+      <button class="btn-outline sm" id="btn-dock-resample" type="button" data-agy-tip="Переснять акцент и яркость обоев">Акцент</button>
+    </div>
+    <div class="dev-dock-stat" id="dev-dock-stat">—</div>
+  </div>
+</div>
+<div class="dev-insp-outline" id="agy-dev-insp-outline" hidden></div>
+<div class="dev-insp-card" id="agy-dev-insp-card" hidden></div>
+<div class="glsl-modal-backdrop" id="glsl-editor-modal" hidden>
+  <div class="glsl-modal-box" role="dialog" aria-modal="true" aria-labelledby="t-glsl-title">
+    <div class="glsl-modal-head">
+      <div class="glsl-modal-title" id="t-glsl-title">Свой код живого фона (GLSL)</div>
+      <button class="btn-close sm" id="btn-glsl-close" type="button" aria-label="Закрыть"><svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+    </div>
+    <div class="glsl-hint" id="t-glsl-hint">Нажмите готовый пример ниже или напишите свой код живого фона на GLSL (void mainImage(out vec4 fragColor, in vec2 fragCoord)). Переменные: время (u_time), размер (u_resolution), мышь (u_mouse), тема (u_tint_rgb, u_accent_rgb, u_is_light), звук (u_audio_bass, u_audio_energy).</div>
+    <div class="glsl-tpl-row" id="glsl-tpl-row">
+      <span class="glsl-tpl-lbl" id="t-glsl-tpls">Быстрые примеры:</span>
+      <button class="btn-outline sm" id="btn-glsl-tpl-simple" type="button">Простой градиент</button>
+      <button class="btn-outline sm" id="btn-glsl-tpl-waves" type="button">Волны</button>
+      <button class="btn-outline sm" id="btn-glsl-tpl-aurora" type="button">Сияние</button>
+      <button class="btn-outline sm" id="btn-glsl-tpl-nebula" type="button">Космос</button>
+    </div>
+    <textarea class="glsl-textarea" id="glsl-code-input" spellcheck="false" autocomplete="off"></textarea>
+    <div class="info-banner warn" id="glsl-error-box" hidden><div class="info-banner-text" id="glsl-error-text"></div></div>
+    <div class="glsl-modal-actions">
+      <button class="btn-outline sm" id="btn-glsl-reset" type="button">Вернуть стандартный</button>
+      <button class="btn-inline" id="btn-glsl-apply" type="button">Применить</button>
+    </div>
+  </div>
+</div>

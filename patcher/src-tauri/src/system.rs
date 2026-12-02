@@ -8,24 +8,32 @@ use std::process::Command;
 #[cfg(target_os = "linux")]
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
-use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
 #[cfg(windows)]
 use winreg::RegKey;
 
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 #[cfg(windows)]
+use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+#[cfg(windows)]
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 #[cfg(windows)]
-use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+};
+#[cfg(windows)]
+use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
 
-#[derive(serde::Serialize, Clone)]
+#[derive(Debug, serde::Serialize, Clone)]
 pub struct RunningProcess {
     pub pid: u32,
     pub name: String,
@@ -60,9 +68,19 @@ pub fn unix_user_home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+static CONFIG_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Pins the shared Antigravity config directory (e.g. preserved across Windows UAC elevation).
+pub fn set_antigravity_config_dir_override(dir: PathBuf) {
+    let _ = CONFIG_DIR_OVERRIDE.set(dir);
+}
+
 /// Returns the shared Antigravity config directory (`%APPDATA%\Antigravity` on Windows,
 /// `$XDG_CONFIG_HOME/Antigravity` or `~/.config/Antigravity` on Linux).
 pub fn get_antigravity_config_dir() -> Option<PathBuf> {
+    if let Some(overridden) = CONFIG_DIR_OVERRIDE.get() {
+        return Some(overridden.clone());
+    }
     #[cfg(windows)]
     {
         std::env::var("APPDATA")
@@ -277,7 +295,7 @@ pub fn is_pid_alive(pid: u32) -> bool {
     }
 }
 
-fn is_valid_antigravity_dir(dir: &Path) -> bool {
+pub fn is_valid_antigravity_dir(dir: &Path) -> bool {
     !dir.as_os_str().is_empty() && dir.join("resources").join("app.asar").is_file()
 }
 
@@ -377,6 +395,65 @@ fn resolve_dir_from_desktop_entries(home: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+#[cfg(windows)]
+fn extract_windows_install_dir(raw_val: &str) -> Option<PathBuf> {
+    let trimmed = raw_val.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(trimmed);
+    if is_valid_antigravity_dir(&p) {
+        return Some(p);
+    }
+    if let Some(parent) = p.parent() {
+        if is_valid_antigravity_dir(parent) {
+            return Some(parent.to_path_buf());
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn find_windows_antigravity_in_registry() -> Option<PathBuf> {
+    let uninstall_root = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for view in [KEY_READ | KEY_WOW64_64KEY, KEY_READ | KEY_WOW64_32KEY] {
+            if let Ok(key) = RegKey::predef(hive)
+                .open_subkey_with_flags("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\antigravity", view)
+            {
+                for val_name in ["InstallLocation", "Inno Setup: App Path"] {
+                    if let Ok(loc) = key.get_value::<String, _>(val_name) {
+                        if let Some(dir) = extract_windows_install_dir(&loc) {
+                            return Some(dir);
+                        }
+                    }
+                }
+            }
+            if let Ok(ukey) = RegKey::predef(hive).open_subkey_with_flags(uninstall_root, view) {
+                for sub_name in ukey.enum_keys().filter_map(|r| r.ok()) {
+                    let Ok(sk) = ukey.open_subkey_with_flags(&sub_name, view) else {
+                        continue;
+                    };
+                    let disp: String = sk.get_value("DisplayName").unwrap_or_default();
+                    if !sub_name.to_lowercase().contains("antigravity")
+                        && !disp.to_lowercase().contains("antigravity")
+                    {
+                        continue;
+                    }
+                    for val_name in ["InstallLocation", "Inno Setup: App Path", "UninstallString"] {
+                        if let Ok(raw_v) = sk.get_value::<String, _>(val_name) {
+                            if let Some(dir) = extract_windows_install_dir(&raw_v) {
+                                return Some(dir);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn find_antigravity_dir() -> String {
     if let Ok(env_dir) = std::env::var("ANTIGRAVITY_DIR") {
         let p = PathBuf::from(env_dir.trim());
@@ -387,23 +464,29 @@ pub fn find_antigravity_dir() -> String {
 
     #[cfg(windows)]
     {
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-            if let Ok(key) = RegKey::predef(hive)
-                .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\antigravity")
-            {
-                if let Ok(loc) = key.get_value::<String, _>("InstallLocation") {
-                    candidates.push(PathBuf::from(loc));
-                }
-            }
+        if let Some(dir) = find_windows_antigravity_in_registry() {
+            return dir.to_string_lossy().to_string();
         }
+        let mut candidates: Vec<PathBuf> = Vec::new();
         if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
             let base = PathBuf::from(&local_app_data);
             candidates.push(base.join("Programs").join("antigravity"));
             candidates.push(base.join("Programs").join("Antigravity"));
         }
-        if let Ok(prog_files) = std::env::var("ProgramFiles") {
-            candidates.push(PathBuf::from(prog_files).join("Antigravity"));
+        for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Ok(pf) = std::env::var(env_key) {
+                let base = PathBuf::from(pf);
+                candidates.push(base.join("Antigravity"));
+                candidates.push(base.join("antigravity"));
+            }
+        }
+        for custom in [
+            "C:\\Antigravity",
+            "D:\\Antigravity",
+            "D:\\Programs\\Antigravity",
+            "E:\\Antigravity",
+        ] {
+            candidates.push(PathBuf::from(custom));
         }
 
         for dir in candidates {
@@ -481,9 +564,22 @@ pub fn find_wallpaper_workshop() -> (String, usize) {
 
     #[cfg(windows)]
     {
-        if let Ok(hkcu) = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Software\\Valve\\Steam") {
-            if let Ok(path) = hkcu.get_value::<String, _>("SteamPath") {
-                steam_roots.push(PathBuf::from(path.replace('/', "\\")));
+        for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            for view in [KEY_READ | KEY_WOW64_32KEY, KEY_READ | KEY_WOW64_64KEY] {
+                for (subkey, val_name) in [
+                    ("Software\\Valve\\Steam", "SteamPath"),
+                    ("Software\\Valve\\Steam", "InstallPath"),
+                    ("Software\\WOW6432Node\\Valve\\Steam", "InstallPath"),
+                ] {
+                    if let Ok(k) = RegKey::predef(hive).open_subkey_with_flags(subkey, view) {
+                        if let Ok(raw) = k.get_value::<String, _>(val_name) {
+                            let p = PathBuf::from(raw.replace('/', "\\"));
+                            if p.exists() && !steam_roots.contains(&p) {
+                                steam_roots.push(p);
+                            }
+                        }
+                    }
+                }
             }
         }
         for fallback in [
@@ -590,9 +686,64 @@ fn extract_vdf_path(line: &str) -> Option<String> {
     }
 }
 
+fn normalize_scope_dir(p: &Path) -> String {
+    let raw = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut s = raw.to_string_lossy().to_string();
+    #[cfg(windows)]
+    {
+        if let Some(stripped) = s.strip_prefix("\\\\?\\") {
+            s = stripped.to_string();
+        }
+        s = s.to_lowercase();
+    }
+    s.trim_end_matches(&['/', '\\'][..]).to_string()
+}
+
+fn is_exe_under_dir(exe_path: &Path, scope_dir: &str) -> bool {
+    if scope_dir.is_empty() {
+        return true;
+    }
+    let exe_norm = normalize_scope_dir(exe_path);
+    if exe_norm.is_empty() {
+        return false;
+    }
+    if exe_norm == scope_dir {
+        return true;
+    }
+    let sep = if cfg!(windows) { '\\' } else { '/' };
+    exe_norm
+        .strip_prefix(scope_dir)
+        .map(|rest| rest.starts_with(sep))
+        .unwrap_or(false)
+}
+
 #[cfg(windows)]
-pub fn get_running_processes() -> Vec<RunningProcess> {
+fn get_windows_process_exe_path(pid: u32) -> Option<PathBuf> {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size);
+        CloseHandle(handle);
+        if ok != 0 && size > 0 {
+            return Some(PathBuf::from(String::from_utf16_lossy(&buf[..size as usize])));
+        }
+        None
+    }
+}
+
+#[cfg(windows)]
+pub fn get_running_processes_for_dir(ag_dir: &str) -> Vec<RunningProcess> {
     let mut result = Vec::new();
+    let scope_norm = if ag_dir.trim().is_empty() {
+        String::new()
+    } else {
+        normalize_scope_dir(Path::new(ag_dir.trim()))
+    };
+    let self_pid = std::process::id();
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE {
@@ -604,21 +755,32 @@ pub fn get_running_processes() -> Vec<RunningProcess> {
 
         if Process32FirstW(snapshot, &mut pe) != 0 {
             loop {
-                let len = pe
-                    .szExeFile
-                    .iter()
-                    .position(|&c| c == 0)
-                    .unwrap_or(pe.szExeFile.len());
-                let name = String::from_utf16_lossy(&pe.szExeFile[..len]);
-                let low = name.to_lowercase();
-                if low == "antigravity.exe"
-                    || low == "language_server.exe"
-                    || low == "language_server_windows_x64.exe"
-                {
-                    result.push(RunningProcess {
-                        pid: pe.th32ProcessID,
-                        name,
-                    });
+                if pe.th32ProcessID != self_pid {
+                    let len = pe
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(pe.szExeFile.len());
+                    let name = String::from_utf16_lossy(&pe.szExeFile[..len]);
+                    let low = name.to_lowercase();
+                    if low == "antigravity.exe"
+                        || low == "language_server.exe"
+                        || low == "language_server_windows_x64.exe"
+                    {
+                        let include = if scope_norm.is_empty() {
+                            true
+                        } else if let Some(exe_path) = get_windows_process_exe_path(pe.th32ProcessID) {
+                            is_exe_under_dir(&exe_path, &scope_norm)
+                        } else {
+                            true
+                        };
+                        if include {
+                            result.push(RunningProcess {
+                                pid: pe.th32ProcessID,
+                                name,
+                            });
+                        }
+                    }
                 }
                 if Process32NextW(snapshot, &mut pe) == 0 {
                     break;
@@ -628,6 +790,11 @@ pub fn get_running_processes() -> Vec<RunningProcess> {
         CloseHandle(snapshot);
     }
     result
+}
+
+#[cfg(windows)]
+pub fn get_running_processes() -> Vec<RunningProcess> {
+    get_running_processes_for_dir("")
 }
 
 #[cfg(target_os = "linux")]
@@ -654,8 +821,13 @@ fn is_target_linux_binary_name(name: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub fn get_running_processes() -> Vec<RunningProcess> {
+pub fn get_running_processes_for_dir(ag_dir: &str) -> Vec<RunningProcess> {
     let mut result = Vec::new();
+    let scope_norm = if ag_dir.trim().is_empty() {
+        String::new()
+    } else {
+        normalize_scope_dir(Path::new(ag_dir.trim()))
+    };
     let self_pid = std::process::id();
     let Ok(entries) = fs::read_dir("/proc") else {
         return result;
@@ -682,6 +854,7 @@ pub fn get_running_processes() -> Vec<RunningProcess> {
         }
 
         let mut matched_name: Option<String> = None;
+        let mut resolved_exe: Option<PathBuf> = None;
 
         if let Ok(exe_path) = fs::read_link(proc_dir.join("exe")) {
             let exe_lossy = exe_path.to_string_lossy();
@@ -692,6 +865,9 @@ pub fn get_running_processes() -> Vec<RunningProcess> {
                 let clean = base.strip_suffix(" (deleted)").unwrap_or(base);
                 if is_target_linux_binary_name(clean) {
                     matched_name = Some(clean.to_string());
+                    resolved_exe = Some(PathBuf::from(
+                        exe_lossy.strip_suffix(" (deleted)").unwrap_or(&exe_lossy),
+                    ));
                 }
             }
         }
@@ -706,11 +882,28 @@ pub fn get_running_processes() -> Vec<RunningProcess> {
         }
 
         if let Some(name) = matched_name {
+            if !scope_norm.is_empty() {
+                if let Some(ref exe_p) = resolved_exe {
+                    if !is_exe_under_dir(exe_p, &scope_norm) {
+                        continue;
+                    }
+                }
+            }
             result.push(RunningProcess { pid, name });
         }
     }
 
     result
+}
+
+#[cfg(target_os = "linux")]
+pub fn get_running_processes() -> Vec<RunningProcess> {
+    get_running_processes_for_dir("")
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn get_running_processes_for_dir(_ag_dir: &str) -> Vec<RunningProcess> {
+    Vec::new()
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -719,10 +912,10 @@ pub fn get_running_processes() -> Vec<RunningProcess> {
 }
 
 #[cfg(windows)]
-pub fn terminate_antigravity_processes() -> bool {
+pub fn terminate_antigravity_processes_for_dir(ag_dir: &str) -> bool {
     let deadline = Instant::now() + Duration::from_secs(4);
     loop {
-        let procs = get_running_processes();
+        let procs = get_running_processes_for_dir(ag_dir);
         if procs.is_empty() {
             return true;
         }
@@ -736,15 +929,21 @@ pub fn terminate_antigravity_processes() -> bool {
             }
         }
         if Instant::now() >= deadline {
-            return get_running_processes().is_empty();
+            return get_running_processes_for_dir(ag_dir).is_empty();
         }
         thread::sleep(Duration::from_millis(250));
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(windows)]
+#[allow(dead_code)]
 pub fn terminate_antigravity_processes() -> bool {
-    let procs = get_running_processes();
+    terminate_antigravity_processes_for_dir("")
+}
+
+#[cfg(target_os = "linux")]
+pub fn terminate_antigravity_processes_for_dir(ag_dir: &str) -> bool {
+    let procs = get_running_processes_for_dir(ag_dir);
     if procs.is_empty() {
         return true;
     }
@@ -760,7 +959,7 @@ pub fn terminate_antigravity_processes() -> bool {
 
     let soft_deadline = Instant::now() + Duration::from_millis(2500);
     while Instant::now() < soft_deadline {
-        if get_running_processes().is_empty() {
+        if get_running_processes_for_dir(ag_dir).is_empty() {
             return true;
         }
         thread::sleep(Duration::from_millis(200));
@@ -769,7 +968,7 @@ pub fn terminate_antigravity_processes() -> bool {
     // 2. Escalate to SIGKILL for any remaining processes
     let hard_deadline = Instant::now() + Duration::from_secs(2);
     loop {
-        let remaining = get_running_processes();
+        let remaining = get_running_processes_for_dir(ag_dir);
         if remaining.is_empty() {
             return true;
         }
@@ -781,13 +980,25 @@ pub fn terminate_antigravity_processes() -> bool {
                 .status();
         }
         if Instant::now() >= hard_deadline {
-            return get_running_processes().is_empty();
+            return get_running_processes_for_dir(ag_dir).is_empty();
         }
         thread::sleep(Duration::from_millis(200));
     }
 }
 
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub fn terminate_antigravity_processes() -> bool {
+    terminate_antigravity_processes_for_dir("")
+}
+
 #[cfg(not(any(windows, target_os = "linux")))]
+pub fn terminate_antigravity_processes_for_dir(_ag_dir: &str) -> bool {
+    true
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+#[allow(dead_code)]
 pub fn terminate_antigravity_processes() -> bool {
     true
 }
@@ -865,16 +1076,141 @@ pub fn check_write_permission(dir: &Path) -> bool {
     }
 }
 
-/// Returns true on Linux when `pkexec` (Polkit) is available to elevate
-/// file operations in root-owned install directories (e.g. `/opt/Antigravity`).
+#[cfg(windows)]
+pub fn is_process_elevated() -> bool {
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut elev: TOKEN_ELEVATION = std::mem::zeroed();
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            (&mut elev as *mut TOKEN_ELEVATION).cast(),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        );
+        CloseHandle(token);
+        ok != 0 && elev.TokenIsElevated != 0
+    }
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn is_process_elevated() -> bool {
+    false
+}
+
+/// Returns true on Linux when `pkexec` (Polkit) is available or on Windows when not already elevated
+/// so the UI can trigger UAC relaunch for protected install dirs (e.g. `Program Files\Antigravity`).
 pub fn can_elevate() -> bool {
     #[cfg(target_os = "linux")]
     {
         find_in_path("pkexec").is_some()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        !is_process_elevated()
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         false
+    }
+}
+
+#[cfg(windows)]
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(any(windows, test))]
+fn format_windows_cli_flag_arg(flag: &str, value: &str) -> String {
+    let trimmed = value.trim();
+    let mut out = String::with_capacity(flag.len() + trimmed.len() + 6);
+    out.push_str(flag);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in trimmed.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+/// Relaunches the current Windows patcher executable elevated via UAC (`ShellExecuteExW` `runas`).
+pub fn relaunch_as_admin(ag_dir: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Не удалось определить путь к exe: {e}"))?;
+        let exe_str = exe.to_string_lossy().to_string();
+        let trimmed = ag_dir.trim();
+        let mut args_parts = Vec::new();
+        if !trimmed.is_empty() {
+            args_parts.push(format_windows_cli_flag_arg("--ag-dir=", trimmed));
+        }
+        if let Some(cfg_dir) = get_antigravity_config_dir() {
+            let cfg_str = cfg_dir.to_string_lossy().to_string();
+            if !cfg_str.trim().is_empty() {
+                args_parts.push(format_windows_cli_flag_arg("--ag-config-dir=", &cfg_str));
+            }
+        }
+        let args_str = args_parts.join(" ");
+        let cwd_str = exe
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+
+        let verb_w = to_wide_null("runas");
+        let exe_w = to_wide_null(&exe_str);
+        let args_w = if args_str.is_empty() {
+            None
+        } else {
+            Some(to_wide_null(&args_str))
+        };
+        let cwd_w = if cwd_str.is_empty() {
+            None
+        } else {
+            Some(to_wide_null(&cwd_str))
+        };
+
+        let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        sei.lpVerb = verb_w.as_ptr();
+        sei.lpFile = exe_w.as_ptr();
+        sei.lpParameters = args_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
+        sei.lpDirectory = cwd_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
+        sei.nShow = 1;
+
+        let ok = unsafe { ShellExecuteExW(&mut sei) };
+        if ok == 0 {
+            return Err("Запрос прав администратора отменён или не выполнен.".to_string());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ag_dir;
+        Err("Перезапуск с UAC поддерживается только на Windows.".to_string())
     }
 }
 
@@ -1241,11 +1577,116 @@ pub fn open_folder_in_file_manager(dir: &Path) -> Result<(), String> {
     }
 }
 
+pub fn open_external_https_url(raw_url: &str) -> Result<(), String> {
+    let url = raw_url.trim();
+    if !crate::patcher::is_valid_release_url(url) {
+        return Err("Blocked untrusted URL".to_string());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Не удалось открыть ссылку: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Не удалось открыть ссылку: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| format!("Не удалось открыть ссылку: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = url;
+        Ok(())
+    }
+}
+
+pub fn fetch_https_json_with_timeout(
+    url: &str,
+    user_agent: &str,
+    timeout_secs: u64,
+) -> Result<String, String> {
+    if !url.starts_with("https://") {
+        return Err("Only HTTPS URLs are permitted".to_string());
+    }
+    let timeout_str = timeout_secs.clamp(2, 20).to_string();
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "--proto",
+        "=https",
+        "--tlsv1.2",
+        "--max-time",
+        &timeout_str,
+        "--connect-timeout",
+        "5",
+        "-fsSL",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-H",
+        &format!("User-Agent: {user_agent}"),
+        url,
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            return String::from_utf8(out.stdout)
+                .map_err(|e| format!("UTF-8 decode error: {e}"));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let ps_cmd = format!(
+            "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+             (Invoke-RestMethod -Uri '{}' -Headers @{{'User-Agent'='{}';'Accept'='application/vnd.github+json'}} -TimeoutSec {} | ConvertTo-Json -Depth 6 -Compress)",
+            url.replace('\'', "''"),
+            user_agent.replace('\'', "''"),
+            timeout_secs.clamp(2, 20)
+        );
+        if let Ok(out) = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if out.status.success() {
+                return String::from_utf8(out.stdout)
+                    .map_err(|e| format!("UTF-8 decode error: {e}"));
+            }
+        }
+    }
+    Err("offline_or_request_failed".to_string())
+}
+
 #[derive(serde::Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeHint {
     pub backdrop_data_url: Option<String>,
     pub accent_rgb: Option<String>,
+    pub radius_px: Option<u32>,
 }
 
 fn encode_base64(input: &[u8]) -> String {
@@ -1317,30 +1758,64 @@ fn safe_workshop_folder_candidate(raw_id: &str) -> Option<String> {
     Some(folder.to_string())
 }
 
+pub fn normalize_patcher_accent_rgb(raw: &str) -> Option<String> {
+    let parts: Vec<&str> = raw.split(',').map(|s| s.trim()).collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let mut r = parts[0].parse::<u8>().ok()? as f32;
+    let mut g = parts[1].parse::<u8>().ok()? as f32;
+    let mut b = parts[2].parse::<u8>().ok()? as f32;
+    let max_c = r.max(g).max(b);
+    if max_c < 18.0 {
+        return None;
+    }
+    if max_c < 165.0 {
+        let scale = 180.0 / max_c;
+        r = (r * scale).min(255.0);
+        g = (g * scale).min(255.0);
+        b = (b * scale).min(255.0);
+    }
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if luma < 128.0 {
+        let lift = ((128.0 - luma) / (255.0 - luma).max(1.0)).clamp(0.0, 0.85);
+        r += (255.0 - r) * lift;
+        g += (255.0 - g) * lift;
+        b += (255.0 - b) * lift;
+    }
+    Some(format!("{}, {}, {}", r.round() as u8, g.round() as u8, b.round() as u8))
+}
+
 pub fn read_theme_hint(workshop_dir: &str) -> ThemeHint {
     let mut hint = ThemeHint::default();
     let mut active_wp_id: Option<String> = None;
 
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(active_cfg) = crate::patcher::resolve_active_config_dir() {
+        candidates.push(active_cfg.join("agy_appearance.json"));
+    }
     if let Some(cfg_dir) = get_antigravity_config_dir() {
-        let mut candidates = vec![
-            cfg_dir.join("agy_appearance.json"),
-            cfg_dir.join("Shared").join("agy_appearance.json"),
-        ];
+        candidates.push(cfg_dir.join("agy_appearance.json"));
+        candidates.push(cfg_dir.join("Shared").join("agy_appearance.json"));
         if let Some(parent) = cfg_dir.parent() {
             candidates.push(parent.join("antigravity").join("agy_appearance.json"));
         }
-        for cfg_path in candidates {
-            if let Ok(raw) = fs::read_to_string(&cfg_path) {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+    }
+    for cfg_path in candidates {
+        if let Ok(raw) = fs::read_to_string(&cfg_path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if hint.accent_rgb.is_none() {
                     if let Some(rgb) = val
                         .get("accentRgb")
                         .or_else(|| val.get("accent_rgb"))
                         .and_then(|v| v.as_str())
                     {
-                        if !rgb.trim().is_empty() {
-                            hint.accent_rgb = Some(rgb.trim().to_string());
+                        if let Some(safe) = normalize_patcher_accent_rgb(rgb) {
+                            hint.accent_rgb = Some(safe);
                         }
                     }
+                }
+                if active_wp_id.is_none() {
                     if let Some(id) = val
                         .get("currentId")
                         .or_else(|| val.get("wallpaperId"))
@@ -1352,6 +1827,13 @@ pub fn read_theme_hint(workshop_dir: &str) -> ThemeHint {
                             active_wp_id = Some(id.trim().to_string());
                         }
                     }
+                }
+                if hint.radius_px.is_none() {
+                    if let Some(rad) = val.get("radiusPx").and_then(|v| v.as_u64()) {
+                        hint.radius_px = Some((rad as u32).min(18));
+                    }
+                }
+                if hint.accent_rgb.is_some() && active_wp_id.is_some() && hint.radius_px.is_some() {
                     break;
                 }
             }
@@ -1433,5 +1915,77 @@ mod tests {
         fs::write(res_dir.join("app.asar"), b"dummy").unwrap();
         assert!(is_valid_antigravity_dir(&dir), "Dir with resources/app.asar must be valid");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn is_exe_under_dir_scopes_to_target_install_dir() {
+        if cfg!(windows) {
+            let scope = r"c:\apps\antigravity";
+            assert!(is_exe_under_dir(Path::new(r"C:\Apps\Antigravity\Antigravity.exe"), scope));
+            assert!(is_exe_under_dir(Path::new(r"C:\Apps\Antigravity\resources\bin\language_server_windows_x64.exe"), scope));
+            assert!(!is_exe_under_dir(Path::new(r"C:\Apps\Antigravity2\Antigravity.exe"), scope));
+            assert!(!is_exe_under_dir(Path::new(r"D:\Other\Antigravity\Antigravity.exe"), scope));
+        } else {
+            let scope = "/opt/Antigravity";
+            assert!(is_exe_under_dir(Path::new("/opt/Antigravity/antigravity"), scope));
+            assert!(!is_exe_under_dir(Path::new("/opt/Antigravity2/antigravity"), scope));
+            assert!(!is_exe_under_dir(Path::new("/usr/bin/antigravity"), scope));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extract_windows_install_dir_handles_quotes_and_uninstaller_path() {
+        let dir = std::env::temp_dir().join(format!("agy_extract_reg_{}", std::process::id()));
+        let res_dir = dir.join("resources");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&res_dir).unwrap();
+        fs::write(res_dir.join("app.asar"), b"dummy").unwrap();
+
+        assert_eq!(extract_windows_install_dir(&dir.to_string_lossy()), Some(dir.clone()));
+        let quoted_exe = format!("\"{}\"", dir.join("unins000.exe").display());
+        assert_eq!(extract_windows_install_dir(&quoted_exe), Some(dir.clone()));
+        assert_eq!(extract_windows_install_dir(""), None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_patcher_accent_rgb_rejects_black_and_lifts_dark_accents() {
+        assert_eq!(normalize_patcher_accent_rgb("0, 0, 0"), None);
+        assert_eq!(normalize_patcher_accent_rgb("10, 12, 16"), None);
+        assert_eq!(normalize_patcher_accent_rgb("#111827"), None);
+        assert_eq!(normalize_patcher_accent_rgb("96, 165, 250"), Some("96, 165, 250".to_string()));
+        let lifted = normalize_patcher_accent_rgb("37, 99, 235").expect("dark saturated blue must lift cleanly");
+        let parts: Vec<u8> = lifted.split(',').map(|s| s.trim().parse::<u8>().unwrap()).collect();
+        let luma = 0.2126 * parts[0] as f32 + 0.7152 * parts[1] as f32 + 0.0722 * parts[2] as f32;
+        assert!(luma >= 125.0, "Lifted accent luma ({luma}) must stay readable on dark UI");
+    }
+
+    #[test]
+    fn theme_hint_serializes_radius_px_as_camel_case() {
+        let hint = ThemeHint {
+            backdrop_data_url: None,
+            accent_rgb: Some("96, 165, 250".to_string()),
+            radius_px: Some(4),
+        };
+        let json = serde_json::to_value(&hint).expect("ThemeHint must serialize to JSON");
+        assert_eq!(json["radiusPx"], serde_json::json!(4));
+        assert_eq!(json["accentRgb"], serde_json::json!("96, 165, 250"));
+
+        let default_hint = ThemeHint::default();
+        assert_eq!(default_hint.radius_px, None);
+    }
+
+    #[test]
+    fn format_windows_cli_flag_arg_escapes_trailing_backslashes() {
+        assert_eq!(
+            format_windows_cli_flag_arg("--ag-dir=", r"C:\Antigravity\"),
+            r#"--ag-dir="C:\Antigravity\\""#
+        );
+        assert_eq!(
+            format_windows_cli_flag_arg("--ag-dir=", r#"C:\My "Dir"\app"#),
+            r#"--ag-dir="C:\My \"Dir\"\app""#
+        );
     }
 }

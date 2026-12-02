@@ -41,7 +41,7 @@ SCAN_EXTENSIONS = (
 )
 SKIP_DIRS = {
     ".git", "node_modules", "target", "__pycache__", "dist",
-    "original_system", "release_pkg", "разработка",
+    "original_system", "release_pkg", "разработка", "user_config", "dev_dumps",
 }
 
 

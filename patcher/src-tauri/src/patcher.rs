@@ -2,18 +2,19 @@
 //! module injection, rollback, and shared Antigravity config synchronization.
 
 use crate::asar::{self, AsarArchive, AsarEntry};
-use crate::binary_patch::{self, BinaryPatchOutcome, ExternalUnlockerConflict, IntegrationProduct};
 use crate::system::{self, RunningProcess};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const AUTONOMOUS_MODULES: &[&str] = &[
+// Legacy pre-restructuring filenames retained only for upgrade detection & rollback cleanup.
+pub const LEGACY_AUTONOMOUS_MODULES: &[&str] = &[
     "wallpaperEngine.js",
     "agyExtras.js",
     "agyMediaDaemon.js",
@@ -25,21 +26,59 @@ pub const AUTONOMOUS_MODULES: &[&str] = &[
     "agyWinUserIsolation.js",
 ];
 
-pub const PATCHED_SYSTEM_FILES: &[&str] = &[
-    "main.js",
-    "languageServer.js",
-    "paths.js",
-    "utils.js",
-    "customScheme.js",
-    "authBootstrap.js",
-    "ipcHandlers.js",
-    "wcvBrowserRegistry.js",
-    "wcvIpcHandlers.js",
-    "storage.js",
-    "lsDefaults.js",
-    "windowState.js",
-    "keybindings.js",
-];
+pub const AGY_CORE_MARKER: &str = "dist/agy/core/bootstrap.js";
+pub const AGY_IN_ASAR_MANIFEST: &str = "dist/agy_patch_manifest.json";
+pub const LEGACY_MARKER: &str = "dist/wallpaperEngine.js";
+pub const PATCH_MANIFEST_FILENAME: &str = "patch-manifest.json";
+pub const HOST_HOOKS_RELPATH: &str = "hooks/host-hooks.json";
+
+fn default_schema_v2() -> u32 {
+    2
+}
+
+fn default_expected_count() -> usize {
+    1
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PatchManifestSpec {
+    #[serde(default = "default_schema_v2")]
+    schema_version: u32,
+    #[serde(default)]
+    hooks_file: Option<String>,
+    #[serde(default)]
+    source_root: Option<String>,
+    #[serde(default)]
+    deploy_root: Option<String>,
+    files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostHookSpec {
+    pub id: String,
+    pub mode: String,
+    pub anchor: String,
+    #[serde(default = "default_expected_count")]
+    pub expected_count: usize,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostHookFileSpec {
+    pub target: String,
+    #[serde(default = "default_true")]
+    pub required: bool,
+    pub hooks: Vec<HostHookSpec>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostHooksManifest {
+    pub files: Vec<HostHookFileSpec>,
+}
 
 fn default_true() -> bool {
     true
@@ -55,14 +94,6 @@ pub struct ModuleOptions {
     pub context: bool,
     pub i18n: bool,
     pub accounts: bool,
-    #[serde(default = "default_true")]
-    pub smart_network: bool,
-    #[serde(default = "default_true")]
-    pub bypass400: bool,
-    #[serde(default = "default_true")]
-    pub login_unlock: bool,
-    #[serde(default = "default_true")]
-    pub auto_patch: bool,
 }
 
 impl Default for ModuleOptions {
@@ -75,38 +106,8 @@ impl Default for ModuleOptions {
             context: true,
             i18n: true,
             accounts: true,
-            smart_network: true,
-            bypass400: true,
-            login_unlock: true,
-            auto_patch: true,
         }
     }
-}
-
-#[derive(Serialize, Deserialize, Clone, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct SavedPatchState {
-    #[serde(default = "default_true")]
-    pub auto_patch: bool,
-    #[serde(default)]
-    pub patch_declined: bool,
-    #[serde(default)]
-    pub antigravity_path: String,
-    #[serde(default)]
-    pub last_options: Option<ModuleOptions>,
-    #[serde(default)]
-    pub last_asar_sha256: String,
-    #[serde(default)]
-    pub last_ls_sha256: String,
-}
-
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct AutoPatchResult {
-    pub ran: bool,
-    pub updated: bool,
-    pub message: String,
-    pub level: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -116,18 +117,15 @@ pub struct PatcherStatus {
     pub customization_found: bool,
     pub version: String,
     pub state: String, // "patched" | "original" | "not_found" | "corrupted"
-    pub binary_state: String, // "patched" | "original" | "partial" | "signature_missing" | "missing"
     pub has_backup: bool,
     pub asar_size: u64,
     pub wallpaper_path: String,
     pub wallpaper_count: usize,
     pub running_processes: Vec<RunningProcess>,
     pub installed_at: Option<String>,
-    pub auto_patch: bool,
-    pub patch_declined: bool,
-    pub update_pending: bool,
-    pub integrations: Vec<IntegrationProduct>,
-    pub external_conflict: ExternalUnlockerConflict,
+    pub write_permission: bool,
+    pub can_elevate: bool,
+    pub can_relaunch_admin: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -149,13 +147,118 @@ pub struct ProgressEvent {
     pub level: String, // "info" | "success" | "warn" | "error"
 }
 
+fn is_valid_customization_dir(candidate: &Path) -> bool {
+    candidate.join(PATCH_MANIFEST_FILENAME).is_file()
+        && candidate.join("hooks").join("host-hooks.json").is_file()
+        && candidate.join("agy").is_dir()
+}
+
+fn load_patch_manifest(cust_dir: &Path) -> Result<PatchManifestSpec, String> {
+    let manifest_path = cust_dir.join(PATCH_MANIFEST_FILENAME);
+    let raw = fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("Не удалось прочитать {}: {e}", manifest_path.display()))?;
+    let spec: PatchManifestSpec = serde_json::from_str(&raw)
+        .map_err(|e| format!("Некорректный JSON в {}: {e}", manifest_path.display()))?;
+    if spec.schema_version == 0 || spec.files.is_empty() {
+        return Err("Манифест patch-manifest.json пуст или содержит неверную схему.".to_string());
+    }
+    Ok(spec)
+}
+
+fn load_host_hooks(cust_dir: &Path, manifest: Option<&PatchManifestSpec>) -> Result<HostHooksManifest, String> {
+    let rel = manifest
+        .and_then(|m| m.hooks_file.as_deref())
+        .unwrap_or(HOST_HOOKS_RELPATH);
+    let hooks_path = cust_dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let raw = fs::read_to_string(&hooks_path)
+        .map_err(|e| format!("Не удалось прочитать {}: {e}", hooks_path.display()))?;
+    let spec: HostHooksManifest = serde_json::from_str(&raw)
+        .map_err(|e| format!("Некорректный JSON в {}: {e}", hooks_path.display()))?;
+    if spec.files.is_empty() {
+        return Err("Реестр якорей host-hooks.json пуст.".to_string());
+    }
+    Ok(spec)
+}
+
+pub fn apply_host_hooks_to_text(
+    source_text: &str,
+    target: &str,
+    hooks: &[HostHookSpec],
+) -> Result<String, String> {
+    let mut normalized = source_text.replace("\r\n", "\n");
+    for hook in hooks {
+        let anchor = hook.anchor.replace("\r\n", "\n");
+        if anchor.is_empty() || hook.expected_count == 0 {
+            return Err(format!("Некорректный якорь {target} [{}]", hook.id));
+        }
+        let actual = normalized.matches(&anchor).count();
+        if actual != hook.expected_count {
+            return Err(format!(
+                "Якорь не совпал в {target} [{}]: ожидалось {}, найдено {actual}",
+                hook.id, hook.expected_count
+            ));
+        }
+        let replacement = match hook.mode.as_str() {
+            "replace" => hook.code.clone(),
+            "insert_after" => format!("{anchor}{}", hook.code),
+            "insert_before" => format!("{}{anchor}", hook.code),
+            other => {
+                return Err(format!(
+                    "Неизвестный режим якоря '{other}' в {target} [{}]",
+                    hook.id
+                ));
+            }
+        };
+        normalized = normalized.replacen(&anchor, &replacement, 1);
+    }
+    Ok(normalized)
+}
+
+fn apply_host_hooks_to_entries(
+    entries: &mut BTreeMap<String, AsarEntry>,
+    hooks_spec: &HostHooksManifest,
+    validate_only: bool,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    for file_entry in &hooks_spec.files {
+        match entries.get(&file_entry.target) {
+            Some(AsarEntry::Packed { data, executable }) => {
+                let exec_flag = *executable;
+                match std::str::from_utf8(data) {
+                    Ok(text) => match apply_host_hooks_to_text(text, &file_entry.target, &file_entry.hooks) {
+                        Ok(transformed) => {
+                            if !validate_only {
+                                entries.insert(
+                                    file_entry.target.clone(),
+                                    AsarEntry::Packed {
+                                        data: transformed.into_bytes(),
+                                        executable: exec_flag,
+                                    },
+                                );
+                            }
+                        }
+                        Err(e) => errors.push(e),
+                    },
+                    Err(e) => errors.push(format!("Ошибка декодирования UTF-8 для {}: {e}", file_entry.target)),
+                }
+            }
+            _ => {
+                if file_entry.required {
+                    errors.push(format!("В целевом ASAR отсутствует {}", file_entry.target));
+                }
+            }
+        }
+    }
+    errors
+}
+
 pub fn locate_customization_dir() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         let mut dir = exe.parent().map(Path::to_path_buf);
         for _ in 0..5 {
             if let Some(ref d) = dir {
                 let candidate = d.join("customization");
-                if candidate.join("modules").is_dir() && candidate.join("patched_system").is_dir() {
+                if is_valid_customization_dir(&candidate) {
                     return Some(candidate);
                 }
                 dir = d.parent().map(Path::to_path_buf);
@@ -170,7 +273,7 @@ pub fn locate_customization_dir() -> Option<PathBuf> {
         for _ in 0..3 {
             if let Some(ref d) = dir {
                 let candidate = d.join("customization");
-                if candidate.join("modules").is_dir() && candidate.join("patched_system").is_dir() {
+                if is_valid_customization_dir(&candidate) {
                     return Some(candidate);
                 }
                 dir = d.parent().map(Path::to_path_buf);
@@ -192,7 +295,7 @@ pub fn locate_customization_dir() -> Option<PathBuf> {
             linux_fallbacks.push(home.join(".local/share/ave-maria-patcher/customization"));
         }
         for candidate in linux_fallbacks {
-            if candidate.join("modules").is_dir() && candidate.join("patched_system").is_dir() {
+            if is_valid_customization_dir(&candidate) {
                 return Some(candidate);
             }
         }
@@ -201,61 +304,11 @@ pub fn locate_customization_dir() -> Option<PathBuf> {
     None
 }
 
-fn patch_state_file_in(config_dir: &Path) -> PathBuf {
-    config_dir.join("ave_maria_patch_state.json")
-}
-
-pub fn read_patch_state_in(config_dir: &Path) -> SavedPatchState {
-    let p = patch_state_file_in(config_dir);
-    fs::read_to_string(&p)
-        .ok()
-        .and_then(|s| serde_json::from_str::<SavedPatchState>(&s).ok())
-        .unwrap_or_default()
-}
-
-pub fn save_patch_state_in(config_dir: &Path, state: &SavedPatchState) -> Result<(), String> {
-    system::create_dir_all_for_sudo(config_dir)
-        .map_err(|e| format!("Не удалось создать каталог настроек {}: {e}", config_dir.display()))?;
-    let bytes = serde_json::to_vec_pretty(state)
-        .map_err(|e| format!("Ошибка сериализации состояния патча: {e}"))?;
-    let path = patch_state_file_in(config_dir);
-    asar::atomic_write_bytes_with_mode(&path, &bytes, 0o600)?;
-    system::chown_if_sudo(&path);
-    Ok(())
-}
-
-pub fn read_patch_state() -> SavedPatchState {
-    system::get_antigravity_config_dir()
-        .map(|d| read_patch_state_in(&d))
-        .unwrap_or_default()
-}
-
-pub fn save_patch_state(state: &SavedPatchState) -> Result<(), String> {
-    if let Some(dir) = system::get_antigravity_config_dir() {
-        save_patch_state_in(&dir, state)?;
-    }
-    Ok(())
-}
-
-pub fn set_auto_patch_enabled(ag_dir: &str, enabled: bool) -> Result<PatcherStatus, String> {
-    let mut state = read_patch_state();
-    state.auto_patch = enabled;
-    if enabled {
-        state.patch_declined = false;
-    }
-    if let Some(ref mut opts) = state.last_options {
-        opts.auto_patch = enabled;
-    }
-    save_patch_state(&state)?;
-    Ok(get_status(ag_dir))
-}
-
 pub fn get_status(ag_dir: &str) -> PatcherStatus {
     let ag_dir = ag_dir.trim();
     let customization_found = locate_customization_dir().is_some();
-    let running_processes = system::get_running_processes();
+    let running_processes = system::get_running_processes_for_dir(ag_dir);
     let (wallpaper_path, wallpaper_count) = system::find_wallpaper_workshop();
-    let saved_state = read_patch_state();
 
     if ag_dir.is_empty() {
         return PatcherStatus {
@@ -263,22 +316,22 @@ pub fn get_status(ag_dir: &str) -> PatcherStatus {
             customization_found,
             version: "—".to_string(),
             state: "not_found".to_string(),
-            binary_state: "missing".to_string(),
             has_backup: false,
             asar_size: 0,
             wallpaper_path,
             wallpaper_count,
             running_processes,
             installed_at: None,
-            auto_patch: saved_state.auto_patch,
-            patch_declined: saved_state.patch_declined,
-            update_pending: false,
-            integrations: Vec::new(),
-            external_conflict: ExternalUnlockerConflict::default(),
+            write_permission: false,
+            can_elevate: false,
+            can_relaunch_admin: false,
         };
     }
 
     let res_dir = Path::new(ag_dir).join("resources");
+    let write_permission = system::check_write_permission(&res_dir);
+    let can_elevate = !write_permission && system::can_elevate();
+    let can_relaunch_admin = cfg!(windows) && can_elevate;
     let asar_path = res_dir.join("app.asar");
     let orig_path = res_dir.join("app.asar.orig");
     let manifest_path = res_dir.join("agy_patch_manifest.json");
@@ -296,31 +349,21 @@ pub fn get_status(ag_dir: &str) -> PatcherStatus {
                 .map(|s| s.to_string())
         });
 
-    let integrations = binary_patch::discover_integration_products(ag_dir, false);
-    let binary_state = integrations
-        .first()
-        .map(|p| p.binary_state.clone())
-        .unwrap_or_else(|| "missing".to_string());
-    let external_conflict = binary_patch::detect_external_unlocker_fast();
-
     if !asar_path.exists() {
         return PatcherStatus {
             antigravity_path: ag_dir.to_string(),
             customization_found,
             version: "—".to_string(),
             state: "not_found".to_string(),
-            binary_state,
             has_backup,
             asar_size,
             wallpaper_path,
             wallpaper_count,
             running_processes,
             installed_at,
-            auto_patch: saved_state.auto_patch,
-            patch_declined: saved_state.patch_declined,
-            update_pending: false,
-            integrations,
-            external_conflict,
+            write_permission,
+            can_elevate,
+            can_relaunch_admin,
         };
     }
 
@@ -340,7 +383,7 @@ pub fn get_status(ag_dir: &str) -> PatcherStatus {
                         }
                     }
                 }
-                is_patched = archive.has_file("dist/wallpaperEngine.js");
+                is_patched = archive.has_file(AGY_CORE_MARKER) || archive.has_file(LEGACY_MARKER);
             }
         }
         Err(_) => {
@@ -356,36 +399,20 @@ pub fn get_status(ag_dir: &str) -> PatcherStatus {
         "original".to_string()
     };
 
-    let want_bin = saved_state
-        .last_options
-        .as_ref()
-        .map(|o| o.bypass400 || o.login_unlock)
-        .unwrap_or(true);
-    let had_install = has_backup || saved_state.last_options.is_some();
-    let update_pending = saved_state.auto_patch
-        && !saved_state.patch_declined
-        && had_install
-        && ((state == "original") || (want_bin && binary_state == "original"));
-
-    let integrations = binary_patch::discover_integration_products(ag_dir, is_patched);
-
     PatcherStatus {
         antigravity_path: ag_dir.to_string(),
         customization_found,
         version,
         state,
-        binary_state,
         has_backup,
         asar_size,
         wallpaper_path,
         wallpaper_count,
         running_processes,
         installed_at,
-        auto_patch: saved_state.auto_patch,
-        patch_declined: saved_state.patch_declined,
-        update_pending,
-        integrations,
-        external_conflict,
+        write_permission,
+        can_elevate,
+        can_relaunch_admin,
     }
 }
 
@@ -393,20 +420,28 @@ pub fn dry_run(ag_dir: &str) -> DiagnosticsResult {
     let ag_dir = ag_dir.trim();
     let mut errors = Vec::new();
 
+    let mut loaded_hooks: Option<HostHooksManifest> = None;
+
     if let Some(cust_dir) = locate_customization_dir() {
-        let mod_dir = cust_dir.join("modules");
-        for m in AUTONOMOUS_MODULES {
-            if !mod_dir.join(m).exists() {
-                errors.push(format!("Отсутствует модуль: customization/modules/{m}"));
+        match load_patch_manifest(&cust_dir) {
+            Ok(manifest) => {
+                let agy_dir = cust_dir.join(manifest.source_root.as_deref().unwrap_or("agy"));
+                for rel in &manifest.files {
+                    let norm_rel = rel.replace('\\', "/");
+                    if norm_rel.is_empty() || norm_rel.starts_with('/') || norm_rel.split('/').any(|s| s == "..") {
+                        errors.push(format!("Небезопасный путь в patch-manifest.json: {rel}"));
+                        continue;
+                    }
+                    if !agy_dir.join(norm_rel.replace('/', std::path::MAIN_SEPARATOR_STR)).is_file() {
+                        errors.push(format!("Отсутствует файл патча: customization/agy/{norm_rel}"));
+                    }
+                }
+                match load_host_hooks(&cust_dir, Some(&manifest)) {
+                    Ok(h) => loaded_hooks = Some(h),
+                    Err(e) => errors.push(e),
+                }
             }
-        }
-        let sys_dir = cust_dir.join("patched_system");
-        for s in PATCHED_SYSTEM_FILES {
-            if !sys_dir.join(s).exists() {
-                errors.push(format!(
-                    "Отсутствует системный файл: customization/patched_system/{s}"
-                ));
-            }
+            Err(e) => errors.push(e),
         }
     } else {
         errors.push("Каталог customization/ не найден рядом с патчером.".to_string());
@@ -435,29 +470,42 @@ pub fn dry_run(ag_dir: &str) -> DiagnosticsResult {
         false
     };
 
-    let source_asar = if orig_path.exists() {
-        &orig_path
-    } else {
-        &asar_path
+    let backup_action = evaluate_backup_state(&asar_path, &orig_path);
+    let source_asar: Option<&Path> = match backup_action {
+        BackupAction::RefreshOrigFromLive => Some(&asar_path),
+        BackupAction::UseExistingOrig => Some(&orig_path),
+        BackupAction::RefusePoisoned => {
+            if !asar_path.exists() {
+                errors.push(format!("Файл ASAR не найден: {}", asar_path.display()));
+            } else {
+                errors.push(
+                    "Исходный app.asar уже пропатчен, а чистый бэкап app.asar.orig отсутствует или повреждён. Выполните «Восстановить» перед повторной установкой."
+                        .to_string(),
+                );
+            }
+            None
+        }
     };
 
-    if !source_asar.exists() {
-        errors.push(format!("Файл ASAR не найден: {}", source_asar.display()));
-    } else {
-        match AsarArchive::open(source_asar) {
-            Ok(archive) => {
-                if let Err(e) = archive.verify_structural_bounds() {
-                    errors.push(format!("Повреждена структура ASAR: {e}"));
-                } else {
-                    for s in PATCHED_SYSTEM_FILES {
-                        let key = format!("dist/{s}");
-                        if !archive.has_file(&key) {
-                            errors.push(format!("В целевом ASAR отсутствует {key}"));
+    if let Some(src_asar) = source_asar {
+        if !src_asar.exists() {
+            errors.push(format!("Файл ASAR не найден: {}", src_asar.display()));
+        } else {
+            match AsarArchive::open(src_asar) {
+                Ok(archive) => {
+                    if let Err(e) = archive.verify_structural_bounds() {
+                        errors.push(format!("Повреждена структура ASAR: {e}"));
+                    } else if let Some(ref hooks) = loaded_hooks {
+                        match archive.read_all_entries() {
+                            Ok(mut entries) => {
+                                errors.extend(apply_host_hooks_to_entries(&mut entries, hooks, true));
+                            }
+                            Err(e) => errors.push(format!("Не удалось прочитать содержимое ASAR: {e}")),
                         }
                     }
                 }
+                Err(e) => errors.push(format!("Не удалось прочитать ASAR: {e}")),
             }
-            Err(e) => errors.push(format!("Не удалось прочитать ASAR: {e}")),
         }
     }
 
@@ -467,7 +515,7 @@ pub fn dry_run(ag_dir: &str) -> DiagnosticsResult {
         dry_run_passed: errors.is_empty(),
         errors,
         backup_exists: orig_path.exists(),
-        running_processes: system::get_running_processes(),
+        running_processes: system::get_running_processes_for_dir(ag_dir),
     }
 }
 
@@ -668,17 +716,17 @@ fn acquire_patch_lock(res_dir: &Path, _writable_res_dir: bool) -> Result<PatchLo
             if meta.file_type().is_symlink() || !meta.file_type().is_file() {
                 return Err("Обнаружен небезопасный symlink по пути lock-файла патчера.".to_string());
             }
-            let is_old = meta
+            let age = meta
                 .modified()
                 .ok()
                 .and_then(|m| SystemTime::now().duration_since(m).ok())
-                .map(|age| age > Duration::from_secs(15 * 60))
-                .unwrap_or(false);
-            let pid_alive = read_lock_pid(&lock_path, &meta)
-                .map(system::is_pid_alive)
-                .unwrap_or(false);
+                .unwrap_or(Duration::ZERO);
+            let is_old = age > Duration::from_secs(15 * 60);
+            let parsed_pid = read_lock_pid(&lock_path, &meta);
+            let pid_alive = parsed_pid.map(system::is_pid_alive).unwrap_or(false);
+            let dead_owner_stale = parsed_pid.is_some() && !pid_alive && age >= Duration::from_secs(1);
 
-            if is_old && !pid_alive {
+            if dead_owner_stale || (is_old && !pid_alive) {
                 let _ = fs::remove_file(&lock_path);
             } else {
                 return Err(lock_busy_error());
@@ -735,9 +783,12 @@ enum BackupAction {
 }
 
 fn has_any_autonomous_module(archive: &AsarArchive) -> bool {
-    AUTONOMOUS_MODULES
-        .iter()
-        .any(|m| archive.has_file(&format!("dist/{m}")))
+    archive.has_file(AGY_CORE_MARKER)
+        || archive.has_file(AGY_IN_ASAR_MANIFEST)
+        || archive.has_file(LEGACY_MARKER)
+        || LEGACY_AUTONOMOUS_MODULES
+            .iter()
+            .any(|m| archive.has_file(&format!("dist/{m}")))
 }
 
 fn evaluate_backup_state(asar_path: &Path, orig_path: &Path) -> BackupAction {
@@ -785,11 +836,13 @@ where
         return Err(diag.errors.join("\n"));
     }
     let needs_elevation = !diag.write_permission;
+    #[cfg(target_os = "linux")]
     if needs_elevation && !diag.can_elevate {
-        #[cfg(target_os = "linux")]
         return Err("Нет прав на запись в каталог resources/. Установите polkit (pkexec) или запустите патчер с правами суперпользователя.".to_string());
-        #[cfg(not(target_os = "linux"))]
-        return Err("Нет прав на запись в каталог resources/. Запустите от имени администратора.".to_string());
+    }
+    #[cfg(not(target_os = "linux"))]
+    if needs_elevation {
+        return Err("Нет прав на запись в каталог resources/. Запустите патчер от имени администратора (UAC).".to_string());
     }
 
     let cust_dir = locate_customization_dir()
@@ -803,7 +856,7 @@ where
     let manifest_path = res_dir.join("agy_patch_manifest.json");
 
     emit("Остановка процессов Antigravity...", 20, "info");
-    if !system::terminate_antigravity_processes() {
+    if !system::terminate_antigravity_processes_for_dir(ag_dir) {
         return Err("Не удалось завершить процессы Antigravity. Закройте их вручную.".to_string());
     }
     if !system::wait_for_file_unlock(&asar_path, 5) {
@@ -849,36 +902,34 @@ where
     let mut entries = archive.read_all_entries()?;
 
     emit("Инъекция модулей и патчей...", 64, "info");
-    let mod_dir = cust_dir.join("modules");
-    for m in AUTONOMOUS_MODULES {
-        let mut data = fs::read(mod_dir.join(m))
-            .map_err(|e| format!("Ошибка чтения модуля {m}: {e}"))?;
+    let manifest_spec = load_patch_manifest(&cust_dir)?;
+    let hooks_spec = load_host_hooks(&cust_dir, Some(&manifest_spec))?;
 
-        if *m == "wallpaperEngine.js" && !opts.wallpaper_dir.trim().is_empty() {
-            if let Ok(text) = String::from_utf8(data.clone()) {
-                let escaped = serde_json::to_string(opts.wallpaper_dir.trim())
-                    .unwrap_or_else(|_| "\"\"".to_string());
-                if let Some(updated) = replace_default_wallpaper_dir(&text, &escaped) {
-                    data = updated.into_bytes();
-                }
-            }
-        }
+    // Clean any legacy dist/*.js modules or older dist/agy/** files prior to fresh deployment.
+    for m in LEGACY_AUTONOMOUS_MODULES {
+        entries.remove(&format!("dist/{m}"));
+    }
+    entries.retain(|k, _| !k.starts_with("dist/agy/"));
 
-        entries.insert(
-            format!("dist/{m}"),
-            AsarEntry::Packed {
-                data,
-                executable: false,
-            },
-        );
+    let hook_errors = apply_host_hooks_to_entries(&mut entries, &hooks_spec, false);
+    if !hook_errors.is_empty() {
+        return Err(format!("Ошибка применения host-hooks:\n{}", hook_errors.join("\n")));
     }
 
-    let sys_dir = cust_dir.join("patched_system");
-    for s in PATCHED_SYSTEM_FILES {
-        let data = fs::read(sys_dir.join(s))
-            .map_err(|e| format!("Ошибка чтения системного файла {s}: {e}"))?;
+    let agy_dir = cust_dir.join(manifest_spec.source_root.as_deref().unwrap_or("agy"));
+    let deploy_root = manifest_spec
+        .deploy_root
+        .as_deref()
+        .unwrap_or("dist/agy")
+        .trim_matches('/');
+    for rel in &manifest_spec.files {
+        let norm_rel = rel.replace('\\', "/");
+        let norm_trimmed = norm_rel.trim_start_matches('/');
+        let src_path = agy_dir.join(norm_trimmed.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let data = fs::read(&src_path)
+            .map_err(|e| format!("Ошибка чтения файла патча agy/{norm_trimmed}: {e}"))?;
         entries.insert(
-            format!("dist/{s}"),
+            format!("{deploy_root}/{norm_trimmed}"),
             AsarEntry::Packed {
                 data,
                 executable: false,
@@ -887,6 +938,31 @@ where
     }
 
     let orig_sha = asar::sha256_file(source_asar)?;
+    let embedded_manifest = json!({
+        "patcher": "Ave Maria Antigravity Patcher",
+        "schemaVersion": manifest_spec.schema_version,
+        "version": env!("CARGO_PKG_VERSION"),
+        "installed_at": Utc::now().to_rfc3339(),
+        "antigravity_dir": ag_dir,
+        "wallpaper_dir": opts.wallpaper_dir,
+        "modules": {
+            "wallpaper": opts.wallpaper,
+            "media": opts.media,
+            "context": opts.context,
+            "i18n": opts.i18n,
+            "accounts": opts.accounts
+        },
+        "orig_sha256": orig_sha
+    });
+    let embedded_bytes = serde_json::to_vec_pretty(&embedded_manifest)
+        .map_err(|e| format!("Ошибка сериализации встроенного манифеста: {e}"))?;
+    entries.insert(
+        AGY_IN_ASAR_MANIFEST.to_string(),
+        AsarEntry::Packed {
+            data: embedded_bytes,
+            executable: false,
+        },
+    );
 
     if needs_elevation {
         #[cfg(target_os = "linux")]
@@ -942,56 +1018,6 @@ where
     // Sync custom_wallpapers/ folder and user component toggles directly into Antigravity's shared configs
     sync_user_configs(&cust_dir, opts)?;
 
-    // Native Language Server binary patch (ineligible -> inexigible, https_proxy -> AG_LS_PROXY)
-    let want_bin_patch = opts.bypass400 || opts.login_unlock;
-    let bin_targets = binary_patch::primary_binary_targets(Path::new(ag_dir));
-    let mut ls_sha256 = String::new();
-    for bin_path in &bin_targets {
-        if want_bin_patch {
-            emit("Патч бинарника Language Server (обход 400 и AG_LS_PROXY)...", 96, "info");
-            match binary_patch::patch_binary(bin_path, true, true) {
-                Ok(BinaryPatchOutcome::Repatched { field_count, proxy_count }) => {
-                    emit(
-                        &format!(
-                            "Бинарник Language Server обновлён (полей: {field_count}, прокси: {proxy_count})."
-                        ),
-                        98,
-                        "info",
-                    );
-                }
-                Ok(BinaryPatchOutcome::AlreadyPatched) => {}
-                Ok(BinaryPatchOutcome::SignatureMissing) => {
-                    emit(
-                        "Предупреждение: сигнатура обхода 400 не найдена в Language Server (ASAR-патч установлен).",
-                        98,
-                        "warn",
-                    );
-                }
-                Err(e) => {
-                    if !needs_elevation {
-                        return Err(e);
-                    }
-                    emit(&format!("Не удалось обновить Language Server: {e}"), 98, "warn");
-                }
-            }
-        } else {
-            let _ = binary_patch::unpatch_binary(bin_path);
-        }
-        if ls_sha256.is_empty() {
-            ls_sha256 = asar::sha256_file(bin_path).unwrap_or_default();
-        }
-    }
-
-    let final_asar_sha = asar::sha256_file(&asar_path).unwrap_or_default();
-    let _ = save_patch_state(&SavedPatchState {
-        auto_patch: opts.auto_patch,
-        patch_declined: false,
-        antigravity_path: ag_dir.to_string(),
-        last_options: Some(opts.clone()),
-        last_asar_sha256: final_asar_sha,
-        last_ls_sha256: ls_sha256,
-    });
-
     emit("Патч успешно установлен.", 100, "success");
     Ok(())
 }
@@ -1013,11 +1039,7 @@ fn build_manifest_json(
             "media": opts.media,
             "context": opts.context,
             "i18n": opts.i18n,
-            "accounts": opts.accounts,
-            "smartNetwork": opts.smart_network,
-            "bypass400": opts.bypass400,
-            "loginUnlock": opts.login_unlock,
-            "autoPatch": opts.auto_patch
+            "accounts": opts.accounts
         },
         "orig_sha256": orig_sha,
         "target_sha256": target_sha
@@ -1075,12 +1097,48 @@ fn merge_json_file(path: &Path, updates: &[(&str, serde_json::Value)]) {
     let _ = merge_json_file_with_defaults(path, updates, &[]);
 }
 
+fn is_system_protected_dir(dir: &Path) -> bool {
+    let mut norm = fs::canonicalize(dir)
+        .unwrap_or_else(|_| dir.to_path_buf())
+        .to_string_lossy()
+        .to_string();
+    #[cfg(windows)]
+    {
+        if let Some(stripped) = norm.strip_prefix("\\\\?\\") {
+            norm = stripped.to_string();
+        }
+        norm = norm.to_lowercase();
+        let norm = norm.trim_end_matches('\\');
+        for env_key in ["ProgramFiles", "ProgramFiles(x86)", "SystemRoot", "WINDIR"] {
+            if let Ok(val) = std::env::var(env_key) {
+                let p = val.trim().to_lowercase();
+                let p = p.trim_end_matches('\\');
+                if !p.is_empty() && (norm == p || norm.starts_with(&format!("{p}\\"))) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let norm = norm.trim_end_matches('/');
+        for prefix in ["/usr", "/opt", "/lib", "/etc"] {
+            if norm == prefix || norm.starts_with(&format!("{prefix}/")) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 pub fn resolve_custom_wallpapers_dir(cust_dir: &Path) -> PathBuf {
     let preferred = cust_dir
         .parent()
         .unwrap_or(cust_dir)
         .join("custom_wallpapers");
-    if system::create_dir_all_for_sudo(&preferred).is_ok()
+    if !is_system_protected_dir(&preferred)
+        && system::create_dir_all_for_sudo(&preferred).is_ok()
         && system::check_write_permission(&preferred)
     {
         return preferred;
@@ -1094,15 +1152,61 @@ pub fn resolve_custom_wallpapers_dir(cust_dir: &Path) -> PathBuf {
     preferred
 }
 
+#[derive(Default)]
+struct PrevModuleState {
+    exists: bool,
+    wallpaper: Option<bool>,
+    media: Option<bool>,
+    context: Option<bool>,
+    i18n: Option<bool>,
+    accounts: Option<bool>,
+}
+
+fn read_prev_module_state(config_dir: &Path) -> PrevModuleState {
+    let path = config_dir.join("agy_modules_state.json");
+    let exists = path.is_file();
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return PrevModuleState { exists, ..Default::default() };
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return PrevModuleState { exists, ..Default::default() };
+    };
+    PrevModuleState {
+        exists,
+        wallpaper: val.get("wallpaper").and_then(|v| v.as_bool()),
+        media: val.get("media").and_then(|v| v.as_bool()),
+        context: val.get("context").and_then(|v| v.as_bool()),
+        i18n: val.get("i18n").and_then(|v| v.as_bool()),
+        accounts: val.get("accounts").and_then(|v| v.as_bool()),
+    }
+}
+
+fn read_wallpaper_sync_ver(config_dir: &Path) -> u64 {
+    let path = config_dir.join("wallpaper_config.json");
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return 0;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return 0;
+    };
+    val.get("_syncV").and_then(|v| v.as_u64()).unwrap_or(0)
+}
+
 fn sync_user_configs_to_dir(config_dir: &Path, custom_dir: &Path, opts: &ModuleOptions) -> Result<(), String> {
     system::create_dir_all_for_sudo(config_dir)
         .map_err(|e| format!("Не удалось создать каталог настроек {}: {e}", config_dir.display()))?;
 
-    // 1. wallpaper_config.json (custom photos/videos + Steam Workshop dir)
-    let mut wp_updates = vec![(
-        "customWallpaperDir",
-        serde_json::Value::String(custom_dir.to_string_lossy().to_string()),
-    )];
+    let prev = read_prev_module_state(config_dir);
+    let legacy_upgrade = prev.exists && read_wallpaper_sync_ver(config_dir) < 2;
+
+    // 1. wallpaper_config.json (custom photos/videos + Steam Workshop dir + patcher sync version marker)
+    let mut wp_updates = vec![
+        (
+            "customWallpaperDir",
+            serde_json::Value::String(custom_dir.to_string_lossy().to_string()),
+        ),
+        ("_syncV", serde_json::Value::Number(serde_json::Number::from(2))),
+    ];
     if !opts.wallpaper_dir.trim().is_empty() {
         wp_updates.push((
             "wallpaperDir",
@@ -1111,22 +1215,26 @@ fn sync_user_configs_to_dir(config_dir: &Path, custom_dir: &Path, opts: &ModuleO
     }
     merge_json_file_with_defaults(&config_dir.join("wallpaper_config.json"), &wp_updates, &[])?;
 
-    // 2. agy_extras_settings.json (player, context indicator, language — preserve user overrides when feature is enabled)
+    // 2. agy_extras_settings.json (module disable is gated via agy_modules_state.json without overwriting user toggles;
+    //    re-enabling after a prior patcher disable OR upgrading from pre-v2 stuck configs restores defaults cleanly)
     let mut extras_updates = Vec::new();
     let mut extras_defaults = Vec::new();
-    if !opts.media {
-        extras_updates.push(("showPlayer", serde_json::Value::Bool(false)));
-    } else {
+    if opts.media {
+        if prev.media == Some(false) || legacy_upgrade {
+            extras_updates.push(("showPlayer", serde_json::Value::Bool(true)));
+        }
         extras_defaults.push(("showPlayer", serde_json::Value::Bool(true)));
     }
-    if !opts.context {
-        extras_updates.push(("showContextRing", serde_json::Value::Bool(false)));
-    } else {
+    if opts.context {
+        if prev.context == Some(false) || legacy_upgrade {
+            extras_updates.push(("showContextRing", serde_json::Value::Bool(true)));
+        }
         extras_defaults.push(("showContextRing", serde_json::Value::Bool(true)));
     }
-    if !opts.i18n {
-        extras_updates.push(("lang", serde_json::Value::String("en".to_string())));
-    } else {
+    if opts.i18n {
+        if prev.i18n == Some(false) {
+            extras_updates.push(("lang", serde_json::Value::String("ru".to_string())));
+        }
         extras_defaults.push(("lang", serde_json::Value::String("ru".to_string())));
     }
     merge_json_file_with_defaults(
@@ -1135,22 +1243,25 @@ fn sync_user_configs_to_dir(config_dir: &Path, custom_dir: &Path, opts: &ModuleO
         &extras_defaults,
     )?;
 
-    // 3. agy_appearance.json (language + top tab bar + paused — preserve existing user toggles when enabled)
+    // 3. agy_appearance.json (same non-destructive gating + recovery on false -> true or legacy upgrade)
     let mut appearance_updates = Vec::new();
     let mut appearance_defaults = Vec::new();
-    if !opts.i18n {
-        appearance_updates.push(("lang", serde_json::Value::String("en".to_string())));
-    } else {
+    if opts.i18n {
+        if prev.i18n == Some(false) {
+            appearance_updates.push(("lang", serde_json::Value::String("ru".to_string())));
+        }
         appearance_defaults.push(("lang", serde_json::Value::String("ru".to_string())));
     }
-    if !opts.accounts {
-        appearance_updates.push(("showTopTabBar", serde_json::Value::Bool(false)));
-    } else {
+    if opts.accounts {
+        if prev.accounts == Some(false) || legacy_upgrade {
+            appearance_updates.push(("showTopTabBar", serde_json::Value::Bool(true)));
+        }
         appearance_defaults.push(("showTopTabBar", serde_json::Value::Bool(true)));
     }
-    if !opts.wallpaper {
-        appearance_updates.push(("paused", serde_json::Value::Bool(true)));
-    } else {
+    if opts.wallpaper {
+        if prev.wallpaper == Some(false) || legacy_upgrade {
+            appearance_updates.push(("paused", serde_json::Value::Bool(false)));
+        }
         appearance_defaults.push(("paused", serde_json::Value::Bool(false)));
     }
     merge_json_file_with_defaults(
@@ -1159,46 +1270,783 @@ fn sync_user_configs_to_dir(config_dir: &Path, custom_dir: &Path, opts: &ModuleO
         &appearance_defaults,
     )?;
 
-    // 4. agy_network.json (Smart Network Engine & Bypass flags — 0o600 on Unix to protect proxy credentials)
-    let net_updates = vec![
-        ("enabled", serde_json::Value::Bool(opts.smart_network)),
-        ("bypass400", serde_json::Value::Bool(opts.bypass400)),
-        ("loginUnlock", serde_json::Value::Bool(opts.login_unlock)),
-    ];
-    let net_defaults = vec![
-        ("mode", serde_json::Value::String("auto".to_string())),
-        ("dnsAiEnabled", serde_json::Value::Bool(false)),
-        ("dnsRotation", serde_json::Value::Bool(false)),
+    // 4. agy_modules_state.json (physical pluginHost gates for ModuleOptions)
+    let modules_state_updates = vec![
+        ("wallpaper", serde_json::Value::Bool(opts.wallpaper)),
+        ("media", serde_json::Value::Bool(opts.media)),
+        ("context", serde_json::Value::Bool(opts.context)),
+        ("i18n", serde_json::Value::Bool(opts.i18n)),
+        ("accounts", serde_json::Value::Bool(opts.accounts)),
     ];
     merge_json_file_with_defaults_mode(
-        &config_dir.join("agy_network.json"),
-        &net_updates,
-        &net_defaults,
+        &config_dir.join("agy_modules_state.json"),
+        &modules_state_updates,
+        &[],
         0o600,
     )?;
 
     Ok(())
 }
 
-fn sync_user_configs(cust_dir: &Path, opts: &ModuleOptions) -> Result<(), String> {
-    let custom_dir = resolve_custom_wallpapers_dir(cust_dir);
-
-    let Some(config_dir) = system::get_antigravity_config_dir() else {
-        return Ok(());
-    };
-    sync_user_configs_to_dir(&config_dir, &custom_dir, opts)
+pub fn resolve_user_config_dir(cust_dir: &Path, custom_dir: &Path) -> Option<PathBuf> {
+    let root = cust_dir.parent().unwrap_or(cust_dir);
+    if custom_dir.parent() != Some(root) {
+        return None;
+    }
+    let preferred = root.join("user_config");
+    if !is_system_protected_dir(&preferred)
+        && system::create_dir_all_for_sudo(&preferred).is_ok()
+        && system::check_write_permission(&preferred)
+    {
+        system::chown_if_sudo(&preferred);
+        return Some(preferred);
+    }
+    None
 }
 
-fn replace_default_wallpaper_dir(src: &str, json_quoted_path: &str) -> Option<String> {
-    let needle = "const DEFAULT_WALLPAPER_DIR = ";
-    let start = src.find(needle)?;
-    let after = &src[start + needle.len()..];
-    let semi = after.find(';')?;
-    let mut out = String::with_capacity(src.len() + json_quoted_path.len());
-    out.push_str(&src[..start + needle.len()]);
-    out.push_str(json_quoted_path);
-    out.push_str(&after[semi..]);
-    Some(out)
+fn migrate_missing_json_files(src_dir: &Path, dst_dir: &Path, filenames: &[&str]) {
+    if src_dir == dst_dir {
+        return;
+    }
+    for name in filenames {
+        let src_fp = src_dir.join(name);
+        let dst_fp = dst_dir.join(name);
+        if src_fp.is_file() && !dst_fp.exists() {
+            if let Ok(bytes) = fs::read(&src_fp) {
+                let mode = if name.starts_with("agy_") { 0o600 } else { 0o644 };
+                if asar::atomic_write_bytes_with_mode(&dst_fp, &bytes, mode).is_ok() {
+                    system::chown_if_sudo(&dst_fp);
+                }
+            }
+        }
+    }
+}
+
+pub fn resolve_active_config_dir() -> Result<PathBuf, String> {
+    if let Some(cust_dir) = locate_customization_dir() {
+        let custom_dir = resolve_custom_wallpapers_dir(&cust_dir);
+        if let Some(user_cfg) = resolve_user_config_dir(&cust_dir, &custom_dir) {
+            return Ok(user_cfg);
+        }
+    }
+    system::get_antigravity_config_dir()
+        .ok_or_else(|| "Не удалось определить каталог конфигурации Antigravity.".to_string())
+}
+
+pub fn resolve_presets_dir() -> Result<PathBuf, String> {
+    let presets = resolve_active_config_dir()?.join("presets");
+    system::create_dir_all_for_sudo(&presets)
+        .map_err(|e| format!("Не удалось создать папку пресетов {}: {e}", presets.display()))?;
+    system::chown_if_sudo(&presets);
+    Ok(presets)
+}
+
+pub fn resolve_dev_dumps_dir() -> Result<PathBuf, String> {
+    if let Some(cust_dir) = locate_customization_dir() {
+        let root = cust_dir.parent().unwrap_or(&cust_dir);
+        let preferred = root.join("dev_dumps");
+        if !is_system_protected_dir(&preferred)
+            && system::create_dir_all_for_sudo(&preferred).is_ok()
+            && system::check_write_permission(&preferred)
+        {
+            system::chown_if_sudo(&preferred);
+            return Ok(preferred);
+        }
+    }
+    let fallback = resolve_active_config_dir()?.join("dev_dumps");
+    system::create_dir_all_for_sudo(&fallback)
+        .map_err(|e| format!("Не удалось создать папку dev_dumps {}: {e}", fallback.display()))?;
+    system::chown_if_sudo(&fallback);
+    Ok(fallback)
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PatcherModuleToggles {
+    pub wallpaper: Option<bool>,
+    pub media: Option<bool>,
+    pub context: Option<bool>,
+    pub i18n: Option<bool>,
+    pub accounts: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PatcherUiSettings {
+    pub lang: Option<String>,
+    pub scale: Option<u32>,
+    pub backdrop_mode: Option<String>,
+    pub dev_mode: Option<bool>,
+    pub antigravity_path: Option<String>,
+    pub wallpaper_dir: Option<String>,
+    pub modules: Option<PatcherModuleToggles>,
+}
+
+pub(crate) fn read_json_map_or_empty(path: &Path) -> serde_json::Map<String, serde_json::Value> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn load_patcher_ui_settings() -> PatcherUiSettings {
+    let Ok(cfg_dir) = resolve_active_config_dir() else {
+        return PatcherUiSettings::default();
+    };
+    let ui_path = cfg_dir.join("patcher_ui_settings.json");
+    let mut out = fs::read_to_string(&ui_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<PatcherUiSettings>(&s).ok())
+        .unwrap_or_default();
+    if out.dev_mode.is_none() {
+        let app_map = read_json_map_or_empty(&cfg_dir.join("agy_appearance.json"));
+        if let Some(dm) = app_map.get("devModeEnabled").and_then(|v| v.as_bool()) {
+            out.dev_mode = Some(dm);
+        }
+    }
+    out
+}
+
+pub fn save_patcher_ui_settings(next: PatcherUiSettings) -> Result<PatcherUiSettings, String> {
+    let cfg_dir = resolve_active_config_dir()?;
+    let ui_path = cfg_dir.join("patcher_ui_settings.json");
+    let mut existing = load_patcher_ui_settings();
+    if next.lang.is_some() { existing.lang = next.lang; }
+    if next.scale.is_some() { existing.scale = next.scale; }
+    if next.backdrop_mode.is_some() { existing.backdrop_mode = next.backdrop_mode; }
+    if let Some(dm) = next.dev_mode {
+        existing.dev_mode = Some(dm);
+        let _ = merge_json_file_with_defaults_mode(
+            &cfg_dir.join("agy_appearance.json"),
+            &[("devModeEnabled", serde_json::Value::Bool(dm))],
+            &[],
+            0o600,
+        );
+    }
+    if next.antigravity_path.is_some() { existing.antigravity_path = next.antigravity_path; }
+    if next.wallpaper_dir.is_some() { existing.wallpaper_dir = next.wallpaper_dir; }
+    if next.modules.is_some() { existing.modules = next.modules; }
+
+    let bytes = serde_json::to_vec_pretty(&existing)
+        .map_err(|e| format!("Ошибка сериализации настроек патчера: {e}"))?;
+    asar::atomic_write_bytes_with_mode(&ui_path, &bytes, 0o600)?;
+    system::chown_if_sudo(&ui_path);
+    Ok(existing)
+}
+
+fn is_hex6_str(s: &str) -> bool {
+    let b = s.trim().as_bytes();
+    b.len() == 7 && b[0] == b'#' && b[1..].iter().all(|c| c.is_ascii_hexdigit())
+}
+
+fn sanitize_rgb_triplet(s: &str) -> Option<String> {
+    let parts: Vec<&str> = s.split(',').map(|p| p.trim()).collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let mut nums = [0u8; 3];
+    for (i, p) in parts.iter().enumerate() {
+        let v: i32 = p.parse().ok()?;
+        if !(0..=255).contains(&v) {
+            return None;
+        }
+        nums[i] = v as u8;
+    }
+    Some(format!("{}, {}, {}", nums[0], nums[1], nums[2]))
+}
+
+pub(crate) fn sanitize_appearance_map(
+    raw: &serde_json::Map<String, serde_json::Value>,
+    theme_only: bool,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut out = serde_json::Map::new();
+    let num_ranges: &[(&str, f64, f64, bool)] = &[
+        ("timerMinutes", 1.0, 1440.0, false),
+        ("dim", 0.0, 0.95, true),
+        ("videoBlur", 0.0, 30.0, true),
+        ("panelAlpha", 0.0, 1.0, true),
+        ("panelBlurPx", 0.0, 32.0, true),
+        ("lumaBoost", 0.0, 0.92, true),
+        ("playbackRate", 0.25, 2.5, true),
+        ("videoSat", 0.2, 2.5, true),
+        ("videoContrast", 0.5, 2.0, true),
+        ("fontSizePx", 11.0, 18.0, true),
+        ("radiusPx", 0.0, 24.0, true),
+        ("wallpaperVolume", 0.0, 1.0, false),
+        ("parallaxStrength", 0.2, 2.0, true),
+        ("weatherIntensity", 0.2, 1.0, true),
+        ("weatherVolume", 0.0, 1.0, true),
+        ("shaderSpeed", 0.1, 3.0, true),
+        ("shaderScale", 0.3, 3.0, true),
+        ("shaderReactivity", 0.0, 1.0, true),
+        ("currentIndex", -1.0, 100000.0, false),
+    ];
+    for &(k, min_v, max_v, in_theme) in num_ranges {
+        if theme_only && !in_theme {
+            continue;
+        }
+        if let Some(n) = raw.get(k).and_then(|v| v.as_f64()) {
+            if n.is_finite() {
+                let clamped = n.clamp(min_v, max_v);
+                out.insert(k.to_string(), json!(clamped));
+            }
+        }
+    }
+
+    let bool_keys: &[(&str, bool)] = &[
+        ("paused", false), ("muted", false), ("autoContrast", true), ("adaptiveAccent", true),
+        ("privacyMode", false), ("privacyHidePaths", false), ("hideMature", false), ("hideLowRes", false),
+        ("reduceBackdropBlur", true), ("pauseVideoInModal", false), ("pauseVideoOnBlur", false),
+        ("reduceMotion", true), ("staticWallpaperMode", true), ("wallpaperEnabled", true),
+        ("parallaxEnabled", true), ("weatherSoundEnabled", true),
+        ("globalShortcutsEnabled", false), ("globalShortcutTabs", false),
+        ("globalShortcutPrivacy", false), ("globalShortcutSummon", false),
+        ("stopServerOnTabClose", false), ("showTopTabBar", false),
+        ("useCustomBg", true), ("useCustomText", true),
+        ("darkUseCustomBg", true), ("darkUseCustomText", true),
+        ("lightUseCustomBg", true), ("lightUseCustomText", true),
+        ("devModeEnabled", false),
+    ];
+    for &(k, in_theme) in bool_keys {
+        if theme_only && !in_theme {
+            continue;
+        }
+        if let Some(b) = raw.get(k).and_then(|v| v.as_bool()) {
+            out.insert(k.to_string(), json!(b));
+        }
+    }
+
+    if let Some(m) = raw.get("themeMode").and_then(|v| v.as_str()) {
+        if matches!(m, "dark" | "light" | "system") {
+            out.insert("themeMode".to_string(), json!(m));
+        }
+    }
+    if let Some(c) = raw.get("uiContrast").and_then(|v| v.as_str()) {
+        if matches!(c, "default" | "high") {
+            out.insert("uiContrast".to_string(), json!(c));
+        }
+    }
+    if !theme_only {
+        if let Some(r) = raw.get("privacyRevealMode").and_then(|v| v.as_str()) {
+            if matches!(r, "never" | "modifier" | "hover") {
+                out.insert("privacyRevealMode".to_string(), json!(r));
+            }
+        }
+        if let Some(ps) = raw.get("privacyHideStyle").and_then(|v| v.as_str()) {
+            if matches!(ps, "blur" | "mask") {
+                out.insert("privacyHideStyle".to_string(), json!(ps));
+            }
+        }
+        if let Some(pm) = raw.get("playMode").and_then(|v| v.as_str()) {
+            if matches!(pm, "lock" | "seq" | "random") {
+                out.insert("playMode".to_string(), json!(pm));
+            }
+        }
+        if let Some(mf) = raw.get("mediaFilter").and_then(|v| v.as_str()) {
+            if matches!(mf, "all" | "video" | "image") {
+                out.insert("mediaFilter".to_string(), json!(mf));
+            }
+        }
+        if let Some(sm) = raw.get("accountStartupMode").and_then(|v| v.as_str()) {
+            if matches!(sm, "picker" | "primary" | "last" | "all_open") {
+                out.insert("accountStartupMode".to_string(), json!(sm));
+            }
+        }
+        if let Some(pa) = raw.get("primaryAccountId").and_then(|v| v.as_str()) {
+            let trimmed = pa.trim();
+            if !trimmed.is_empty() && trimmed.len() <= 64 && trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                out.insert("primaryAccountId".to_string(), json!(trimmed.to_ascii_lowercase()));
+            }
+        }
+        if let Some(l) = raw.get("lang").and_then(|v| v.as_str()) {
+            if matches!(l, "ru" | "en") {
+                out.insert("lang".to_string(), json!(l));
+            }
+        }
+        if let Some(cid) = raw.get("currentId").and_then(|v| v.as_str()) {
+            if cid.len() <= 256 && !cid.contains(['\r', '\n', '\0']) {
+                out.insert("currentId".to_string(), json!(cid));
+            }
+        }
+        if let Some(hids) = raw.get("hiddenIds").and_then(|v| v.as_array()) {
+            let clean: Vec<serde_json::Value> = hids
+                .iter()
+                .filter_map(|v| v.as_str())
+                .filter(|s| s.len() <= 256 && !s.contains(['\r', '\n', '\0']))
+                .take(2000)
+                .map(|s| json!(s))
+                .collect();
+            out.insert("hiddenIds".to_string(), serde_json::Value::Array(clean));
+        }
+    }
+
+    if let Some(vf) = raw.get("videoFit").and_then(|v| v.as_str()) {
+        if matches!(vf, "cover" | "contain") {
+            out.insert("videoFit".to_string(), json!(vf));
+        }
+    }
+    if let Some(wm) = raw.get("weatherMode").and_then(|v| v.as_str()) {
+        if matches!(wm, "off" | "rain" | "storm" | "snow" | "wind" | "fog" | "auto") {
+            out.insert("weatherMode".to_string(), json!(wm));
+        }
+    }
+    if let Some(wc) = raw.get("weatherCity").and_then(|v| v.as_str()) {
+        if !wc.contains(['\r', '\n', '\0', '<', '>']) && wc.trim().len() <= 80 {
+            out.insert("weatherCity".to_string(), json!(wc.trim()));
+        }
+    }
+
+    for hk in [
+        "customAccentHex", "customBgHex", "customTextHex",
+        "darkCustomAccentHex", "darkCustomBgHex", "darkCustomTextHex",
+        "lightCustomAccentHex", "lightCustomBgHex", "lightCustomTextHex",
+    ] {
+        if let Some(s) = raw.get(hk).and_then(|v| v.as_str()) {
+            if is_hex6_str(s) {
+                out.insert(hk.to_string(), json!(s.trim().to_ascii_lowercase()));
+            }
+        }
+    }
+    for tk in ["accentRgb", "tintRgb"] {
+        if let Some(s) = raw.get(tk).and_then(|v| v.as_str()) {
+            if let Some(clean) = sanitize_rgb_triplet(s) {
+                out.insert(tk.to_string(), json!(clean));
+            }
+        }
+    }
+    if let Some(fc) = raw.get("uiFontChoice").and_then(|v| v.as_str()) {
+        let trimmed = fc.trim();
+        if !trimmed.is_empty() && trimmed.len() <= 140 && !trimmed.contains(['{', '}', ';', '<', '>', '\\', '\r', '\n', '\0']) {
+            out.insert("uiFontChoice".to_string(), json!(trimmed));
+        }
+    }
+
+    if let Some(bm) = raw.get("bgMode").and_then(|v| v.as_str()) {
+        let m = bm.trim();
+        if matches!(m, "wallpaper" | "shader" | "solid") {
+            out.insert("bgMode".to_string(), json!(m));
+            out.insert("wallpaperEnabled".to_string(), json!(m != "solid"));
+        }
+    } else if let Some(we) = out.get("wallpaperEnabled").and_then(|v| v.as_bool()) {
+        out.insert("bgMode".to_string(), json!(if we { "wallpaper" } else { "solid" }));
+    }
+
+    if let Some(sp) = raw.get("shaderPresetId").and_then(|v| v.as_str()) {
+        let pid = sp.trim();
+        if matches!(pid, "liquid-chrome" | "aurora-mesh" | "cyber-grid" | "bioluminescent-waves" | "obsidian-flow" | "starlight-drift" | "custom") {
+            out.insert("shaderPresetId".to_string(), json!(pid));
+        }
+    }
+    if let Some(sc) = raw.get("shaderCustomCode").and_then(|v| v.as_str()) {
+        if !sc.contains('\0') && sc.len() <= 32768 {
+            out.insert("shaderCustomCode".to_string(), json!(sc));
+        }
+    }
+    out
+}
+
+fn sanitize_extras_map(raw: &serde_json::Map<String, serde_json::Value>) -> serde_json::Map<String, serde_json::Value> {
+    let mut out = serde_json::Map::new();
+    if let Some(l) = raw.get("lang").and_then(|v| v.as_str()) {
+        if matches!(l, "ru" | "en") {
+            out.insert("lang".to_string(), json!(l));
+        }
+    }
+    for bk in [
+        "showPlayer", "hidePlayerWhenIdle", "showContextRing", "showContextPercent",
+        "agentPulse", "audioSpectrumEnabled", "audioBorderPulseEnabled",
+        "sfxEnabled", "sfxTyping", "sfxUiClicks", "sfxAgentEvents",
+    ] {
+        if let Some(b) = raw.get(bk).and_then(|v| v.as_bool()) {
+            out.insert(bk.to_string(), json!(b));
+        }
+    }
+    if let Some(pp) = raw.get("playerPosition").and_then(|v| v.as_str()) {
+        if matches!(pp, "tabbar" | "sidebar") {
+            out.insert("playerPosition".to_string(), json!(pp));
+        }
+    }
+    if let Some(tp) = raw.get("tabbarPriority").and_then(|v| v.as_str()) {
+        if matches!(tp, "player" | "tabs") {
+            out.insert("tabbarPriority".to_string(), json!(tp));
+        }
+    }
+    if let Some(lm) = raw.get("lyricsBarMode").and_then(|v| v.as_str()) {
+        let norm = if lm == "hidden" { "off" } else { lm };
+        if matches!(norm, "player" | "composer" | "off") {
+            out.insert("lyricsBarMode".to_string(), json!(norm));
+            out.insert("showLyricsInBar".to_string(), json!(norm != "off"));
+        }
+    } else if let Some(b) = raw.get("showLyricsInBar").and_then(|v| v.as_bool()) {
+        out.insert("showLyricsInBar".to_string(), json!(b));
+        out.insert("lyricsBarMode".to_string(), json!(if b { "player" } else { "off" }));
+    }
+    if let Some(v) = raw.get("sfxVolume").and_then(|v| v.as_f64()) {
+        if v.is_finite() {
+            out.insert("sfxVolume".to_string(), json!((v.clamp(0.0, 1.0) * 100.0).round() / 100.0));
+        }
+    }
+    if let Some(v) = raw.get("audioSensitivity").and_then(|v| v.as_f64()) {
+        if v.is_finite() {
+            out.insert("audioSensitivity".to_string(), json!((v.clamp(0.2, 2.5) * 20.0).round() / 20.0));
+        }
+    }
+    if let Some(sp) = raw.get("sfxProfile").and_then(|v| v.as_str()) {
+        if matches!(sp, "soft" | "glass" | "minimal") {
+            out.insert("sfxProfile".to_string(), json!(sp));
+        }
+    }
+    if let Some(om) = raw.get("playerOpenMode").and_then(|v| v.as_str()) {
+        if matches!(om, "click" | "hover") {
+            out.insert("playerOpenMode".to_string(), json!(om));
+            out.insert("hoverOpenPlayer".to_string(), json!(om == "hover"));
+        }
+    }
+    if let Some(ep) = raw.get("eqPosition").and_then(|v| v.as_str()) {
+        let norm = match ep { "player" => "header", "hidden" => "off", _ => ep };
+        if matches!(norm, "composer" | "header" | "off") {
+            out.insert("eqPosition".to_string(), json!(norm));
+        }
+    }
+    if let Some(es) = raw.get("composerEqSize").and_then(|v| v.as_str()) {
+        let norm = if es == "compact" { "small" } else { es };
+        if matches!(norm, "small" | "large") {
+            out.insert("composerEqSize".to_string(), json!(norm));
+        }
+    }
+    if let Some(cp) = raw.get("composerLyricsPlacement").and_then(|v| v.as_str()) {
+        if matches!(cp, "overlay" | "above") {
+            out.insert("composerLyricsPlacement".to_string(), json!(cp));
+        }
+    }
+    if let Some(la) = raw.get("lyricsAlign").and_then(|v| v.as_str()) {
+        if matches!(la, "left" | "center") {
+            out.insert("lyricsAlign".to_string(), json!(la));
+        }
+    }
+    if let Some(v) = raw.get("lyricsFontSize").and_then(|v| v.as_f64()) {
+        if v.is_finite() {
+            out.insert("lyricsFontSize".to_string(), json!(v.clamp(18.0, 36.0).round() as i64));
+        }
+    }
+    if let Some(v) = raw.get("composerLyricsFontSize").and_then(|v| v.as_f64()) {
+        if v.is_finite() {
+            out.insert("composerLyricsFontSize".to_string(), json!(v.clamp(11.0, 20.0).round() as i64));
+        }
+    }
+    if let Some(v) = raw.get("lyricsOffsetSec").and_then(|v| v.as_f64()) {
+        if v.is_finite() {
+            out.insert("lyricsOffsetSec".to_string(), json!((v.clamp(-5.0, 5.0) * 4.0).round() / 4.0));
+        }
+    }
+    out
+}
+
+pub fn export_theme_bundle(target_path: &Path) -> Result<String, String> {
+    let cfg_dir = resolve_active_config_dir()?;
+    export_theme_bundle_in_dir(&cfg_dir, target_path)
+}
+
+pub fn export_theme_bundle_in_dir(cfg_dir: &Path, target_path: &Path) -> Result<String, String> {
+    let appearance_raw = read_json_map_or_empty(&cfg_dir.join("agy_appearance.json"));
+    let appearance = sanitize_appearance_map(&appearance_raw, true);
+    let bundle = json!({
+        "schema": "ave-maria-agy-theme-v1",
+        "exportedAt": Utc::now().to_rfc3339(),
+        "appVersion": env!("CARGO_PKG_VERSION"),
+        "appearance": serde_json::Value::Object(appearance),
+    });
+    let bytes = serde_json::to_vec_pretty(&bundle)
+        .map_err(|e| format!("Ошибка сериализации экспорта темы: {e}"))?;
+    if let Some(parent) = target_path.parent() {
+        let _ = system::create_dir_all_for_sudo(parent);
+    }
+    asar::atomic_write_bytes_with_mode(target_path, &bytes, 0o600)?;
+    system::chown_if_sudo(target_path);
+    Ok(target_path.to_string_lossy().to_string())
+}
+
+pub fn export_settings_bundle(target_path: &Path) -> Result<String, String> {
+    let cfg_dir = resolve_active_config_dir()?;
+    export_settings_bundle_in_dir(&cfg_dir, target_path)
+}
+
+pub fn export_settings_bundle_in_dir(cfg_dir: &Path, target_path: &Path) -> Result<String, String> {
+    let appearance = read_json_map_or_empty(&cfg_dir.join("agy_appearance.json"));
+    let mut extras = read_json_map_or_empty(&cfg_dir.join("agy_extras_settings.json"));
+    for key in ["onboardingDismissed", "onboardingAcceptedV2", "onboardingDismissedProfiles"] {
+        extras.remove(key);
+    }
+    let modules = read_json_map_or_empty(&cfg_dir.join("agy_modules_state.json"));
+    let bundle = json!({
+        "schema": "ave-maria-agy-settings-v1",
+        "exportedAt": Utc::now().to_rfc3339(),
+        "appVersion": env!("CARGO_PKG_VERSION"),
+        "appearance": serde_json::Value::Object(appearance),
+        "extras": serde_json::Value::Object(extras),
+        "modules": serde_json::Value::Object(modules),
+    });
+    let bytes = serde_json::to_vec_pretty(&bundle)
+        .map_err(|e| format!("Ошибка сериализации экспорта: {e}"))?;
+    if let Some(parent) = target_path.parent() {
+        let _ = system::create_dir_all_for_sudo(parent);
+    }
+    asar::atomic_write_bytes_with_mode(target_path, &bytes, 0o600)?;
+    system::chown_if_sudo(target_path);
+    Ok(target_path.to_string_lossy().to_string())
+}
+
+pub fn import_settings_bundle(source_path: &Path) -> Result<String, String> {
+    let cfg_dir = resolve_active_config_dir()?;
+    import_settings_bundle_in_dir(&cfg_dir, source_path)
+}
+
+pub fn import_settings_bundle_in_dir(cfg_dir: &Path, source_path: &Path) -> Result<String, String> {
+    let meta = fs::symlink_metadata(source_path)
+        .map_err(|e| format!("Не удалось открыть файл настроек: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+        return Err("Файл слишком большой или не является обычным файлом (макс. 2 МБ).".to_string());
+    }
+    let raw = fs::read_to_string(source_path)
+        .map_err(|e| format!("Ошибка чтения файла: {e}"))?;
+    let val: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Некорректный JSON настроек: {e}"))?;
+    let Some(root_obj) = val.as_object() else {
+        return Err("Корневой элемент JSON должен быть объектом.".to_string());
+    };
+
+    let schema_str = root_obj.get("schema").and_then(|v| v.as_str()).unwrap_or("");
+    let is_theme_bundle = schema_str == "ave-maria-agy-theme-v1";
+    let has_envelope = is_theme_bundle
+        || schema_str == "ave-maria-agy-settings-v1"
+        || root_obj.contains_key("appearance")
+        || root_obj.contains_key("extras");
+
+    let appearance_obj = root_obj
+        .get("appearance")
+        .and_then(|v| v.as_object())
+        .or_else(|| if !has_envelope { Some(root_obj) } else { None });
+    if let Some(app_map) = appearance_obj {
+        let cur_app = read_json_map_or_empty(&cfg_dir.join("agy_appearance.json"));
+        let sanitized = sanitize_appearance_map(app_map, is_theme_bundle);
+        let mut next_app = if is_theme_bundle {
+            cur_app.clone()
+        } else {
+            serde_json::Map::new()
+        };
+        for (k, v) in sanitized {
+            next_app.insert(k, v);
+        }
+        if !is_theme_bundle {
+            for keep_key in ["devModeEnabled", "stopServerOnTabClose", "accountStartupMode", "primaryAccountId"] {
+                if !next_app.contains_key(keep_key) {
+                    if let Some(v) = cur_app.get(keep_key) {
+                        next_app.insert(keep_key.to_string(), v.clone());
+                    }
+                }
+            }
+        }
+        let bytes = serde_json::to_vec_pretty(&serde_json::Value::Object(next_app))
+            .map_err(|e| format!("Ошибка сериализации appearance: {e}"))?;
+        let app_fp = cfg_dir.join("agy_appearance.json");
+        asar::atomic_write_bytes_with_mode(&app_fp, &bytes, 0o600)?;
+        system::chown_if_sudo(&app_fp);
+    }
+
+    if is_theme_bundle {
+        return Ok(source_path.to_string_lossy().to_string());
+    }
+
+    if let Some(ex_map) = root_obj.get("extras").and_then(|v| v.as_object()) {
+        let ex_fp = cfg_dir.join("agy_extras_settings.json");
+        let cur_ex = read_json_map_or_empty(&ex_fp);
+        let mut next_ex = sanitize_extras_map(ex_map);
+        for key in ["onboardingDismissed", "onboardingAcceptedV2", "onboardingDismissedProfiles"] {
+            if let Some(v) = cur_ex.get(key) {
+                next_ex.insert(key.to_string(), v.clone());
+            }
+        }
+        let bytes = serde_json::to_vec_pretty(&serde_json::Value::Object(next_ex))
+            .map_err(|e| format!("Ошибка сериализации extras: {e}"))?;
+        asar::atomic_write_bytes_with_mode(&ex_fp, &bytes, 0o600)?;
+        system::chown_if_sudo(&ex_fp);
+    }
+
+    if let Some(mod_map) = root_obj.get("modules").and_then(|v| v.as_object()) {
+        let mut mod_updates = Vec::new();
+        for key in ["wallpaper", "media", "context", "i18n", "accounts"] {
+            if let Some(b) = mod_map.get(key).and_then(|v| v.as_bool()) {
+                mod_updates.push((key, serde_json::Value::Bool(b)));
+            }
+        }
+        if !mod_updates.is_empty() {
+            merge_json_file_with_defaults_mode(
+                &cfg_dir.join("agy_modules_state.json"),
+                &mod_updates,
+                &[],
+                0o600,
+            )?;
+        }
+    }
+
+    Ok(source_path.to_string_lossy().to_string())
+}
+
+pub fn collect_ai_dev_report(ag_dir: &str, ui_logs: &[String]) -> Result<String, String> {
+    let dumps_dir = resolve_dev_dumps_dir()?;
+    let cfg_dir = resolve_active_config_dir()?;
+    collect_ai_dev_report_in_dirs(&cfg_dir, &dumps_dir, ag_dir, ui_logs)
+}
+
+pub fn collect_ai_dev_report_in_dirs(
+    cfg_dir: &Path,
+    dumps_dir: &Path,
+    ag_dir: &str,
+    ui_logs: &[String],
+) -> Result<String, String> {
+    system::create_dir_all_for_sudo(dumps_dir)
+        .map_err(|e| format!("Не удалось создать каталог dev_dumps {}: {e}", dumps_dir.display()))?;
+    let app_cfg_dir = system::get_antigravity_config_dir();
+    let status = get_status(ag_dir);
+    let diag = dry_run(ag_dir);
+
+    let stamp = Utc::now().format("%Y-%m-%d_%H-%M-%S").to_string();
+    let out_path = dumps_dir.join(format!("ai_report_{stamp}.md"));
+
+    let mut sections: Vec<String> = Vec::new();
+    sections.push("# Ave Maria Patcher — AI Dev Diagnostic Report".to_string());
+    sections.push(format!("- **Generated:** `{}`", Utc::now().to_rfc3339()));
+    sections.push(format!("- **Active Config Dir (`user_config`):** `{}`", cfg_dir.display()));
+    sections.push(format!(
+        "- **OS AppData Config Dir:** `{}`",
+        app_cfg_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "none".to_string())
+    ));
+    sections.push(format!("- **Antigravity Status:** `{}` (`{}`)", status.state, status.antigravity_path));
+    sections.push(format!(
+        "- **Dry-Run:** `passed={}` · errors: `{}`",
+        diag.dry_run_passed,
+        if diag.errors.is_empty() { "none".to_string() } else { diag.errors.join("; ") }
+    ));
+
+    for fname in [
+        "wallpaper_config.json",
+        "agy_modules_state.json",
+        "agy_appearance.json",
+        "agy_extras_settings.json",
+        "patcher_ui_settings.json",
+    ] {
+        let fp = cfg_dir.join(fname);
+        let body = fs::read_to_string(&fp).unwrap_or_else(|_| "<missing>".to_string());
+        sections.push(format!("\n## `{fname}`\n```json\n{body}\n```"));
+    }
+
+    if !ui_logs.is_empty() {
+        sections.push(format!("\n## Patcher UI Logs ({})\n```text\n{}\n```", ui_logs.len(), ui_logs.join("\n")));
+    }
+
+    let mut latest_dump: Option<(SystemTime, PathBuf)> = None;
+    if let Ok(rd) = fs::read_dir(&dumps_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with("dom_dump_") {
+                    if let Ok(m) = entry.metadata().and_then(|md| md.modified()) {
+                        if latest_dump.as_ref().map(|(t, _)| m > *t).unwrap_or(true) {
+                            latest_dump = Some((m, p));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((_, dump_path)) = latest_dump {
+        let len = fs::metadata(&dump_path).map(|m| m.len()).unwrap_or(0);
+        if len <= 2 * 1024 * 1024 {
+            let body = fs::read_to_string(&dump_path).unwrap_or_default();
+            sections.push(format!(
+                "\n## Latest DOM Dump (`{}`)\n```text\n{body}\n```",
+                dump_path.display()
+            ));
+        } else {
+            sections.push(format!(
+                "\n## Latest DOM Dump\nPath: `{}` ({len} bytes, omitted due to >2 MB threshold — attach file directly).",
+                dump_path.display()
+            ));
+        }
+    }
+
+    let report = sections.join("\n");
+    asar::atomic_write_bytes_with_mode(&out_path, report.as_bytes(), 0o600)?;
+    system::chown_if_sudo(&out_path);
+    Ok(out_path.to_string_lossy().to_string())
+}
+
+fn sync_user_configs(cust_dir: &Path, opts: &ModuleOptions) -> Result<(), String> {
+    let custom_dir = resolve_custom_wallpapers_dir(cust_dir);
+    let app_config_dir = system::get_antigravity_config_dir();
+    let user_cfg_opt = resolve_user_config_dir(cust_dir, &custom_dir);
+
+    let (target_dir, portable_active) = match (user_cfg_opt, app_config_dir.as_ref()) {
+        (Some(user_cfg), Some(app_cfg)) if user_cfg != *app_cfg => (user_cfg, true),
+        (Some(user_cfg), None) => (user_cfg, true),
+        (None, Some(app_cfg)) => (app_cfg.clone(), false),
+        _ => return Ok(()),
+    };
+
+    if portable_active {
+        let _ = system::create_dir_all_for_sudo(&target_dir.join("presets"));
+        if let Some(app_cfg) = app_config_dir.as_ref() {
+            migrate_missing_json_files(
+                app_cfg,
+                &target_dir,
+                &[
+                    "wallpaper_config.json",
+                    "agy_extras_settings.json",
+                    "agy_appearance.json",
+                    "agy_modules_state.json",
+                ],
+            );
+        }
+    }
+
+    sync_user_configs_to_dir(&target_dir, &custom_dir, opts)?;
+
+    if portable_active {
+        let patcher_root = cust_dir.parent().unwrap_or(cust_dir);
+        let mut ptr_updates = vec![
+            (
+                "customWallpaperDir",
+                serde_json::Value::String(custom_dir.to_string_lossy().to_string()),
+            ),
+            (
+                "userConfigDir",
+                serde_json::Value::String(target_dir.to_string_lossy().to_string()),
+            ),
+            (
+                "patcherRootDir",
+                serde_json::Value::String(patcher_root.to_string_lossy().to_string()),
+            ),
+            ("_syncV", serde_json::Value::Number(serde_json::Number::from(2))),
+        ];
+        if !opts.wallpaper_dir.trim().is_empty() {
+            ptr_updates.push((
+                "wallpaperDir",
+                serde_json::Value::String(opts.wallpaper_dir.trim().to_string()),
+            ));
+        }
+        let _ = merge_json_file_with_defaults(&target_dir.join("wallpaper_config.json"), &ptr_updates, &[]);
+        if let Some(app_cfg) = app_config_dir.as_ref() {
+            let _ = system::create_dir_all_for_sudo(app_cfg);
+            merge_json_file_with_defaults(&app_cfg.join("wallpaper_config.json"), &ptr_updates, &[])?;
+        }
+    }
+
+    Ok(())
 }
 
 pub fn restore_original<F>(ag_dir: &str, emit: F) -> Result<(), String>
@@ -1220,17 +2068,19 @@ where
     }
 
     let needs_elevation = !system::check_write_permission(&res_dir);
+    #[cfg(target_os = "linux")]
     if needs_elevation && !system::can_elevate() {
-        #[cfg(target_os = "linux")]
         return Err("Нет прав на запись в каталог resources/. Установите polkit (pkexec) или запустите патчер с правами суперпользователя.".to_string());
-        #[cfg(not(target_os = "linux"))]
-        return Err("Нет прав на запись в каталог resources/. Запустите от имени администратора.".to_string());
+    }
+    #[cfg(not(target_os = "linux"))]
+    if needs_elevation {
+        return Err("Нет прав на запись в каталог resources/. Запустите патчер от имени администратора (UAC).".to_string());
     }
 
     let _lock_guard = acquire_patch_lock(&res_dir, !needs_elevation)?;
 
     emit("Остановка процессов Antigravity...", 20, "info");
-    if !system::terminate_antigravity_processes() {
+    if !system::terminate_antigravity_processes_for_dir(ag_dir) {
         return Err("Не удалось завершить процессы Antigravity.".to_string());
     }
     if asar_path.exists() && !system::wait_for_file_unlock(&asar_path, 5) {
@@ -1322,7 +2172,7 @@ where
         }
     } else {
         // Backup is missing, truncated, SHA-mismatched, or captured from an already-patched app.asar:
-        // strip all autonomous modules and restore all 13 stock system files from customization/original_system/.
+        // strip all autonomous modules and restore all 11 stock system files from customization/original_system/.
         let cust_dir = locate_customization_dir()
             .ok_or_else(|| "Каталог customization/ не найден для полного отката.".to_string())?;
         let orig_sys_dir = cust_dir.join("original_system");
@@ -1355,23 +2205,29 @@ where
         let unpacked_dirs = archive.read_unpacked_dirs();
         let mut entries = archive.read_all_entries()?;
 
-        for m in AUTONOMOUS_MODULES {
+        for m in LEGACY_AUTONOMOUS_MODULES {
             entries.remove(&format!("dist/{m}"));
         }
-        for s in PATCHED_SYSTEM_FILES {
-            let src_file = orig_sys_dir.join(s);
-            if !src_file.exists() {
-                return Err(format!("Отсутствует оригинальный файл: original_system/{s}"));
+        entries.remove(AGY_IN_ASAR_MANIFEST);
+        entries.retain(|k, _| !k.starts_with("dist/agy/"));
+        let orig_entries = fs::read_dir(&orig_sys_dir)
+            .map_err(|e| format!("Ошибка чтения original_system/: {e}"))?;
+        for entry_res in orig_entries {
+            let entry = entry_res.map_err(|e| format!("Ошибка записи original_system/: {e}"))?;
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("js") {
+                if let Some(fname) = path.file_name().and_then(|n| n.to_str()) {
+                    let data = fs::read(&path)
+                        .map_err(|e| format!("Ошибка чтения original_system/{fname}: {e}"))?;
+                    entries.insert(
+                        format!("dist/{fname}"),
+                        AsarEntry::Packed {
+                            data,
+                            executable: false,
+                        },
+                    );
+                }
             }
-            let data = fs::read(&src_file)
-                .map_err(|e| format!("Ошибка чтения original_system/{s}: {e}"))?;
-            entries.insert(
-                format!("dist/{s}"),
-                AsarEntry::Packed {
-                    data,
-                    executable: false,
-                },
-            );
         }
 
         if needs_elevation {
@@ -1412,173 +2268,140 @@ where
         let _ = fs::remove_file(&manifest_path);
     }
 
-    for bin_path in binary_patch::primary_binary_targets(Path::new(ag_dir)) {
-        let _ = binary_patch::unpatch_binary(&bin_path);
-    }
-
-    let mut st = read_patch_state();
-    st.patch_declined = true;
-    let _ = save_patch_state(&st);
-
     emit("Оригинальный Antigravity полностью восстановлен.", 100, "success");
     Ok(())
 }
 
-/// Checks if Antigravity auto-updated (`app.asar` became stock or `language_server` was replaced)
-/// and safely re-applies the saved patch once files settle and no updater is pending.
-pub fn check_and_run_auto_patch<F>(
-    ag_dir: &str,
-    settle_delay: Duration,
-    only_when_not_running: bool,
-    emit: F,
-) -> Result<AutoPatchResult, String>
-where
-    F: Fn(&str, u8, &str),
-{
-    let ag_dir = ag_dir.trim();
-    if ag_dir.is_empty() {
-        return Ok(AutoPatchResult {
-            ran: false,
-            updated: false,
-            message: String::new(),
-            level: "info".to_string(),
-        });
+pub const GITHUB_RELEASES_API_URL: &str =
+    "https://api.github.com/repos/ave-maria-dev/ave-maria-antigravity-patcher/releases/latest";
+pub const GITHUB_RELEASES_PAGE_URL: &str =
+    "https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases";
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub status: String, // "up_to_date" | "update_available" | "offline"
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub has_update: bool,
+    pub release_url: String,
+    pub release_notes: Option<String>,
+    pub checked_at: String,
+    pub error: Option<String>,
+}
+
+pub fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
+    let trimmed = raw.trim().trim_start_matches(|c| c == 'v' || c == 'V');
+    let core = trimmed.split(['-', '+']).next()?.trim();
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.parse::<u32>().ok()?;
+    let patch = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+pub fn is_newer_semver(latest: &str, current: &str) -> bool {
+    match (parse_semver(latest), parse_semver(current)) {
+        (Some(l), Some(c)) => l > c,
+        _ => false,
     }
+}
 
-    let state = read_patch_state();
-    if !state.auto_patch || state.patch_declined {
-        return Ok(AutoPatchResult {
-            ran: false,
-            updated: false,
-            message: String::new(),
-            level: "info".to_string(),
-        });
+pub fn is_valid_release_url(raw: &str) -> bool {
+    let s = raw.trim();
+    if s == GITHUB_RELEASES_PAGE_URL
+        || s == format!("{GITHUB_RELEASES_PAGE_URL}/")
+        || s == "https://github.com/ave-maria-dev/ave-maria-antigravity-patcher"
+        || s == "https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/"
+    {
+        return true;
     }
-
-    if only_when_not_running && !system::get_running_processes().is_empty() {
-        return Ok(AutoPatchResult {
-            ran: false,
-            updated: false,
-            message: "Antigravity запущен — автопатч отложен до закрытия приложения.".to_string(),
-            level: "info".to_string(),
-        });
+    let tag_prefix = "https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases/tag/";
+    if let Some(tag) = s.strip_prefix(tag_prefix) {
+        return !tag.is_empty()
+            && tag.len() <= 64
+            && tag != "."
+            && tag != ".."
+            && !tag.contains("..")
+            && tag
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
     }
+    false
+}
 
-    let ag_path = Path::new(ag_dir);
-    let res_dir = ag_path.join("resources");
-    let asar_path = res_dir.join("app.asar");
-    let orig_path = res_dir.join("app.asar.orig");
-    if !asar_path.is_file() {
-        return Ok(AutoPatchResult {
-            ran: false,
-            updated: false,
-            message: String::new(),
-            level: "info".to_string(),
-        });
-    }
-
-    let mut opts = state.last_options.clone().unwrap_or_else(|| ModuleOptions {
-        antigravity_path: ag_dir.to_string(),
-        ..ModuleOptions::default()
-    });
-    opts.antigravity_path = ag_dir.to_string();
-
-    let backup_state = evaluate_backup_state(&asar_path, &orig_path);
-    let asar_needs_repatch = backup_state == BackupAction::RefreshOrigFromLive
-        && (orig_path.exists() || state.last_options.is_some());
-
-    let bin_targets = binary_patch::primary_binary_targets(ag_path);
-    let want_bin = opts.bypass400 || opts.login_unlock;
-    let bin_needs_repatch = want_bin
-        && bin_targets
-            .iter()
-            .any(|p| binary_patch::inspect_binary(p).state == "original");
-
-    if !asar_needs_repatch && !bin_needs_repatch {
-        return Ok(AutoPatchResult {
-            ran: false,
-            updated: false,
-            message: String::new(),
-            level: "info".to_string(),
-        });
-    }
-
-    let mut settle_files = vec![asar_path.clone()];
-    settle_files.extend(bin_targets.clone());
-    if !binary_patch::check_files_settled(ag_path, &settle_files, settle_delay) {
-        return Ok(AutoPatchResult {
-            ran: false,
-            updated: false,
-            message: "Ожидание завершения автообновления Antigravity...".to_string(),
-            level: "info".to_string(),
-        });
-    }
-
-    let diag = dry_run(ag_dir);
-    if !diag.dry_run_passed {
-        return Ok(AutoPatchResult {
-            ran: true,
-            updated: false,
-            message: format!("Автопатч приостановлен: {}", diag.errors.join("; ")),
-            level: "warn".to_string(),
-        });
-    }
-
-    if asar_needs_repatch {
-        emit("Автопатч: обнаружено обновление Antigravity, переустановка...", 10, "info");
-        apply_patch(&opts, &emit)?;
-        return Ok(AutoPatchResult {
-            ran: true,
-            updated: true,
-            message: "Автопатч: обнаружено обновление Antigravity — патч успешно переустановлен поверх нового app.asar.orig.".to_string(),
-            level: "success".to_string(),
-        });
-    }
-
-    // Only binary changed (e.g. minor LS hotfix update)
-    let _lock = acquire_patch_lock(&res_dir, diag.write_permission)?;
-    let mut repatched_bins = 0usize;
-    for bin_path in &bin_targets {
-        match binary_patch::patch_binary(bin_path, true, true)? {
-            BinaryPatchOutcome::Repatched { .. } => repatched_bins += 1,
-            BinaryPatchOutcome::SignatureMissing => {
-                return Ok(AutoPatchResult {
-                    ran: true,
-                    updated: false,
-                    message: "Автопатч: неизвестная сборка Language Server (сигнатура не найдена, файл не изменён).".to_string(),
-                    level: "warn".to_string(),
-                });
-            }
-            BinaryPatchOutcome::AlreadyPatched => {}
+pub fn sanitize_release_url(raw: Option<&str>) -> String {
+    if let Some(u) = raw {
+        let s = u.trim();
+        if is_valid_release_url(s) {
+            return s.to_string();
         }
     }
-    if repatched_bins > 0 {
-        let mut next_state = state.clone();
-        next_state.last_ls_sha256 = bin_targets
-            .first()
-            .and_then(|p| asar::sha256_file(p).ok())
-            .unwrap_or_default();
-        let _ = save_patch_state(&next_state);
-        return Ok(AutoPatchResult {
-            ran: true,
-            updated: true,
-            message: "Автопатч: бинарник Language Server автоматически пропатчен после обновления.".to_string(),
-            level: "success".to_string(),
-        });
-    }
+    GITHUB_RELEASES_PAGE_URL.to_string()
+}
 
-    Ok(AutoPatchResult {
-        ran: true,
-        updated: false,
-        message: String::new(),
-        level: "info".to_string(),
-    })
+pub fn parse_github_latest_release_json(body: &str, current_version: &str) -> UpdateCheckResult {
+    let checked_at = Utc::now().to_rfc3339();
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
+        return UpdateCheckResult {
+            status: "offline".to_string(),
+            current_version: current_version.to_string(),
+            latest_version: None,
+            has_update: false,
+            release_url: GITHUB_RELEASES_PAGE_URL.to_string(),
+            release_notes: None,
+            checked_at,
+            error: Some("invalid_release_json".to_string()),
+        };
+    };
+    let tag = val
+        .get("tag_name")
+        .or_else(|| val.get("name"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().trim_start_matches(['v', 'V']).to_string())
+        .filter(|s| parse_semver(s).is_some());
+    let release_url = sanitize_release_url(val.get("html_url").and_then(|v| v.as_str()));
+    let has_update = tag
+        .as_deref()
+        .map(|latest| is_newer_semver(latest, current_version))
+        .unwrap_or(false);
+    let release_notes = val
+        .get("body")
+        .and_then(|v| v.as_str())
+        .map(|s| s.chars().take(480).collect::<String>());
+    UpdateCheckResult {
+        status: if has_update { "update_available" } else { "up_to_date" }.to_string(),
+        current_version: current_version.to_string(),
+        latest_version: tag,
+        has_update,
+        release_url,
+        release_notes,
+        checked_at,
+        error: None,
+    }
+}
+
+pub fn check_github_latest_release() -> UpdateCheckResult {
+    let current = env!("CARGO_PKG_VERSION");
+    let ua = format!("AveMariaPatcher/{current}");
+    match system::fetch_https_json_with_timeout(GITHUB_RELEASES_API_URL, &ua, 6) {
+        Ok(raw) => parse_github_latest_release_json(&raw, current),
+        Err(err) => UpdateCheckResult {
+            status: "offline".to_string(),
+            current_version: current.to_string(),
+            latest_version: None,
+            has_update: false,
+            release_url: GITHUB_RELEASES_PAGE_URL.to_string(),
+            release_notes: None,
+            checked_at: Utc::now().to_rfc3339(),
+            error: Some(err),
+        },
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     fn make_test_dir(tag: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -1590,7 +2413,7 @@ mod tests {
         dir
     }
 
-    fn write_sample_asar(path: &Path, main_body: &[u8], patched: bool) {
+    fn write_sample_asar_with_marker(path: &Path, main_body: &[u8], marker: Option<&str>) {
         let mut entries = BTreeMap::new();
         entries.insert(
             "dist/main.js".to_string(),
@@ -1599,9 +2422,9 @@ mod tests {
                 executable: false,
             },
         );
-        if patched {
+        if let Some(m) = marker {
             entries.insert(
-                "dist/wallpaperEngine.js".to_string(),
+                m.to_string(),
                 AsarEntry::Packed {
                     data: b"module.exports={};".to_vec(),
                     executable: false,
@@ -1618,7 +2441,7 @@ mod tests {
         let orig_path = dir.join("app.asar.orig");
 
         // 1. Fresh stock install -> must create .orig
-        write_sample_asar(&asar_path, b"stock v1", false);
+        write_sample_asar_with_marker(&asar_path, b"stock v1", None);
         assert_eq!(evaluate_backup_state(&asar_path, &orig_path), BackupAction::RefreshOrigFromLive);
 
         // 2. Identical stock + orig -> use existing orig
@@ -1626,11 +2449,13 @@ mod tests {
         assert_eq!(evaluate_backup_state(&asar_path, &orig_path), BackupAction::UseExistingOrig);
 
         // 3. Antigravity auto-updated live app.asar to stock v2 while .orig is still v1 -> refresh .orig!
-        write_sample_asar(&asar_path, b"stock v2 updated", false);
+        write_sample_asar_with_marker(&asar_path, b"stock v2 updated", None);
         assert_eq!(evaluate_backup_state(&asar_path, &orig_path), BackupAction::RefreshOrigFromLive);
 
-        // 4. Live app.asar is patched while valid stock .orig exists -> use existing orig
-        write_sample_asar(&asar_path, b"patched v1", true);
+        // 4. Live app.asar has new dist/agy/core/bootstrap.js OR legacy dist/wallpaperEngine.js -> use existing orig
+        write_sample_asar_with_marker(&asar_path, b"patched new", Some(AGY_CORE_MARKER));
+        assert_eq!(evaluate_backup_state(&asar_path, &orig_path), BackupAction::UseExistingOrig);
+        write_sample_asar_with_marker(&asar_path, b"patched legacy", Some(LEGACY_MARKER));
         assert_eq!(evaluate_backup_state(&asar_path, &orig_path), BackupAction::UseExistingOrig);
 
         // 5. Live app.asar is patched and .orig is missing -> refuse to avoid poisoning backup
@@ -1750,9 +2575,7 @@ mod tests {
             i18n: true,
             accounts: true,
             context: true,
-            smart_network: true,
             wallpaper_dir: String::new(),
-            ..ModuleOptions::default()
         };
         sync_user_configs_to_dir(&dir, &wp_dir, &opts).unwrap();
 
@@ -1760,6 +2583,8 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(dir.join("agy_extras_settings.json")).unwrap()).unwrap();
         let app: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(dir.join("agy_appearance.json")).unwrap()).unwrap();
+        let mod_state: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("agy_modules_state.json")).unwrap()).unwrap();
 
         assert_eq!(extras["lang"], "en", "User EN lang must survive re-patch when i18n is enabled");
         assert_eq!(extras["showPlayer"], false, "User showPlayer=false must survive re-patch");
@@ -1767,87 +2592,461 @@ mod tests {
         assert_eq!(app["lang"], "en", "User EN lang in appearance must survive re-patch");
         assert_eq!(app["showTopTabBar"], false, "User showTopTabBar=false must survive re-patch");
         assert_eq!(app["paused"], true, "User paused=true must survive re-patch");
+        assert_eq!(mod_state["wallpaper"], true);
+        assert_eq!(mod_state["media"], true);
+        assert_eq!(mod_state["context"], true);
+        assert_eq!(mod_state["i18n"], true);
+        assert_eq!(mod_state["accounts"], true);
+        assert!(mod_state.get("smartNetwork").is_none());
+        assert!(!dir.join("agy_network.json").exists(), "Patcher must not create agy_network.json");
 
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn smart_network_config_sync_and_serde_default() {
-        // Legacy JSON payloads without smartNetwork must deserialize with smart_network = true
-        let legacy_json = r#"{"antigravityPath":"","wallpaper":true,"wallpaperDir":"","media":true,"context":true,"i18n":true,"accounts":true}"#;
-        let parsed_opts: ModuleOptions = serde_json::from_str(legacy_json).unwrap();
-        assert!(parsed_opts.smart_network, "smartNetwork must default to true for backward compatibility");
-
-        let dir = make_test_dir("smart_network_sync");
+    fn sync_user_configs_to_dir_recovers_on_off_to_on_without_stickiness() {
+        let dir = make_test_dir("sync_configs_off_on_roundtrip");
         let wp_dir = dir.join("custom_wallpapers");
         fs::create_dir_all(&wp_dir).unwrap();
 
-        // Preserve existing user network configuration when smart_network is enabled
+        // 1. Simulate poisoned config left by an older patcher after user disabled all 5 switches
         fs::write(
-            dir.join("agy_network.json"),
-            r#"{"enabled":true,"mode":"custom","customProxyUrl":"socks5://127.0.0.1:10808"}"#,
+            dir.join("agy_modules_state.json"),
+            r#"{"wallpaper":false,"media":false,"context":false,"i18n":false,"accounts":false}"#,
         )
         .unwrap();
-        sync_user_configs_to_dir(&dir, &wp_dir, &parsed_opts).unwrap();
-        let net_cfg: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(dir.join("agy_network.json")).unwrap()).unwrap();
-        assert_eq!(net_cfg["enabled"], true);
-        assert_eq!(net_cfg["mode"], "custom", "User custom network mode must survive re-patch");
-        assert_eq!(net_cfg["customProxyUrl"], "socks5://127.0.0.1:10808");
+        fs::write(
+            dir.join("agy_extras_settings.json"),
+            r#"{"lang":"en","showPlayer":false,"showContextRing":false}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("agy_appearance.json"),
+            r#"{"lang":"en","showTopTabBar":false,"paused":true}"#,
+        )
+        .unwrap();
 
-        // Disabling smart_network sets enabled=false while keeping user's saved proxy URL
-        let mut disabled_opts = parsed_opts.clone();
-        disabled_opts.smart_network = false;
-        sync_user_configs_to_dir(&dir, &wp_dir, &disabled_opts).unwrap();
-        let net_off: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(dir.join("agy_network.json")).unwrap()).unwrap();
-        assert_eq!(net_off["enabled"], false);
-        assert_eq!(net_off["customProxyUrl"], "socks5://127.0.0.1:10808");
+        // 2. Re-enable all switches -> false -> true transitions must un-stick all features
+        let all_on = ModuleOptions {
+            antigravity_path: String::new(),
+            wallpaper: true,
+            media: true,
+            i18n: true,
+            accounts: true,
+            context: true,
+            wallpaper_dir: String::new(),
+        };
+        sync_user_configs_to_dir(&dir, &wp_dir, &all_on).unwrap();
 
-        // Re-enabling smart_network sets enabled=true again while still preserving user's custom mode & proxy URL
-        sync_user_configs_to_dir(&dir, &wp_dir, &parsed_opts).unwrap();
-        let net_re_on: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(dir.join("agy_network.json")).unwrap()).unwrap();
-        assert_eq!(net_re_on["enabled"], true, "Re-enabling smartNetwork must restore enabled=true");
-        assert_eq!(net_re_on["mode"], "custom");
-        assert_eq!(net_re_on["customProxyUrl"], "socks5://127.0.0.1:10808");
+        let extras: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("agy_extras_settings.json")).unwrap()).unwrap();
+        let app: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("agy_appearance.json")).unwrap()).unwrap();
+        let mod_state: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("agy_modules_state.json")).unwrap()).unwrap();
+
+        assert_eq!(extras["showContextRing"], true, "Re-enabling context must recover showContextRing");
+        assert_eq!(extras["showPlayer"], true, "Re-enabling media must recover showPlayer");
+        assert_eq!(extras["lang"], "ru", "Re-enabling i18n must recover RU lang");
+        assert_eq!(app["lang"], "ru", "Re-enabling i18n must recover RU lang in appearance");
+        assert_eq!(app["showTopTabBar"], true, "Re-enabling accounts must recover showTopTabBar");
+        assert_eq!(app["paused"], false, "Re-enabling wallpaper must clear paused");
+        assert_eq!(mod_state["context"], true);
+
+        // 3. Disabling only context must NOT clobber showContextRing or other features in JSON
+        let ctx_off = ModuleOptions {
+            context: false,
+            ..all_on.clone()
+        };
+        sync_user_configs_to_dir(&dir, &wp_dir, &ctx_off).unwrap();
+        let extras_after_off: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("agy_extras_settings.json")).unwrap()).unwrap();
+        let mod_after_off: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("agy_modules_state.json")).unwrap()).unwrap();
+        assert_eq!(extras_after_off["showContextRing"], true, "Disabling context module must gate via agy_modules_state.json instead of poisoning showContextRing");
+        assert_eq!(mod_after_off["context"], false);
+        assert_eq!(mod_after_off["i18n"], true);
+
+        // 4. Re-enabling context returns context gate to true
+        sync_user_configs_to_dir(&dir, &wp_dir, &all_on).unwrap();
+        let mod_after_on: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("agy_modules_state.json")).unwrap()).unwrap();
+        assert_eq!(mod_after_on["context"], true);
+
+        // 5. Legacy pre-_syncV upgrade: agy_modules_state.json ALREADY had context=true from a prior buggy patcher
+        //    while showContextRing=false stayed stuck -> upgrading without _syncV=2 must heal showContextRing once,
+        //    and subsequent syncs with _syncV=2 must preserve explicit user IDE toggles.
+        fs::remove_file(dir.join("wallpaper_config.json")).unwrap();
+        fs::write(dir.join("agy_extras_settings.json"), r#"{"lang":"ru","showPlayer":false,"showContextRing":false}"#).unwrap();
+        sync_user_configs_to_dir(&dir, &wp_dir, &all_on).unwrap();
+        let extras_healed: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("agy_extras_settings.json")).unwrap()).unwrap();
+        assert_eq!(extras_healed["showContextRing"], true, "Legacy upgrade without _syncV=2 must heal stuck showContextRing=false");
+        assert_eq!(extras_healed["showPlayer"], true, "Legacy upgrade without _syncV=2 must heal stuck showPlayer=false");
+
+        fs::write(dir.join("agy_extras_settings.json"), r#"{"lang":"ru","showPlayer":false,"showContextRing":false}"#).unwrap();
+        sync_user_configs_to_dir(&dir, &wp_dir, &all_on).unwrap();
+        let extras_preserved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("agy_extras_settings.json")).unwrap()).unwrap();
+        assert_eq!(extras_preserved["showContextRing"], false, "Once _syncV=2 is recorded, user IDE toggle must be preserved");
 
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn saved_patch_state_roundtrip_and_bypass_sync_defaults() {
-        let dir = make_test_dir("patch_state_rt");
-        let st = SavedPatchState {
-            auto_patch: true,
-            patch_declined: false,
-            antigravity_path: "/opt/Antigravity".into(),
-            last_options: Some(ModuleOptions {
-                bypass400: true,
-                login_unlock: false,
-                auto_patch: true,
-                ..ModuleOptions::default()
-            }),
-            last_asar_sha256: "abc".into(),
-            last_ls_sha256: "def".into(),
-        };
-        save_patch_state_in(&dir, &st).unwrap();
-        let read_back = read_patch_state_in(&dir);
-        assert!(read_back.auto_patch);
-        assert!(!read_back.patch_declined);
-        assert_eq!(read_back.antigravity_path, "/opt/Antigravity");
-        let lo = read_back.last_options.unwrap();
-        assert!(lo.bypass400);
-        assert!(!lo.login_unlock);
+    fn apply_host_hooks_succeeds_and_fails_fast_on_mismatch() {
+        let hooks = vec![
+            HostHookSpec {
+                id: "before".into(),
+                mode: "insert_before".into(),
+                anchor: "START();".into(),
+                expected_count: 1,
+                code: "PRE();\n".into(),
+            },
+            HostHookSpec {
+                id: "after".into(),
+                mode: "insert_after".into(),
+                anchor: "MID();".into(),
+                expected_count: 1,
+                code: "\nPOST();".into(),
+            },
+            HostHookSpec {
+                id: "rep".into(),
+                mode: "replace".into(),
+                anchor: "OLD();".into(),
+                expected_count: 1,
+                code: "NEW();".into(),
+            },
+        ];
+        let transformed = apply_host_hooks_to_text(
+            "START();\r\nMID();\r\nOLD();\r\n",
+            "dist/sample.js",
+            &hooks,
+        )
+        .expect("CRLF source with expectedCount=1 anchors must transform cleanly");
+        assert_eq!(transformed, "PRE();\nSTART();\nMID();\nPOST();\nNEW();\n");
 
-        let wp = dir.join("custom_wp");
-        fs::create_dir_all(&wp).unwrap();
-        sync_user_configs_to_dir(&dir, &wp, &lo).unwrap();
-        let net: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(dir.join("agy_network.json")).unwrap()).unwrap();
-        assert_eq!(net["bypass400"], true);
-        assert_eq!(net["loginUnlock"], false);
-        assert_eq!(net["dnsAiEnabled"], false);
+        // 0 matches -> Err
+        let zero_err = apply_host_hooks_to_text("NOTHING();", "dist/sample.js", &hooks[..1]).unwrap_err();
+        assert!(zero_err.contains("найдено 0"), "unexpected error: {zero_err}");
+
+        // 2 matches -> Err
+        let dup_err = apply_host_hooks_to_text("START(); START();", "dist/sample.js", &hooks[..1]).unwrap_err();
+        assert!(dup_err.contains("найдено 2"), "unexpected error: {dup_err}");
+    }
+
+    #[test]
+    fn patch_manifest_and_host_hooks_validate_repo_fixtures() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("customization");
+        if !manifest_dir.join(PATCH_MANIFEST_FILENAME).is_file() {
+            return;
+        }
+        let manifest = load_patch_manifest(&manifest_dir).expect("patch-manifest.json must parse");
+        assert_eq!(manifest.files.len(), 44, "manifest must list all 44 files in customization/agy/");
+        let hooks = load_host_hooks(&manifest_dir, Some(&manifest)).expect("host-hooks.json must parse");
+
+        let mut entries = BTreeMap::new();
+        for f in &hooks.files {
+            let base = f.target.strip_prefix("dist/").unwrap_or(&f.target);
+            let orig_path = manifest_dir.join("original_system").join(base);
+            let data = fs::read(&orig_path).expect("original_system fixture must exist");
+            entries.insert(
+                f.target.clone(),
+                AsarEntry::Packed {
+                    data,
+                    executable: false,
+                },
+            );
+        }
+        let errs = apply_host_hooks_to_entries(&mut entries, &hooks, false);
+        assert!(errs.is_empty(), "Expected 0 hook errors against stock fixtures: {errs:?}");
+    }
+
+    #[test]
+    fn dead_pid_lock_is_reaped_after_one_second() {
+        let dir = std::env::temp_dir().join(format!("agy_dead_lock_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let normalized = normalize_lock_dir(&dir);
+        let digest = hex::encode(Sha256::digest(normalized.as_bytes()));
+        let lock_path = unified_lock_dir().join(format!("agy_patcher_{}.lock", &digest[..12]));
+        let _ = fs::remove_file(&lock_path);
+
+        fs::write(&lock_path, "pid=999999\ncreated=1000\n").unwrap();
+        std::thread::sleep(Duration::from_millis(1150));
+
+        let guard = acquire_patch_lock(&dir, true).expect("Dead-PID lock older than 1s must be reaped");
+        drop(guard);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn is_system_protected_dir_detects_protected_roots() {
+        if cfg!(windows) {
+            let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
+            assert!(is_system_protected_dir(&PathBuf::from(pf).join("TestApp")));
+        } else {
+            assert!(is_system_protected_dir(Path::new("/opt/ave-maria-patcher")));
+            assert!(is_system_protected_dir(Path::new("/usr/share/ave-maria-patcher")));
+        }
+        assert!(!is_system_protected_dir(&std::env::temp_dir()));
+    }
+
+    #[test]
+    fn export_and_import_settings_bundle_roundtrip_and_onboarding_preservation() {
+        let root = std::env::temp_dir().join(format!("agy_bundle_test_{}", std::process::id()));
+        let src_cfg = root.join("src_cfg");
+        let dst_cfg = root.join("dst_cfg");
+        let bundle_path = root.join("bundle.json");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&src_cfg).unwrap();
+        fs::create_dir_all(&dst_cfg).unwrap();
+
+        fs::write(
+            src_cfg.join("agy_appearance.json"),
+            r#"{"themeMode":"dark","blur":16,"accentRgb":"120, 80, 240"}"#,
+        )
+        .unwrap();
+        fs::write(
+            src_cfg.join("agy_extras_settings.json"),
+            r#"{"showPlayer":false,"sfxEnabled":true,"onboardingDismissed":true,"onboardingAcceptedV2":true,"onboardingDismissedProfiles":["p1"]}"#,
+        )
+        .unwrap();
+        fs::write(
+            src_cfg.join("agy_modules_state.json"),
+            r#"{"wallpaper":true,"media":false,"context":true,"i18n":true,"accounts":true}"#,
+        )
+        .unwrap();
+
+        export_settings_bundle_in_dir(&src_cfg, &bundle_path).unwrap();
+        let exported: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&bundle_path).unwrap()).unwrap();
+        assert_eq!(exported["schema"], "ave-maria-agy-settings-v1");
+        assert_eq!(exported["appearance"]["blur"], 16);
+        assert_eq!(exported["appearance"]["accentRgb"], "120, 80, 240");
+        assert_eq!(exported["extras"]["showPlayer"], false);
+        assert!(exported["extras"].get("onboardingDismissed").is_none());
+        assert!(exported["extras"].get("onboardingAcceptedV2").is_none());
+        assert!(exported["extras"].get("onboardingDismissedProfiles").is_none());
+
+        fs::write(
+            dst_cfg.join("agy_appearance.json"),
+            r#"{"themeMode":"light","devModeEnabled":true}"#,
+        )
+        .unwrap();
+        fs::write(
+            dst_cfg.join("agy_extras_settings.json"),
+            r#"{"showPlayer":true,"onboardingDismissed":true,"onboardingAcceptedV2":true,"onboardingDismissedProfiles":["dst"]}"#,
+        )
+        .unwrap();
+
+        import_settings_bundle_in_dir(&dst_cfg, &bundle_path).unwrap();
+        let dst_app: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dst_cfg.join("agy_appearance.json")).unwrap()).unwrap();
+        let dst_ex: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dst_cfg.join("agy_extras_settings.json")).unwrap()).unwrap();
+        let dst_mod: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dst_cfg.join("agy_modules_state.json")).unwrap()).unwrap();
+
+        assert_eq!(dst_app["themeMode"], "dark");
+        assert_eq!(dst_app["devModeEnabled"], true);
+        assert_eq!(dst_ex["showPlayer"], false);
+        assert_eq!(dst_ex["onboardingDismissed"], true);
+        assert_eq!(dst_ex["onboardingAcceptedV2"], true);
+        assert_eq!(dst_ex["onboardingDismissedProfiles"][0], "dst");
+        assert_eq!(dst_mod["media"], false);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn export_and_import_theme_bundle_excludes_private_keys_and_sanitizes() {
+        let root = std::env::temp_dir().join(format!("agy_theme_test_{}", std::process::id()));
+        let src_cfg = root.join("src_cfg");
+        let dst_cfg = root.join("dst_cfg");
+        let theme_path = root.join("look.agy-theme.json");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&src_cfg).unwrap();
+        fs::create_dir_all(&dst_cfg).unwrap();
+
+        fs::write(
+            src_cfg.join("agy_appearance.json"),
+            r#"{"themeMode":"light","bgMode":"shader","shaderPresetId":"aurora-mesh","shaderSpeed":1.6,"panelBlurPx":14,"privacyMode":true,"globalShortcutsEnabled":true,"devModeEnabled":true,"primaryAccountId":"acc_1","currentId":"secret_wp","hiddenIds":["wp1"]}"#,
+        )
+        .unwrap();
+        export_theme_bundle_in_dir(&src_cfg, &theme_path).unwrap();
+        let exported: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&theme_path).unwrap()).unwrap();
+        assert_eq!(exported["schema"], "ave-maria-agy-theme-v1");
+        assert_eq!(exported["appearance"]["bgMode"], "shader");
+        assert_eq!(exported["appearance"]["shaderPresetId"], "aurora-mesh");
+        assert!(exported["appearance"].get("privacyMode").is_none());
+        assert!(exported["appearance"].get("globalShortcutsEnabled").is_none());
+        assert!(exported["appearance"].get("devModeEnabled").is_none());
+        assert!(exported["appearance"].get("primaryAccountId").is_none());
+        assert!(exported["appearance"].get("currentId").is_none());
+        assert!(exported["appearance"].get("hiddenIds").is_none());
+        assert!(exported.get("extras").is_none());
+
+        fs::write(
+            dst_cfg.join("agy_appearance.json"),
+            r#"{"themeMode":"dark","privacyMode":true,"devModeEnabled":true,"globalShortcutsEnabled":true,"currentId":"keep_wp"}"#,
+        )
+        .unwrap();
+        fs::write(
+            dst_cfg.join("agy_extras_settings.json"),
+            r#"{"sfxEnabled":true}"#,
+        )
+        .unwrap();
+
+        import_settings_bundle_in_dir(&dst_cfg, &theme_path).unwrap();
+        let dst_app: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dst_cfg.join("agy_appearance.json")).unwrap()).unwrap();
+        assert_eq!(dst_app["themeMode"], "light");
+        assert_eq!(dst_app["bgMode"], "shader");
+        assert_eq!(dst_app["privacyMode"], true);
+        assert_eq!(dst_app["devModeEnabled"], true);
+        assert_eq!(dst_app["globalShortcutsEnabled"], true);
+        assert_eq!(dst_app["currentId"], "keep_wp");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn collect_ai_dev_report_writes_markdown_with_configs() {
+        let root = std::env::temp_dir().join(format!("agy_report_test_{}", std::process::id()));
+        let cfg_dir = root.join("cfg");
+        let dumps_dir = root.join("dumps");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::create_dir_all(&dumps_dir).unwrap();
+
+        fs::write(
+            cfg_dir.join("agy_appearance.json"),
+            r#"{"accentRgb":"120, 80, 240","adaptiveAccent":true}"#,
+        )
+        .unwrap();
+        fs::write(
+            dumps_dir.join("dom_dump_2026-11-29_01-00-00.txt"),
+            "SAMPLE_RAW_DOM_TREE_MARKER",
+        )
+        .unwrap();
+
+        let logs = vec!["[12:00] Patcher test log line".to_string()];
+        let out = collect_ai_dev_report_in_dirs(&cfg_dir, &dumps_dir, "/nonexistent/antigravity", &logs).unwrap();
+        let md = fs::read_to_string(&out).unwrap();
+        assert!(md.contains("# Ave Maria Patcher — AI Dev Diagnostic Report"));
+        assert!(md.contains("120, 80, 240"));
+        assert!(md.contains("[12:00] Patcher test log line"));
+        assert!(md.contains("SAMPLE_RAW_DOM_TREE_MARKER"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn semver_comparison_handles_v_prefix_and_prerelease() {
+        assert!(is_newer_semver("v2.36.0", "2.35.0"));
+        assert!(is_newer_semver("2.36.1", "2.36.0"));
+        assert!(!is_newer_semver("v2.35.0", "2.35.0"));
+        assert!(!is_newer_semver("v2.34.9", "2.35.0"));
+        assert!(!is_newer_semver("invalid", "2.35.0"));
+    }
+
+    #[test]
+    fn sanitize_release_url_blocks_non_repo_or_insecure_urls() {
+        assert_eq!(
+            sanitize_release_url(Some("https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases/tag/v2.36.0")),
+            "https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases/tag/v2.36.0"
+        );
+        assert_eq!(
+            sanitize_release_url(Some("https://evil.example/payload.exe")),
+            GITHUB_RELEASES_PAGE_URL
+        );
+        assert_eq!(
+            sanitize_release_url(Some("http://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases")),
+            GITHUB_RELEASES_PAGE_URL
+        );
+        assert_eq!(
+            sanitize_release_url(Some("https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases/tag/v1.0.0/../../other")),
+            GITHUB_RELEASES_PAGE_URL
+        );
+        assert_eq!(
+            sanitize_release_url(Some("https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases/tag/v1.0.0?evil=1")),
+            GITHUB_RELEASES_PAGE_URL
+        );
+        assert_eq!(
+            sanitize_release_url(Some("https://github.com/ave-maria-dev/ave-maria-antigravity-patcher-evil/releases/tag/v1.0.0")),
+            GITHUB_RELEASES_PAGE_URL
+        );
+        assert!(!is_valid_release_url("https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases/tag/"));
+        assert!(is_valid_release_url("https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases"));
+    }
+
+    #[test]
+    fn parse_github_release_json_handles_valid_and_offline_payloads() {
+        let ok_res = parse_github_latest_release_json(
+            r#"{"tag_name":"v2.99.0","html_url":"https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases/tag/v2.99.0","body":"Notes"}"#,
+            "2.35.0",
+        );
+        assert!(ok_res.has_update);
+        assert_eq!(ok_res.status, "update_available");
+        assert_eq!(ok_res.latest_version.as_deref(), Some("2.99.0"));
+
+        let bad_res = parse_github_latest_release_json("{not json", "2.35.0");
+        assert!(!bad_res.has_update);
+        assert_eq!(bad_res.status, "offline");
+    }
+
+    #[test]
+    fn dry_run_uses_live_stock_asar_when_orig_is_corrupt_and_refuses_poisoned_live() {
+        let cust_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("customization");
+        if !cust_dir.join(PATCH_MANIFEST_FILENAME).is_file() {
+            return;
+        }
+        let manifest = load_patch_manifest(&cust_dir).unwrap();
+        let hooks = load_host_hooks(&cust_dir, Some(&manifest)).unwrap();
+        let mut stock_entries = BTreeMap::new();
+        for f in &hooks.files {
+            let base = f.target.strip_prefix("dist/").unwrap_or(&f.target);
+            let data = fs::read(cust_dir.join("original_system").join(base)).unwrap();
+            stock_entries.insert(
+                f.target.clone(),
+                AsarEntry::Packed {
+                    data,
+                    executable: false,
+                },
+            );
+        }
+
+        let dir = make_test_dir("dry_run_backup_eval");
+        let res_dir = dir.join("resources");
+        fs::create_dir_all(&res_dir).unwrap();
+        let asar_path = res_dir.join("app.asar");
+        let orig_path = res_dir.join("app.asar.orig");
+
+        asar::write_asar(&asar_path, &stock_entries).unwrap();
+        fs::write(&orig_path, b"corrupt_orig_bytes").unwrap();
+        let diag_ok = dry_run(&dir.to_string_lossy());
+        assert!(diag_ok.dry_run_passed, "dry_run must validate live stock app.asar when .orig is corrupt: {:?}", diag_ok.errors);
+
+        let mut patched_entries = stock_entries;
+        patched_entries.insert(
+            "dist/agy/core/bootstrap.js".to_string(),
+            AsarEntry::Packed {
+                data: b"// patched marker".to_vec(),
+                executable: false,
+            },
+        );
+        asar::write_asar(&asar_path, &patched_entries).unwrap();
+        let diag_poisoned = dry_run(&dir.to_string_lossy());
+        assert!(!diag_poisoned.dry_run_passed, "dry_run must fail when live is patched and .orig is corrupt");
 
         let _ = fs::remove_dir_all(&dir);
     }

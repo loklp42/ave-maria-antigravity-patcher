@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.35.0-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.37.0-blue?style=flat-square)
 ![Tauri](https://img.shields.io/badge/Tauri_v2-Rust_%2B_React-orange?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows_%7C_Linux-blueviolet?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)

@@ -1,0 +1,1020 @@
+/* ===== 3. Layered Chat Canvas & Strict Pane Isolation (Zero :has() Overrides) ===== */
+:root,
+body,
+.agy-shell,
+.agy-sheet,
+.agy-inset-shell,
+.dark .agy-inset-shell,
+.light .agy-inset-shell,
+body[data-agy-theme] .agy-inset-shell {
+    --shell: transparent !important;
+    --shell-canvas: transparent !important;
+    --background: transparent !important;
+    --color-background: transparent !important;
+    --body-background: transparent !important;
+}
+
+.agy-shell,
+.agy-sheet,
+body[data-agy-theme] .agy-shell,
+body[data-agy-theme] .agy-sheet,
+[data-tiling-pane],
+[data-pane-id],
+[data-split-panes] .agy-sheet[data-sheet-inset] [data-tiling-pane],
+[data-split-panes] .agy-sheet[data-sheet-inset] [data-pane-id] {
+    background-color: transparent !important;
+    background-image: none !important;
+}
+
+/* Single translucent base layer over wallpaper for chat viewport (never double-stacked) */
+html[data-agy-theme-mode] body[data-agy-theme] .agy-inset-shell,
+html[data-agy-theme-mode] body[data-agy-theme] [data-main-content-body] {
+    background-color: var(--agy-surface-base) !important;
+    background-image: none !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-main-content-body] {
+    contain: style;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] .agy-inset-shell .agy-inset-shell,
+html[data-agy-theme-mode] body[data-agy-theme] .agy-inset-shell [data-main-content-body],
+html[data-agy-theme-mode] body[data-agy-theme] [role="dialog"] [data-main-content-body],
+html[data-agy-theme-mode] body[data-agy-theme] .settings-modal-container [data-main-content-body] {
+    background-color: transparent !important;
+}
+
+:is([data-main-content-body], .agy-shell, .agy-sheet, .agy-inset-shell, [data-tiling-pane], [data-pane-id], [data-split-root="true"], [role="dialog"], .settings-modal-container) :is(
+    [class*="bg-gradient-to-"],
+    [class*="from-background"],
+    [class*="from-shell"],
+    [class*="from-sidebar"],
+    [class*="from-surface"],
+    [class*="from-card"],
+    [class*="from-popover"],
+    [class*="from-onyx"],
+    [class*="from-ide"],
+    [class*="bg-radial"],
+    [class*="vignette"],
+    [class*="fade-top"],
+    [class*="fade-bottom"],
+    [class*="gradient-top"],
+    [class*="gradient-bottom"],
+    [style*="linear-gradient"].pointer-events-none
+):not([data-testid="send-button"]):not(.agy-send-button):not([data-diff-type]) {
+    background-image: none !important;
+    background-color: transparent !important;
+}
+
+html[data-agy-surface="light"] body[data-agy-theme] :is(
+    [class*="from-black"],
+    [class*="from-zinc-"], [class*="from-neutral-"], [class*="from-slate-"], [class*="from-gray-"],
+    [class*="from-[#0"], [class*="from-[#1"], [class*="from-[#2"]
+):not(:where(#agy-wallpaper-layer *, .monaco-editor *, .cm-editor *, [data-diff-type])) {
+    background-image: none !important;
+    background-color: transparent !important;
+}
+
+/* ===== 4. Sidebar, Code Blocks, Editor & Diff Viewer (Targeted & Readable in Dark/Light) ===== */
+[aria-label="Sidebar"] {
+    background-color: var(--agy-surface-sidebar) !important;
+    backdrop-filter: blur(var(--agy-panel-blur, 20px)) !important;
+    border-right: 1px solid var(--agy-divider) !important;
+    contain: style;
+}
+
+[aria-label="Sidebar"],
+[aria-label="Sidebar"] [data-testid="project-header"],
+[aria-label="Sidebar"] [data-testid="section-header"],
+body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]) {
+    color: var(--agy-fg) !important;
+}
+
+/* Targeted surface strictly on Editor / File Viewer / Review Diff containers & runtime-tagged [data-agy-editor-pane] (never leaks into chat panes) */
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-editor-pane="1"],
+html[data-agy-theme-mode] body[data-agy-theme] [data-split-panes] [data-agy-editor-pane="1"],
+html[data-agy-theme-mode] body[data-agy-theme] :is(.file-viewer-root, [data-testid="file-viewer"], .diff-view-mode-detail, .monaco-diff-editor, .monaco-editor, .cm-editor),
+html[data-agy-theme-mode] body[data-agy-theme] :is(.breadcrumbs-below-tabs, .breadcrumbs-control, .monaco-breadcrumbs, .editor-group-container > .title, [data-testid*="review-panel"], [data-testid*="changes-panel"], [data-testid*="diff-viewer"], [class*="diff-viewer"]),
+html[data-agy-theme-mode] body[data-agy-theme] [data-file-uri]:not(:where([data-main-content-body] *, [data-agy-editor-pane="1"] *, .file-viewer-root *, .diff-view-mode-detail *, [data-testid="file-viewer"] *, .monaco-diff-editor *, [data-diff-type] *)) {
+    background-color: var(--agy-surface-editor) !important;
+    backdrop-filter: blur(var(--agy-panel-blur, 20px)) !important;
+    color: var(--agy-fg) !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] :is([data-agy-editor-pane="1"], .file-viewer-root, [data-testid="file-viewer"], .diff-view-mode-detail, .monaco-diff-editor, .monaco-editor, .cm-editor) {
+    contain: layout style;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] :is([data-agy-editor-pane="1"], .file-viewer-root, [data-testid="file-viewer"], .diff-view-mode-detail, .monaco-diff-editor) :is(.file-viewer-root, [data-testid="file-viewer"], .monaco-diff-editor, .monaco-editor, .cm-editor, .diff-view-mode-detail, [data-file-uri]:not([data-main-content-body] [data-file-uri]), [data-diff-type], .breadcrumbs-below-tabs, .breadcrumbs-control, .monaco-breadcrumbs, [data-pane-id]),
+html[data-agy-theme-mode] body[data-agy-theme] .monaco-diff-editor .monaco-editor,
+html[data-agy-theme-mode] body[data-agy-theme] :is(.monaco-editor, .cm-editor) :is(.monaco-editor-background, .margin, .minimap, .overflow-guard, .monaco-scrollable-element, .cm-scroller, .cm-gutters) {
+    background-color: transparent !important;
+    backdrop-filter: none !important;
+}
+
+/* Inline code blocks & fenced markdown Preview/Raw cards inside chat */
+html[data-agy-theme-mode] body[data-agy-theme] :is(
+    .code-block,
+    .prose pre,
+    [data-main-content-body] pre:not(.monaco-editor pre),
+    [data-markdown-root] pre > .rounded-xl.border,
+    [data-main-content-body] pre > .rounded-xl.border,
+    .prose pre > .rounded-xl.border
+) {
+    background-color: var(--agy-surface-card) !important;
+    backdrop-filter: blur(var(--agy-panel-blur, 20px)) !important;
+    border: 1px solid var(--agy-border) !important;
+    border-radius: var(--agy-radius-sm) !important;
+    color: var(--agy-fg) !important;
+}
+
+/* Antigravity renders fenced code/markdown as <pre><div class="... my-2 rounded-xl bg-muted border">...</div></pre>.
+   Strip outer <pre> box (only when wrapping .rounded-xl.border) and inner .code-block box so only one clean card frame remains. */
+html[data-agy-theme-mode] body[data-agy-theme]:not(#agy-md-card-reset) :is([data-markdown-root], .prose, .md-divider-spacing, [data-testid="planner-response-text"], [data-testid="agent-response"]) pre:has(> .rounded-xl.border) {
+    background-color: transparent !important;
+    backdrop-filter: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] :is([data-markdown-root], .prose, .md-divider-spacing) pre > .rounded-xl.border {
+    overflow: clip !important;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme]:not(#agy-md-card-reset) :is(.code-block pre, .prose pre pre, .rounded-xl .code-block, pre .code-block) {
+    background-color: transparent !important;
+    backdrop-filter: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+}
+
+/* Nested fenced blocks inside markdown Preview or streaming chat body skip stacked per-card backdrop-filter passes (prevents scroll/stream GPU flicker & stalls) */
+html[data-agy-theme-mode] body[data-agy-theme] [data-testid="markdown-code-block-preview"] pre > .rounded-xl.border {
+    background-color: var(--agy-card-bg) !important;
+    backdrop-filter: none !important;
+    border-color: var(--agy-divider) !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-main-content-body] :is(.code-block, .prose pre, pre, pre > .rounded-xl.border) {
+    backdrop-filter: none !important;
+}
+
+/* Compact header strip & understated language badge on fenced code / markdown Preview-Raw cards */
+html[data-agy-theme-mode] body[data-agy-theme] pre > .rounded-xl.border > :first-child {
+    background-color: var(--agy-subtle-bg) !important;
+    border-bottom-color: var(--agy-divider) !important;
+    padding-inline: 0.75rem !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] pre > .rounded-xl.border > :first-child > .text-muted-foreground {
+    font-size: 0.78rem !important;
+    line-height: 1.25 !important;
+    letter-spacing: 0.02em !important;
+    opacity: 0.85 !important;
+}
+
+/* === AGY_MARKDOWN_OVERRIDE_START === */
+@layer properties, theme, base, components, utilities;
+
+@layer base {
+    body[data-agy-theme]:not(#agy-md-lists) :is([data-markdown-root], .prose, .md-divider-spacing, [data-testid="markdown-code-block-preview"]) :is(ul, ol):not([role]):not(.list-none):not([class*="list-none"]):not(nav :is(ul, ol)) {
+        list-style-position: outside !important;
+        padding-inline-start: max(1.55em, 2.6ch) !important;
+        margin-inline: 0 !important;
+        margin-block: 0.38em !important;
+    }
+
+    body[data-agy-theme]:not(#agy-md-lists) :is([data-markdown-root], .prose, .md-divider-spacing, [data-testid="markdown-code-block-preview"]) ol:not([role]):not(.list-none):not([class*="list-none"]):not(nav :is(ul, ol)) {
+        list-style-type: decimal !important;
+        padding-inline-start: max(2.35em, 4.5ch) !important;
+    }
+
+    body[data-agy-theme]:not(#agy-md-lists) :is([data-markdown-root], .prose, .md-divider-spacing, [data-testid="markdown-code-block-preview"]) ul:not(.contains-task-list):not([role]):not(.list-none):not([class*="list-none"]):not(nav :is(ul, ol)) {
+        list-style-type: disc !important;
+    }
+
+    /* Mixed task + regular bullet lists: restore disc marker on normal <li> while li.task-list-item suppresses its own ::marker. */
+    body[data-agy-theme]:not(#agy-md-lists) :is([data-markdown-root], .prose, .md-divider-spacing, [data-testid="markdown-code-block-preview"]) ul.contains-task-list:not([role]):not(.list-none):not([class*="list-none"]):not(nav :is(ul, ol)):has(> li:not(.task-list-item)) {
+        list-style-type: disc !important;
+        padding-inline-start: max(1.55em, 2.6ch) !important;
+    }
+
+    /* Pure top-level task lists: keep checkbox icon flush with paragraph column instead of leaving an empty marker gutter. */
+    body[data-agy-theme]:not(#agy-md-lists) :is([data-markdown-root], .prose, .md-divider-spacing, [data-testid="markdown-code-block-preview"]) > ul.contains-task-list:not([role]):not(.list-none):not([class*="list-none"]):not(nav :is(ul, ol)):not(:has(> li:not(.task-list-item))) {
+        list-style-type: none !important;
+        padding-inline-start: 0.15em !important;
+    }
+
+    /* Regular assistant messages already apply flex gap-2 (8px); avoid stacking full vertical margin on top-level lists. */
+    body[data-agy-theme]:not(#agy-md-lists) :is([data-markdown-root], .prose).gap-2 > :is(ul, ol):not([role]):not(.list-none):not([class*="list-none"]):not(nav :is(ul, ol)) {
+        margin-block: 0.12em !important;
+    }
+
+    /* Nested lists (level 2, 3, ...): compact uniform step instead of native 40px ps-10 staircases. */
+    body[data-agy-theme]:not(#agy-md-lists) :is([data-markdown-root], .prose, .md-divider-spacing, [data-testid="markdown-code-block-preview"]) :is(ul, ol):not([role]) :is(ul, ol):not([role]):not(.list-none):not([class*="list-none"]):not(nav :is(ul, ol)) {
+        margin-block: 0.25em !important;
+        padding-inline-start: max(1.4em, 2.3ch) !important;
+    }
+    body[data-agy-theme]:not(#agy-md-lists) :is([data-markdown-root], .prose, .md-divider-spacing, [data-testid="markdown-code-block-preview"]) :is(ul, ol):not([role]) ol:not([role]):not(.list-none):not([class*="list-none"]):not(nav :is(ul, ol)) {
+        padding-inline-start: max(2.05em, 3.8ch) !important;
+    }
+    body[data-agy-theme]:not(#agy-md-lists) :is([data-markdown-root], .prose, .md-divider-spacing, [data-testid="markdown-code-block-preview"]) :is(ul, ol):not([role]) ul.contains-task-list:not([role]):not(.list-none):not([class*="list-none"]):not(nav :is(ul, ol)):not(:has(> li:not(.task-list-item))) {
+        list-style-type: none !important;
+        padding-inline-start: max(1.35em, 2.2ch) !important;
+    }
+
+    body[data-agy-theme]:not(#agy-md-lists) :is([data-markdown-root], .prose, .md-divider-spacing, [data-testid="markdown-code-block-preview"]) :is(ul, ol):not([role]):not(.list-none):not([class*="list-none"]):not(nav :is(ul, ol)) > li {
+        margin-block: 0.2em !important;
+        margin-inline-start: 0 !important;
+        padding-inline-start: 0.2em !important;
+        text-indent: 0 !important;
+    }
+    body[data-agy-theme]:not(#agy-md-lists) :is([data-markdown-root], .prose, .md-divider-spacing, [data-testid="markdown-code-block-preview"]) :is(ul, ol):not([role]):not(.list-none):not([class*="list-none"]):not(nav :is(ul, ol)) > li.task-list-item {
+        list-style-type: none !important;
+        padding-inline-start: 0 !important;
+    }
+    body[data-agy-theme]:not(#agy-md-lists) :is([data-markdown-root], .prose, .md-divider-spacing, [data-testid="markdown-code-block-preview"]) :is(ul, ol):not([role]):not(.list-none):not([class*="list-none"]):not(nav :is(ul, ol)) > li > :is(p, ul, ol):first-child {
+        margin-top: 0 !important;
+    }
+    body[data-agy-theme]:not(#agy-md-lists) :is([data-markdown-root], .prose, .md-divider-spacing, [data-testid="markdown-code-block-preview"]) :is(ul, ol):not([role]):not(.list-none):not([class*="list-none"]):not(nav :is(ul, ol)) > li > p {
+        margin-block: 0.16em !important;
+    }
+    body[data-agy-theme]:not(#agy-md-lists) :is([data-markdown-root], .prose, .md-divider-spacing, [data-testid="markdown-code-block-preview"]) :is(ul, ol):not([role]):not(.list-none):not([class*="list-none"]):not(nav :is(ul, ol)) > li > :last-child {
+        margin-bottom: 0 !important;
+    }
+    body[data-agy-theme]:not(#agy-md-lists) :is([data-markdown-root], .prose, .md-divider-spacing, [data-testid="markdown-code-block-preview"]) :is(ul, ol):not([role]):not(.list-none):not([class*="list-none"]):not(nav :is(ul, ol)) > li:not(.task-list-item)::marker {
+        color: var(--agy-fg-muted) !important;
+        font-variant-numeric: tabular-nums !important;
+    }
+
+    /* Trim native !mt-6 (24px) void above a heading that opens a Preview card or chat markdown block (inline <style> is DOM :first-child) */
+    body[data-agy-theme]:not(#agy-md-lists) :is([data-markdown-root], .prose) > :is(h1, h2, h3, h4):first-child,
+    body[data-agy-theme]:not(#agy-md-lists) :is([data-markdown-root], .prose) > style:first-child + :is(h1, h2, h3, h4) {
+        margin-top: 0.15em !important;
+    }
+    body[data-agy-theme]:not(#agy-md-lists) [data-testid="markdown-code-block-preview"] [data-markdown-root] > :last-child {
+        margin-bottom: 0 !important;
+    }
+}
+/* === AGY_MARKDOWN_OVERRIDE_END === */
+
+/* Scale Tailwind v4 + Jetbox/NUX/VS Code UI typography tokens without inflating root 1rem icon geometry */
+html[data-agy-theme-mode] {
+    --app-font-scale: var(--agy-font-scale, 1) !important;
+    --font-size: var(--agy-base-font-size, 14px) !important;
+    --vscode-font-size: var(--agy-base-font-size, 14px) !important;
+    --text-xs: calc(0.6875rem * var(--agy-font-scale, 1) + var(--app-mobile-font-offset, 0rem)) !important;
+    --text-sm: calc(0.75rem * var(--agy-font-scale, 1) + var(--app-mobile-font-offset, 0rem)) !important;
+    --text-compact: calc(0.875rem * var(--agy-font-scale, 1) - 0.0625rem + var(--app-mobile-font-offset, 0rem)) !important;
+    --text-base: calc(0.875rem * var(--agy-font-scale, 1) + var(--app-mobile-font-offset, 0rem)) !important;
+    --text-lg: calc(1rem * var(--agy-font-scale, 1) + var(--app-mobile-font-offset, 0rem)) !important;
+    --text-xl: calc(1.125rem * var(--agy-font-scale, 1) + var(--app-mobile-font-offset, 0rem)) !important;
+    --text-2xl: calc(1.25rem * var(--agy-font-scale, 1) + var(--app-mobile-font-offset, 0rem)) !important;
+    --text-3xl: calc(1.5rem * var(--agy-font-scale, 1) + var(--app-mobile-font-offset, 0rem)) !important;
+    --sdk-font-size-xs: calc(11px * var(--agy-font-scale, 1)) !important;
+    --sdk-font-size-sm: calc(12px * var(--agy-font-scale, 1)) !important;
+    --sdk-font-size-md: calc(13px * var(--agy-font-scale, 1)) !important;
+    --sdk-font-size-lg: calc(14px * var(--agy-font-scale, 1)) !important;
+    --sdk-font-size-xl: calc(1rem * var(--agy-font-scale, 1)) !important;
+    --sdk-font-size-2xl: calc(18px * var(--agy-font-scale, 1)) !important;
+    --nux-font-size-xs: calc(11px * var(--agy-font-scale, 1)) !important;
+    --nux-font-size-sm: calc(12px * var(--agy-font-scale, 1)) !important;
+    --nux-font-size-base: calc(13px * var(--agy-font-scale, 1)) !important;
+    --nux-font-size-md: calc(14px * var(--agy-font-scale, 1)) !important;
+    --nux-font-size-lg: calc(1rem * var(--agy-font-scale, 1)) !important;
+}
+
+html[data-agy-theme-mode] body {
+    font-size: var(--agy-base-font-size, 14px) !important;
+}
+
+/* Keep top title/menu bar compact even at large chat font sizes so menu items do not collapse into overflow */
+html[data-agy-theme-mode] [data-testid="title-menu-bar"] {
+    font-size: min(14px, var(--agy-base-font-size, 14px)) !important;
+    --app-font-scale: 1 !important;
+    --text-xs: 0.6875rem !important;
+    --text-sm: 0.75rem !important;
+    --text-compact: 0.8125rem !important;
+    --text-base: 0.875rem !important;
+    --text-lg: 1rem !important;
+    --sdk-font-size-xs: 11px !important;
+    --sdk-font-size-sm: 12px !important;
+    --sdk-font-size-md: 13px !important;
+    --sdk-font-size-lg: 14px !important;
+}
+
+html[data-agy-theme-mode] [data-testid="title-menu-bar"] :is(
+    [data-testid="title-menu-bar-item"],
+    button,
+    span,
+    a,
+    .text-base
+) {
+    font-size: min(14px, var(--agy-base-font-size, 14px)) !important;
+}
+
+html[data-agy-theme-mode] [data-testid="title-menu-bar"] :is(
+    [data-testid="title-menu-bar-option"],
+    .text-sm,
+    .text-xs
+) {
+    font-size: min(13px, var(--agy-base-font-size, 13px)) !important;
+}
+
+/* Scale Tailwind fixed-pixel utility classes (.text-[9px] .. .text-[18px]) across the entire UI */
+html[data-agy-theme-mode] :is(#root, #app, [data-radix-popper-content-wrapper], [role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"]) .text-\[9px\]:not([data-testid="title-menu-bar"] *):not(#agy-ctx-ring *) {
+    font-size: calc(9px * var(--agy-font-scale, 1)) !important;
+}
+html[data-agy-theme-mode] :is(#root, #app, [data-radix-popper-content-wrapper], [role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"]) .text-\[10px\]:not([data-testid="title-menu-bar"] *):not(#agy-ctx-ring *) {
+    font-size: calc(10px * var(--agy-font-scale, 1)) !important;
+}
+html[data-agy-theme-mode] :is(#root, #app, [data-radix-popper-content-wrapper], [role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"]) .text-\[11px\]:not([data-testid="title-menu-bar"] *):not(#agy-ctx-ring *) {
+    font-size: calc(11px * var(--agy-font-scale, 1)) !important;
+}
+html[data-agy-theme-mode] :is(#root, #app, [data-radix-popper-content-wrapper], [role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"]) .text-\[12px\]:not([data-testid="title-menu-bar"] *):not(#agy-ctx-ring *) {
+    font-size: calc(12px * var(--agy-font-scale, 1)) !important;
+}
+html[data-agy-theme-mode] :is(#root, #app, [data-radix-popper-content-wrapper], [role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"]) .text-\[13px\]:not([data-testid="title-menu-bar"] *):not(#agy-ctx-ring *) {
+    font-size: calc(13px * var(--agy-font-scale, 1)) !important;
+}
+html[data-agy-theme-mode] :is(#root, #app, [data-radix-popper-content-wrapper], [role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"]) .text-\[14px\]:not([data-testid="title-menu-bar"] *):not(#agy-ctx-ring *) {
+    font-size: calc(14px * var(--agy-font-scale, 1)) !important;
+}
+html[data-agy-theme-mode] :is(#root, #app, [data-radix-popper-content-wrapper], [role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"]) .text-\[15px\]:not([data-testid="title-menu-bar"] *):not(#agy-ctx-ring *) {
+    font-size: calc(15px * var(--agy-font-scale, 1)) !important;
+}
+html[data-agy-theme-mode] :is(#root, #app, [data-radix-popper-content-wrapper], [role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"]) .text-\[16px\]:not([data-testid="title-menu-bar"] *):not(#agy-ctx-ring *) {
+    font-size: calc(1rem * var(--agy-font-scale, 1)) !important;
+}
+html[data-agy-theme-mode] :is(#root, #app, [data-radix-popper-content-wrapper], [role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"]) .text-\[17px\]:not([data-testid="title-menu-bar"] *):not(#agy-ctx-ring *) {
+    font-size: calc(17px * var(--agy-font-scale, 1)) !important;
+}
+html[data-agy-theme-mode] :is(#root, #app, [data-radix-popper-content-wrapper], [role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"]) .text-\[18px\]:not([data-testid="title-menu-bar"] *):not(#agy-ctx-ring *) {
+    font-size: calc(18px * var(--agy-font-scale, 1)) !important;
+}
+
+/* Scale controls lacking Tailwind text-* utility classes in sidebar, dialogs, menus, popovers & panels */
+html[data-agy-theme-mode] :is(
+    [aria-label="Sidebar"],
+    [data-main-content-body],
+    [role="dialog"],
+    [role="alertdialog"],
+    [role="menu"],
+    [role="listbox"],
+    [role="tooltip"],
+    [data-radix-popper-content-wrapper],
+    [data-slot="popover-content"],
+    [data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],
+    [data-slot="select-content"],
+    [data-slot="combobox-content"]
+) :is(button, select, label):not(#agy-ctx-ring):not(#agy-ctx-ring *):not([data-testid="title-menu-bar"] *):not(:where([class*="text-"], .monaco-editor *, .cm-editor *, .xterm *)) {
+    font-size: calc(13px * var(--agy-font-scale, 1)) !important;
+}
+
+/* Scale chat assistant responses, user messages, prompt composer & markdown typography reliably when --agy-base-font-size changes */
+html[data-agy-theme-mode] :is(
+    [data-testid="planner-response-text"],
+    [data-testid="progress-update-response-text"],
+    [data-testid="planner-response-debug-error"],
+    [data-testid="agent-response"],
+    [data-testid="agent-message-bubble"],
+    [data-markdown-root],
+    [data-main-content-body] .prose,
+    [data-main-content-body] .md-divider-spacing,
+    [data-testid="user-message-bubble"],
+    [data-testid="user-message-content"],
+    [data-testid="teammate-message-content"],
+    .surface-composer,
+    .agy-user-bubble
+) {
+    font-size: var(--agy-base-font-size, 14px) !important;
+}
+
+html[data-agy-theme-mode] :is(
+    [data-testid="planner-response-text"],
+    [data-testid="progress-update-response-text"],
+    [data-markdown-root],
+    [data-main-content-body] .prose,
+    [data-main-content-body] .md-divider-spacing
+) :is(p, li, blockquote, td, th, dt, dd, span, div:not(.rounded-xl):not([role="button"]), a, strong, b, em, del, summary, .markdown-alert-title, .text-xs, .text-sm, .text-base, .text-compact, .leading-relaxed, [class*="text-["]):not(nav *):not(button):not(button *):not([role="button"]):not([role="button"] *):not(:where(pre *, code, .code-block *, .code-line *, h1, h2, h3, h4, h1 *, h2 *, h3 *, h4 *, .monaco-editor *, .cm-editor *)) {
+    font-size: inherit !important;
+}
+
+html[data-agy-theme-mode] :is(
+    [data-testid="user-message-bubble"],
+    [data-testid="user-message-content"],
+    [data-testid="teammate-message-content"],
+    .agy-user-bubble
+) :is(p, span, div, li, blockquote, td, th, a, strong, b, em, del, .text-xs, .text-sm, .text-base, .text-compact, .leading-relaxed, [class*="text-["]):not(nav *):not(button):not(button *):not([role="button"]):not([role="button"] *):not(:where(pre *, code, .code-block *, .code-line *, .monaco-editor *, .cm-editor *)) {
+    font-size: inherit !important;
+}
+
+/* Scale ALL prompt/chat/comment/form Lexical editors, placeholders, textareas and text inputs proportionally */
+html[data-agy-theme-mode] :is(
+    [data-lexical-editor="true"],
+    [contenteditable="true"],
+    [data-lexical-placeholder="true"],
+    [role="textbox"],
+    textarea,
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="hidden"])
+):not([data-testid="title-menu-bar"] *):not(.monaco-editor *):not(.cm-editor *):not(.xterm *) {
+    font-size: var(--agy-base-font-size, 14px) !important;
+}
+
+html[data-agy-theme-mode] :is(
+    .surface-composer :is([data-lexical-editor="true"], [contenteditable="true"], [data-lexical-placeholder="true"], textarea),
+    [data-lexical-editor="true"],
+    [data-lexical-placeholder="true"]
+):not([data-testid="title-menu-bar"] *):not(.monaco-editor *):not(.cm-editor *) {
+    font-size: var(--agy-base-font-size, 14px) !important;
+    line-height: 1.5 !important;
+}
+
+html[data-agy-theme-mode] :is(
+    .surface-composer :is([data-lexical-editor="true"], [contenteditable="true"], [data-lexical-placeholder="true"]),
+    [data-lexical-editor="true"],
+    [contenteditable="true"],
+    [data-lexical-placeholder="true"],
+    [role="textbox"]
+):not([data-testid="title-menu-bar"] *):not(.monaco-editor *):not(.cm-editor *) :is(p, span, div, li, a, strong, em, del, blockquote, [data-lexical-text="true"], .text-xs, .text-sm, .text-base, .text-compact, .leading-4, .leading-5, .leading-6, .leading-relaxed, [class*="text-["]):not(.agy-composer-footer):not(.agy-composer-footer *):not(:where(pre *, code, .code-block *, .code-line *)) {
+    font-size: inherit !important;
+    line-height: inherit !important;
+}
+
+/* Scale composer bottom action bar, model selector & permissions/mode selector cleanly with --agy-font-scale */
+html[data-agy-theme-mode] .surface-composer .agy-composer-footer {
+    font-size: calc(13px * var(--agy-font-scale, 1)) !important;
+}
+
+html[data-agy-theme-mode] :is(
+    [data-testid="model-selector-trigger"],
+    [data-testid="permissions-selector-trigger"]
+),
+html[data-agy-theme-mode] :is(
+    [data-testid="model-selector-trigger"],
+    [data-testid="permissions-selector-trigger"]
+) :is(span, p, div, .text-xs, .text-sm, .text-compact, .text-base, [class*="text-["]):not(#agy-ctx-ring):not(#agy-ctx-ring *) {
+    font-size: calc(13px * var(--agy-font-scale, 1)) !important;
+    line-height: 1.35 !important;
+}
+
+html[data-agy-theme-mode] :is([data-markdown-root], [data-main-content-body] .prose, [data-testid="planner-response-text"]) h1 {
+    font-size: 1.45em !important;
+}
+html[data-agy-theme-mode] :is([data-markdown-root], [data-main-content-body] .prose, [data-testid="planner-response-text"]) h2 {
+    font-size: 1.26em !important;
+}
+html[data-agy-theme-mode] :is([data-markdown-root], [data-main-content-body] .prose, [data-testid="planner-response-text"]) h3 {
+    font-size: 1.13em !important;
+}
+html[data-agy-theme-mode] :is([data-markdown-root], [data-main-content-body] .prose, [data-testid="planner-response-text"]) h4 {
+    font-size: 1.03em !important;
+}
+
+html[data-agy-theme-mode] :is(
+    [data-testid="planner-response-text"],
+    [data-testid="agent-response"],
+    [data-markdown-root],
+    [data-main-content-body] .prose,
+    [data-testid="user-message-bubble"],
+    .agy-user-bubble,
+    .surface-composer :is([data-lexical-editor="true"], [contenteditable="true"])
+) :is(code, .code-block, .code-line):not(:where(.monaco-editor *, .cm-editor *)) {
+    font-size: calc(var(--agy-base-font-size, 14px) * 0.90) !important;
+}
+
+/* Adapt Monaco token classes when native Monaco theme opposes our active Dark/Light mode (keep diff gutter overlays un-inverted!) */
+html[data-agy-surface="light"] body[data-agy-theme] .monaco-editor:is(.vs-dark, .hc-black) :is(.view-lines, .line-numbers) {
+    filter: invert(0.92) hue-rotate(180deg) saturate(1.30) contrast(1.12) !important;
+}
+
+html[data-agy-surface="light"][data-agy-contrast="high"] body[data-agy-theme] .monaco-editor:is(.vs-dark, .hc-black) :is(.view-lines, .line-numbers) {
+    filter: invert(0.95) hue-rotate(180deg) saturate(1.36) contrast(1.22) !important;
+}
+
+html[data-agy-surface="dark"] body[data-agy-theme] .monaco-editor:is(.vs, .hc-light) :is(.view-lines, .line-numbers) {
+    filter: invert(0.90) hue-rotate(180deg) saturate(1.25) contrast(1.10) !important;
+}
+
+html[data-agy-surface="dark"][data-agy-contrast="high"] body[data-agy-theme] .monaco-editor:is(.vs, .hc-light) :is(.view-lines, .line-numbers) {
+    filter: invert(0.93) hue-rotate(180deg) saturate(1.32) contrast(1.18) !important;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] .code-line {
+    color: var(--agy-fg) !important;
+}
+
+/* Fallback only for unstyled class-based tokens; inline-styled tokens are adapted cleanly in HSL via ensureReadableSyntaxColor() */
+html[data-agy-surface="light"] body[data-agy-theme] .code-line .token:not([data-agy-code-adapted="1"]):not([style*="color"]) {
+    filter: brightness(0.50) contrast(1.28) saturate(1.24) !important;
+}
+
+/* Explicit Diff added/removed line, inline word, and gutter colors in both Dark & Light */
+html[data-agy-theme-mode] body[data-agy-theme] :is(.monaco-editor .line-insert, .monaco-diff-editor .cdr.line-insert, [data-diff-type="added"], [data-diff-type="insert"]) {
+    background-color: var(--agy-diff-add-bg) !important;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] :is(.monaco-editor .char-insert, .monaco-diff-editor .char-insert) {
+    background-color: var(--agy-diff-add-word-bg) !important;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] :is(.monaco-editor .line-delete, .monaco-diff-editor .cdr.line-delete, [data-diff-type="removed"], [data-diff-type="delete"]) {
+    background-color: var(--agy-diff-del-bg) !important;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] :is(.monaco-editor .char-delete, .monaco-diff-editor .char-delete) {
+    background-color: var(--agy-diff-del-word-bg) !important;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] :is(.monaco-editor .insert-sign, .monaco-diff-editor .insert-sign, [data-diff-type="added"], [data-diff-type="insert"]) {
+    border-left: 2px solid var(--agy-diff-add-border) !important;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] :is(.monaco-editor .delete-sign, .monaco-diff-editor .delete-sign, [data-diff-type="removed"], [data-diff-type="delete"]) {
+    border-left: 2px solid var(--agy-diff-del-border) !important;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] :is(.monaco-editor .insert-sign, .monaco-diff-editor .insert-sign) {
+    color: var(--agy-diff-add-fg) !important;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] :is(.monaco-editor .delete-sign, .monaco-diff-editor .delete-sign) {
+    color: var(--agy-diff-del-fg) !important;
+}
+
+html[data-agy-surface="light"] body[data-agy-theme] :is(.file-viewer-root, [data-testid="file-viewer"], .diff-view-mode-detail, [data-diff-type]) :is([class*="text-green-"], [class*="text-emerald-"]) {
+    color: var(--agy-diff-add-fg) !important;
+}
+
+html[data-agy-surface="light"] body[data-agy-theme] :is(.file-viewer-root, [data-testid="file-viewer"], .diff-view-mode-detail, [data-diff-type]) :is([class*="text-red-"], [class*="text-rose-"]) {
+    color: var(--agy-diff-del-fg) !important;
+}
+
+[aria-label="Sidebar"] [data-testid="conversation-list-sidebar"] .bg-sidebar,
+[aria-label="Sidebar"] [data-testid="project-header"],
+[aria-label="Sidebar"] [data-testid="section-header"],
+[aria-label="Sidebar"] [data-testid="section-header"] > div {
+    background-color: transparent !important;
+}
+
+[aria-label="Sidebar"] [data-testid="project-header"]:hover {
+    background-color: var(--agy-hover-bg) !important;
+    border-radius: var(--agy-radius-sm) !important;
+}
+
+[data-testid="conversation-list-sidebar"] > div > div[data-index="0"][style*="sticky"] {
+    position: absolute !important;
+    top: 0px !important;
+    left: 0px !important;
+}
+
+body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]) {
+    border-radius: var(--agy-radius-sm) !important;
+    border: 1px solid transparent !important;
+    transition: background-color 0.14s ease, border-color 0.14s ease !important;
+}
+
+body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]):not([data-selected="true"]):hover {
+    background-color: var(--agy-hover-bg) !important;
+    box-shadow: none !important;
+}
+
+body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"])[data-selected="true"],
+body[data-agy-theme].dark .agy-sidebar-row[data-selected="true"],
+body[data-agy-theme].light .agy-sidebar-row[data-selected="true"] {
+    background-color: rgba(var(--agy-accent-rgb), 0.20) !important;
+    border-color: rgba(var(--agy-accent-rgb), 0.44) !important;
+    color: var(--agy-on-tinted-accent) !important;
+    box-shadow: none !important;
+}
+
+body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]) :is(.agy-row-actions, .agy-row-shortcut-badge, .agy-status-overflow),
+body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]) :is(.agy-row-actions, .agy-row-shortcut-badge)::before {
+    background: transparent !important;
+    background-image: none !important;
+    box-shadow: none !important;
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+}
+
+body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]):is(:hover, :focus-within, :has([data-state="open"]), :has([aria-expanded="true"])) > div:first-of-type {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 82px), transparent calc(100% - 58px)) !important;
+    mask-image: linear-gradient(to right, #000 calc(100% - 82px), transparent calc(100% - 58px)) !important;
+}
+
+body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]) .agy-row-actions button {
+    background: transparent !important;
+    border-radius: calc(var(--agy-radius-sm) * 0.75) !important;
+    color: var(--agy-fg-muted) !important;
+    box-shadow: none !important;
+}
+
+body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]) .agy-row-actions button:hover {
+    background: var(--agy-subtle-bg-strong) !important;
+    color: var(--agy-fg) !important;
+}
+
+body[data-agy-theme].dark .agy-sidebar-raised,
+body[data-agy-theme].light .agy-sidebar-raised,
+body[data-agy-theme] .agy-sidebar-raised {
+    border-radius: var(--agy-radius-sm) !important;
+    background: rgba(var(--agy-accent-rgb), 0.20) !important;
+    border: 1px solid rgba(var(--agy-accent-rgb), 0.44) !important;
+    box-shadow: none !important;
+    color: var(--agy-on-tinted-accent) !important;
+}
+
+body[data-agy-theme].dark .agy-sidebar-raised:hover,
+body[data-agy-theme].light .agy-sidebar-raised:hover,
+body[data-agy-theme] .agy-sidebar-raised:hover {
+    background: rgba(var(--agy-accent-rgb), 0.28) !important;
+    border-color: rgba(var(--agy-accent-rgb), 0.65) !important;
+    box-shadow: none !important;
+}
+
+/* ===== 5. Composer, Voice Button, Send & Stop (Unified Radius, Zero Glow) ===== */
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer,
+body[data-agy-theme] .surface-composer,
+body[data-agy-theme].dark .surface-composer,
+body[data-agy-theme].light .surface-composer {
+    border-radius: var(--agy-radius) !important;
+    background-color: var(--agy-surface-composer) !important;
+    backdrop-filter: blur(var(--agy-panel-blur, 20px)) !important;
+    border: 1px solid var(--agy-border) !important;
+    box-shadow: var(--agy-shadow-card) !important;
+    color: var(--agy-fg) !important;
+    transition: none !important;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer:focus-within,
+body[data-agy-theme] .surface-composer:focus-within,
+body[data-agy-theme].dark .surface-composer:focus-within,
+body[data-agy-theme].light .surface-composer:focus-within {
+    border-color: rgba(var(--agy-accent-rgb), 0.55) !important;
+    box-shadow: var(--agy-shadow-card-focus) !important;
+}
+
+/* Agent Pulse: multi-layer volumetric diffuse aura + elevated inner glass bloom + feathered specular rim sheen */
+@keyframes agyAgentAuraWork {
+    0%, 100% {
+        box-shadow:
+            var(--agy-shadow-card),
+            0 0 12px -2px rgba(var(--agy-accent-rgb), 0.24),
+            0 6px 28px -4px rgba(var(--agy-accent-rgb), 0.30),
+            0 12px 48px -8px rgba(var(--agy-accent-rgb), 0.20),
+            inset 0 0 22px -10px rgba(var(--agy-accent-rgb), 0.22);
+    }
+    50% {
+        box-shadow:
+            var(--agy-shadow-card),
+            0 0 20px 1px rgba(var(--agy-accent-rgb), 0.40),
+            0 8px 40px -2px rgba(var(--agy-accent-rgb), 0.44),
+            0 16px 64px -6px rgba(var(--agy-accent-rgb), 0.30),
+            inset 0 0 32px -8px rgba(var(--agy-accent-rgb), 0.34);
+    }
+}
+
+@keyframes agyAgentAuraWait {
+    0%, 100% {
+        box-shadow:
+            var(--agy-shadow-card),
+            0 0 14px -2px rgba(245, 158, 11, 0.28),
+            0 6px 30px -4px rgba(245, 158, 11, 0.34),
+            0 12px 50px -8px rgba(251, 191, 36, 0.22),
+            inset 0 0 24px -10px rgba(245, 158, 11, 0.24);
+    }
+    50% {
+        box-shadow:
+            var(--agy-shadow-card),
+            0 0 24px 2px rgba(251, 191, 36, 0.46),
+            0 8px 44px -2px rgba(245, 158, 11, 0.50),
+            0 16px 68px -6px rgba(245, 158, 11, 0.34),
+            inset 0 0 34px -8px rgba(251, 191, 36, 0.36);
+    }
+}
+
+@keyframes agyAgentAuraDone {
+    0% {
+        box-shadow:
+            var(--agy-shadow-card),
+            0 0 10px -2px rgba(16, 185, 129, 0.16),
+            0 4px 20px -4px rgba(var(--agy-accent-rgb), 0.18);
+    }
+    28% {
+        box-shadow:
+            var(--agy-shadow-card),
+            0 0 22px 2px rgba(16, 185, 129, 0.44),
+            0 8px 42px -2px rgba(var(--agy-accent-rgb), 0.40),
+            0 14px 62px -6px rgba(16, 185, 129, 0.28),
+            inset 0 0 28px -8px rgba(16, 185, 129, 0.28);
+    }
+    100% {
+        box-shadow: var(--agy-shadow-card);
+    }
+}
+
+@keyframes agyAgentAuraErr {
+    0% {
+        box-shadow:
+            var(--agy-shadow-card),
+            0 0 24px 2px rgba(239, 68, 68, 0.48),
+            0 8px 42px -2px rgba(239, 68, 68, 0.42),
+            0 14px 60px -6px rgba(239, 68, 68, 0.26),
+            inset 0 0 28px -8px rgba(239, 68, 68, 0.32);
+    }
+    100% {
+        box-shadow: var(--agy-shadow-card);
+    }
+}
+
+@keyframes agyAgentPulseWork {
+    0%, 100% {
+        opacity: 0.48;
+    }
+    50% {
+        opacity: 0.96;
+    }
+}
+
+@keyframes agyAgentPulseWait {
+    0%, 100% {
+        opacity: 0.52;
+    }
+    50% {
+        opacity: 1;
+    }
+}
+
+@keyframes agyAgentRimFlow {
+    0%, 100% { opacity: 0.36; }
+    50% { opacity: 1; }
+}
+
+@keyframes agyAgentPulseDone {
+    0% {
+        opacity: 0;
+        transform: scale(0.985);
+    }
+    20% {
+        opacity: 0.92;
+        transform: scale(1);
+    }
+    100% {
+        opacity: 0;
+        transform: scale(1);
+    }
+}
+
+@keyframes agyAgentPulseDoneRim {
+    0% { opacity: 0.92; }
+    62% { opacity: 0.48; }
+    100% { opacity: 0; }
+}
+
+@keyframes agyAgentPulseErr {
+    0% { opacity: 0.92; }
+    100% { opacity: 0; }
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state]:not([data-agy-agent-state="idle"]),
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state]:not([data-agy-agent-state="idle"]) {
+    position: relative !important;
+    transition: none !important;
+}
+
+/* Elevated soft volumetric glass wash (::before) — sits above child backgrounds without intercepting clicks */
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state]:not([data-agy-agent-state="idle"])::before,
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state]:not([data-agy-agent-state="idle"])::before {
+    content: "" !important;
+    position: absolute !important;
+    inset: 0 !important;
+    border-radius: inherit !important;
+    pointer-events: none !important;
+    z-index: 4 !important;
+}
+
+/* Feathered traveling specular edge sheen (::after) — soft light lobe instead of a flat hard border */
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state]:not([data-agy-agent-state="idle"])::after,
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state]:not([data-agy-agent-state="idle"])::after {
+    content: "" !important;
+    position: absolute !important;
+    inset: -1px !important;
+    border-radius: inherit !important;
+    padding: 2px !important;
+    pointer-events: none !important;
+    z-index: 5 !important;
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) !important;
+    -webkit-mask-composite: xor !important;
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0) !important;
+    mask-composite: exclude !important;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="working"],
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="working"]:focus-within,
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="working"],
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="working"]:focus-within {
+    border-color: rgba(var(--agy-accent-rgb), 0.36) !important;
+    box-shadow: var(--agy-shadow-card), 0 4px 24px -4px rgba(var(--agy-accent-rgb), 0.32) !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="working"]::before,
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="working"]::before {
+    background:
+        radial-gradient(105% 75% at 50% 112%, rgba(var(--agy-accent-rgb), 0.19) 0%, rgba(var(--agy-accent-rgb), 0.05) 54%, transparent 80%),
+        radial-gradient(76% 46% at 50% -10%, rgba(var(--agy-accent-rgb), 0.12) 0%, transparent 72%) !important;
+    animation: agyAgentPulseWork 3.0s ease-in-out infinite !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="working"]::after,
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="working"]::after {
+    background: linear-gradient(90deg, transparent 0%, rgba(var(--agy-accent-rgb), 0.14) 22%, rgba(var(--agy-accent-rgb), 0.68) 50%, rgba(var(--agy-accent-rgb), 0.14) 78%, transparent 100%) !important;
+    will-change: opacity;
+    animation: agyAgentRimFlow 2.9s ease-in-out infinite !important;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="waiting"],
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="waiting"]:focus-within,
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="waiting"],
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="waiting"]:focus-within {
+    border-color: rgba(245, 158, 11, 0.42) !important;
+    box-shadow: var(--agy-shadow-card), 0 4px 24px -4px rgba(245, 158, 11, 0.36) !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="waiting"]::before,
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="waiting"]::before {
+    background:
+        radial-gradient(105% 78% at 50% 112%, rgba(245, 158, 11, 0.21) 0%, rgba(251, 191, 36, 0.06) 54%, transparent 80%),
+        radial-gradient(72% 44% at 50% -10%, rgba(251, 191, 36, 0.13) 0%, transparent 72%) !important;
+    animation: agyAgentPulseWait 2.0s ease-in-out infinite !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="waiting"]::after,
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="waiting"]::after {
+    background: linear-gradient(90deg, transparent 0%, rgba(245, 158, 11, 0.16) 22%, rgba(251, 191, 36, 0.74) 50%, rgba(245, 158, 11, 0.16) 78%, transparent 100%) !important;
+    will-change: opacity;
+    animation: agyAgentRimFlow 2.1s ease-in-out infinite !important;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="complete"],
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="complete"]:focus-within,
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="complete"],
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="complete"]:focus-within {
+    border-color: rgba(16, 185, 129, 0.42) !important;
+    box-shadow: var(--agy-shadow-card), 0 4px 22px -4px rgba(16, 185, 129, 0.30) !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="complete"]::before,
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="complete"]::before {
+    background: radial-gradient(110% 80% at 50% 108%, rgba(16, 185, 129, 0.22) 0%, rgba(var(--agy-accent-rgb), 0.12) 48%, transparent 78%) !important;
+    will-change: opacity, transform;
+    animation: agyAgentPulseDone 1.2s cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="complete"]::after,
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="complete"]::after {
+    background: linear-gradient(90deg, transparent 10%, rgba(16, 185, 129, 0.70) 50%, transparent 90%) !important;
+    animation: agyAgentPulseDoneRim 1.2s cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="error"],
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="error"]:focus-within,
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="error"],
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="error"]:focus-within {
+    border-color: rgba(239, 68, 68, 0.44) !important;
+    box-shadow: var(--agy-shadow-card), 0 4px 22px -4px rgba(239, 68, 68, 0.34) !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="error"]::before,
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="error"]::before {
+    background: radial-gradient(105% 78% at 50% 112%, rgba(239, 68, 68, 0.22) 0%, transparent 74%) !important;
+    animation: agyAgentPulseErr 1.2s ease-out forwards !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="error"]::after,
+body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="error"]::after {
+    background: linear-gradient(90deg, transparent 10%, rgba(239, 68, 68, 0.68) 50%, transparent 90%) !important;
+    animation: agyAgentPulseErr 1.2s ease-out forwards !important;
+}
+
+html[data-agy-surface="light"] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="working"]::before {
+    background:
+        radial-gradient(105% 75% at 50% 112%, rgba(var(--agy-accent-rgb), 0.13) 0%, rgba(var(--agy-accent-rgb), 0.03) 54%, transparent 80%),
+        radial-gradient(76% 46% at 50% -10%, rgba(var(--agy-accent-rgb), 0.08) 0%, transparent 72%) !important;
+}
+html[data-agy-surface="light"] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="waiting"]::before {
+    background:
+        radial-gradient(105% 78% at 50% 112%, rgba(217, 119, 6, 0.14) 0%, rgba(245, 158, 11, 0.04) 54%, transparent 80%),
+        radial-gradient(72% 44% at 50% -10%, rgba(245, 158, 11, 0.09) 0%, transparent 72%) !important;
+}
+html[data-agy-surface="light"] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="complete"]::before {
+    background: linear-gradient(112deg, transparent 20%, rgba(16, 185, 129, 0.14) 40%, rgba(255, 255, 255, 0.36) 50%, rgba(var(--agy-accent-rgb), 0.14) 60%, transparent 80%) !important;
+}
+
+html[data-agy-reduce-motion="1"] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state],
+html[data-agy-reduce-motion="1"] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state]::before,
+html[data-agy-reduce-motion="1"] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state]::after {
+    animation: none !important;
+}
+
+html[data-agy-reduce-motion="1"] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="working"] {
+    box-shadow: var(--agy-shadow-card), 0 4px 28px -4px rgba(var(--agy-accent-rgb), 0.36), inset 0 0 22px -10px rgba(var(--agy-accent-rgb), 0.24) !important;
+}
+html[data-agy-reduce-motion="1"] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="working"]::after,
+html[data-agy-reduce-motion="1"] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="complete"]::after {
+    background: rgba(var(--agy-accent-rgb), 0.42) !important;
+}
+
+html[data-agy-reduce-motion="1"] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="waiting"] {
+    box-shadow: var(--agy-shadow-card), 0 4px 28px -4px rgba(245, 158, 11, 0.42), inset 0 0 22px -10px rgba(245, 158, 11, 0.26) !important;
+}
+html[data-agy-reduce-motion="1"] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="waiting"]::after {
+    background: rgba(245, 158, 11, 0.48) !important;
+}
+
+html[data-agy-reduce-motion="1"] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="error"] {
+    box-shadow: var(--agy-shadow-card), 0 4px 28px -4px rgba(239, 68, 68, 0.40), inset 0 0 22px -10px rgba(239, 68, 68, 0.26) !important;
+}
+html[data-agy-reduce-motion="1"] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="error"]::after {
+    background: rgba(239, 68, 68, 0.46) !important;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] .surface-composer > .surface-composer-card,
+body[data-agy-theme] .surface-composer > .surface-composer-card,
+body[data-agy-theme].dark .surface-composer > .surface-composer-card,
+body[data-agy-theme].light .surface-composer > .surface-composer-card {
+    border-radius: var(--agy-radius) !important;
+    background-color: transparent !important;
+    color: var(--agy-fg) !important;
+    box-shadow: none !important;
+}
+
+button[data-testid="send-button"],
+.agy-send-button {
+    border-radius: var(--agy-radius-sm) !important;
+}
+
+button[data-testid="send-button"]:not(:disabled),
+.agy-send-button:not(:disabled) {
+    border-radius: var(--agy-radius-sm) !important;
+    background-color: rgb(var(--agy-accent-rgb)) !important;
+    border: none !important;
+    color: var(--agy-on-solid-accent) !important;
+    box-shadow: none !important;
+}
+
+button[data-testid="send-button"]:not(:disabled) svg,
+.agy-send-button:not(:disabled) svg {
+    color: var(--agy-on-solid-accent) !important;
+}
+
+button[data-testid="send-button"]:not(:disabled):hover,
+.agy-send-button:not(:disabled):hover {
+    filter: brightness(1.06) !important;
+}
+
+[data-testid="voice-live-pill"]:not(.bg-red-600) {
+    border-radius: var(--agy-radius-sm) !important;
+    background: var(--agy-subtle-bg) !important;
+    border: 1px solid var(--agy-border) !important;
+    color: var(--agy-fg) !important;
+    box-shadow: none !important;
+}
+
+[data-testid="voice-live-pill"]:not(.bg-red-600):hover {
+    background: rgba(var(--agy-accent-rgb), 0.24) !important;
+    border-color: rgba(var(--agy-accent-rgb), 0.55) !important;
+}
+
+[data-testid="voice-live-pill"]:not(.bg-red-600) svg,
+[data-testid="voice-live-pill"]:not(.bg-red-600) svg * {
+    color: var(--agy-fg) !important;
+    fill: currentColor !important;
+}
+
+button[data-testid="input-cancel-button"] {
+    border-radius: var(--agy-radius-sm) !important;
+    background-color: var(--agy-surface-card) !important;
+    border: 1px solid var(--agy-border-strong) !important;
+    box-shadow: none !important;
+}
+
+button[data-testid="input-cancel-button"] > div {
+    background-color: var(--agy-danger-fg, #ef4444) !important;
+    width: 9px !important;
+    height: 9px !important;
+    border-radius: 2px !important;
+    box-shadow: none !important;
+}
+
+html[data-agy-theme-mode] body[data-agy-theme] .agy-user-bubble,
+body[data-agy-theme] .agy-user-bubble {
+    border-radius: var(--agy-radius) !important;
+    background-color: var(--agy-surface-card) !important;
+    backdrop-filter: blur(var(--agy-panel-blur, 20px)) !important;
+    border: 1px solid var(--agy-border) !important;
+    color: var(--agy-fg) !important;
+    box-shadow: none !important;
+}
+
+/* Audio-Reactive Glass Border Pulse (strictly isolated, zero root Style Recalc, alpha capped <= 0.45) */
+html:not([data-agy-reduce-motion="1"]) .surface-composer[data-agy-audio-pulse="1"]:not([data-agy-agent-state="working"]):not([data-agy-agent-state="waiting"]):not([data-agy-agent-state="error"]) {
+    transition: none !important;
+    border-color: rgba(var(--agy-accent-rgb, 96, 165, 250), min(0.45, var(--agy-audio-border-alpha, 0.14))) !important;
+    box-shadow: 0 0 calc(6px + var(--agy-audio-bass, 0) * 10px) rgba(var(--agy-accent-rgb, 96, 165, 250), min(0.24, calc(var(--agy-audio-border-alpha, 0) * 0.52))) !important;
+}
+html:not([data-agy-reduce-motion="1"]) #agy-sidebar-player[data-agy-audio-pulse="1"],
+html:not([data-agy-reduce-motion="1"]) .agy-card-audio-pulse[data-agy-audio-pulse="1"] {
+    transition: none !important;
+    border-color: rgba(var(--agy-accent-rgb, 96, 165, 250), min(0.45, var(--agy-audio-border-alpha, 0.14))) !important;
+    box-shadow: 0 0 calc(5px + var(--agy-audio-bass, 0) * 8px) rgba(var(--agy-accent-rgb, 96, 165, 250), min(0.22, calc(var(--agy-audio-border-alpha, 0) * 0.48))) !important;
+}

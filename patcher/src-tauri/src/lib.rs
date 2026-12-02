@@ -1,15 +1,9 @@
-mod accounts_net;
 mod asar;
-mod binary_patch;
-mod ls_log;
+mod bundles;
 mod patcher;
 mod system;
 
-use accounts_net::{
-    AccountsOverview, NetworkOverview, NetworkTestResult, SaveNetworkRequest,
-    StandaloneVerifyResult, TestNetworkRequest,
-};
-use patcher::{AutoPatchResult, DiagnosticsResult, ModuleOptions, PatcherStatus, ProgressEvent};
+use patcher::{DiagnosticsResult, ModuleOptions, PatcherStatus, ProgressEvent};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -60,7 +54,11 @@ async fn set_antigravity_dir(
     if trimmed.is_empty() {
         return Err("Не указан каталог Antigravity.".to_string());
     }
-    {
+    let trimmed_for_status = trimmed.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || patcher::get_status(&trimmed_for_status))
+        .await
+        .map_err(|e| format!("Task error: {e}"))?;
+    if status.state != "not_found" {
         let mut guard = state
             .antigravity_dir
             .lock()
@@ -68,11 +66,9 @@ async fn set_antigravity_dir(
         if state.op_in_progress.load(Ordering::SeqCst) {
             return Err("Нельзя менять каталог Antigravity во время выполнения операции.".to_string());
         }
-        *guard = trimmed.clone();
+        *guard = trimmed;
     }
-    tauri::async_runtime::spawn_blocking(move || patcher::get_status(&trimmed))
-        .await
-        .map_err(|e| format!("Task error: {e}"))
+    Ok(status)
 }
 
 #[tauri::command]
@@ -192,254 +188,60 @@ async fn get_theme_hint(workshop_dir: Option<String>) -> system::ThemeHint {
 }
 
 #[tauri::command]
-async fn get_accounts_overview() -> Result<AccountsOverview, String> {
-    tauri::async_runtime::spawn_blocking(accounts_net::get_accounts_overview)
-        .await
-        .map_err(|e| format!("Task error: {e}"))?
-}
-
-#[tauri::command]
-async fn set_startup_mode(
-    mode: String,
-    primary_account_id: Option<String>,
-) -> Result<AccountsOverview, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        accounts_net::set_startup_mode(&mode, primary_account_id.as_deref())
-    })
-    .await
-    .map_err(|e| format!("Task error: {e}"))?
-}
-
-#[tauri::command]
-async fn rename_account(id: String, label: String) -> Result<AccountsOverview, String> {
-    tauri::async_runtime::spawn_blocking(move || accounts_net::rename_account(&id, &label))
-        .await
-        .map_err(|e| format!("Task error: {e}"))?
-}
-
-#[tauri::command]
-async fn set_account_proxy(
-    id: String,
-    proxy_mode: String,
-    proxy_url: String,
-    keep_existing_url: bool,
-) -> Result<AccountsOverview, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        accounts_net::set_account_proxy(&id, &proxy_mode, &proxy_url, keep_existing_url)
-    })
-    .await
-    .map_err(|e| format!("Task error: {e}"))?
-}
-
-#[tauri::command]
-async fn add_account(
-    label: String,
-    state: State<'_, AppState>,
-) -> Result<AccountsOverview, String> {
-    let op_guard = OpGuard::try_acquire(&state.op_in_progress)?;
-    let dir = state
-        .antigravity_dir
-        .lock()
-        .map_err(|_| "State lock poisoned".to_string())?
-        .clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = op_guard;
-        accounts_net::add_account(&dir, &label)
-    })
-    .await
-    .map_err(|e| format!("Task error: {e}"))?
-}
-
-#[tauri::command]
-async fn delete_account(
-    id: String,
-    purge_data: bool,
-    state: State<'_, AppState>,
-) -> Result<AccountsOverview, String> {
-    let op_guard = OpGuard::try_acquire(&state.op_in_progress)?;
-    let dir = state
-        .antigravity_dir
-        .lock()
-        .map_err(|_| "State lock poisoned".to_string())?
-        .clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = op_guard;
-        accounts_net::delete_account(&dir, &id, purge_data)
-    })
-    .await
-    .map_err(|e| format!("Task error: {e}"))?
-}
-
-#[tauri::command]
-async fn repair_account_isolation(
-    id: String,
-    state: State<'_, AppState>,
-) -> Result<AccountsOverview, String> {
-    let op_guard = OpGuard::try_acquire(&state.op_in_progress)?;
-    let dir = state
-        .antigravity_dir
-        .lock()
-        .map_err(|_| "State lock poisoned".to_string())?
-        .clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = op_guard;
-        accounts_net::repair_account_isolation(&dir, &id)
-    })
-    .await
-    .map_err(|e| format!("Task error: {e}"))?
-}
-
-#[tauri::command]
-async fn set_default_isolation(
-    enabled: bool,
-    purge_data: bool,
-    state: State<'_, AppState>,
-) -> Result<AccountsOverview, String> {
-    let op_guard = OpGuard::try_acquire(&state.op_in_progress)?;
-    let dir = state
-        .antigravity_dir
-        .lock()
-        .map_err(|_| "State lock poisoned".to_string())?
-        .clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = op_guard;
-        accounts_net::set_default_isolation(&dir, enabled, purge_data)
-    })
-    .await
-    .map_err(|e| format!("Task error: {e}"))?
-}
-
-#[tauri::command]
-async fn grant_account_folder(
-    id: String,
-    folder: String,
+async fn relaunch_as_admin(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let op_guard = OpGuard::try_acquire(&state.op_in_progress)?;
-    let dir = state
-        .antigravity_dir
-        .lock()
-        .map_err(|_| "State lock poisoned".to_string())?
-        .clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = op_guard;
-        accounts_net::grant_account_folder(&dir, &id, &folder)
-    })
-    .await
-    .map_err(|e| format!("Task error: {e}"))?
-}
-
-#[tauri::command]
-async fn get_network_overview() -> Result<NetworkOverview, String> {
-    tauri::async_runtime::spawn_blocking(accounts_net::get_network_overview)
-        .await
-        .map_err(|e| format!("Task error: {e}"))?
-}
-
-#[tauri::command]
-async fn save_network_settings(req: SaveNetworkRequest) -> Result<NetworkOverview, String> {
-    tauri::async_runtime::spawn_blocking(move || accounts_net::save_network_settings(&req))
-        .await
-        .map_err(|e| format!("Task error: {e}"))?
-}
-
-#[tauri::command]
-async fn test_network_route(
-    req: TestNetworkRequest,
-    state: State<'_, AppState>,
-) -> Result<NetworkTestResult, String> {
-    let dir = state
-        .antigravity_dir
-        .lock()
-        .map_err(|_| "State lock poisoned".to_string())?
-        .clone();
-    tauri::async_runtime::spawn_blocking(move || accounts_net::test_network_route(&dir, &req))
-        .await
-        .map_err(|e| format!("Task error: {e}"))?
-}
-
-#[tauri::command]
-async fn verify_standalone_bypass(
-    network_config: Option<SaveNetworkRequest>,
-    state: State<'_, AppState>,
-) -> Result<StandaloneVerifyResult, String> {
-    let dir = state
-        .antigravity_dir
-        .lock()
-        .map_err(|_| "State lock poisoned".to_string())?
-        .clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        accounts_net::verify_standalone_bypass(&dir, network_config.as_ref())
-    })
-    .await
-    .map_err(|e| format!("Task error: {e}"))?
-}
-
-#[tauri::command]
-async fn set_auto_patch(
-    enabled: bool,
-    state: State<'_, AppState>,
-) -> Result<PatcherStatus, String> {
-    let dir = state
-        .antigravity_dir
-        .lock()
-        .map_err(|_| "State lock poisoned".to_string())?
-        .clone();
-    tauri::async_runtime::spawn_blocking(move || patcher::set_auto_patch_enabled(&dir, enabled))
-        .await
-        .map_err(|e| format!("Task error: {e}"))?
-}
-
-#[tauri::command]
-async fn run_auto_patch_now(
-    window: Window,
-    state: State<'_, AppState>,
-) -> Result<AutoPatchResult, String> {
-    let op_guard = OpGuard::try_acquire(&state.op_in_progress)?;
-    let dir = state
-        .antigravity_dir
-        .lock()
-        .map_err(|_| "State lock poisoned".to_string())?
-        .clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = op_guard;
-        patcher::check_and_run_auto_patch(&dir, std::time::Duration::from_millis(800), false, |stage, percent, level| {
-            let _ = window.emit(
-                "patch-progress",
-                ProgressEvent {
-                    stage: stage.to_string(),
-                    percent,
-                    level: level.to_string(),
-                },
-            );
-        })
-    })
-    .await
-    .map_err(|e| format!("Task error: {e}"))?
-}
-
-#[tauri::command]
-async fn patch_integration_binary(
-    binary_path: String,
-    enable: bool,
-    state: State<'_, AppState>,
-) -> Result<String, String> {
     let _op_guard = OpGuard::try_acquire(&state.op_in_progress)?;
+    let dir = state
+        .antigravity_dir
+        .lock()
+        .map_err(|_| "State lock poisoned".to_string())?
+        .clone();
+    tauri::async_runtime::spawn_blocking(move || system::relaunch_as_admin(&dir))
+        .await
+        .map_err(|e| format!("Task error: {e}"))??;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+async fn load_patcher_ui_settings() -> patcher::PatcherUiSettings {
+    tauri::async_runtime::spawn_blocking(patcher::load_patcher_ui_settings)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn save_patcher_ui_settings(
+    settings: patcher::PatcherUiSettings,
+) -> Result<patcher::PatcherUiSettings, String> {
+    tauri::async_runtime::spawn_blocking(move || patcher::save_patcher_ui_settings(settings))
+        .await
+        .map_err(|e| format!("Task error: {e}"))?
+}
+
+#[tauri::command]
+async fn get_presets_dir() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        patcher::resolve_presets_dir().map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("Task error: {e}"))?
+}
+
+#[tauri::command]
+async fn export_settings_bundle(target_path: String, kind: Option<String>) -> Result<String, String> {
+    let trimmed = target_path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Не указан путь сохранения настроек.".to_string());
+    }
+    let is_theme = matches!(kind.as_deref(), Some("theme"));
     tauri::async_runtime::spawn_blocking(move || {
-        let p = Path::new(binary_path.trim());
-        if enable {
-            match binary_patch::patch_binary(p, true, true)? {
-                binary_patch::BinaryPatchOutcome::Repatched { field_count, proxy_count } => {
-                    Ok(format!("patched:{field_count}:{proxy_count}"))
-                }
-                binary_patch::BinaryPatchOutcome::AlreadyPatched => Ok("already_patched".to_string()),
-                binary_patch::BinaryPatchOutcome::SignatureMissing => {
-                    Err("Сигнатура обхода не найдена в выбранном бинарнике.".to_string())
-                }
-            }
+        if is_theme {
+            patcher::export_theme_bundle(Path::new(&trimmed))
         } else {
-            let rev = binary_patch::unpatch_binary(p)?;
-            Ok(format!("unpatched:{}:{}", rev.reverted_fields, rev.reverted_proxy))
+            patcher::export_settings_bundle(Path::new(&trimmed))
         }
     })
     .await
@@ -447,109 +249,238 @@ async fn patch_integration_binary(
 }
 
 #[tauri::command]
-async fn cleanup_unlocker_conflict() -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(binary_patch::cleanup_external_unlocker)
+async fn import_settings_bundle(source_path: String) -> Result<String, String> {
+    let trimmed = source_path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Не указан путь файла настроек.".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || patcher::import_settings_bundle(Path::new(&trimmed)))
         .await
         .map_err(|e| format!("Task error: {e}"))?
 }
 
 #[tauri::command]
-async fn full_deactivate(
-    revert_asar: bool,
-    clean_external: bool,
-    window: Window,
-    state: State<'_, AppState>,
-) -> Result<Vec<String>, String> {
-    let op_guard = OpGuard::try_acquire(&state.op_in_progress)?;
+async fn check_for_updates() -> patcher::UpdateCheckResult {
+    tauri::async_runtime::spawn_blocking(patcher::check_github_latest_release)
+        .await
+        .unwrap_or_else(|e| patcher::UpdateCheckResult {
+            status: "offline".to_string(),
+            current_version: env!("CARGO_PKG_VERSION").to_string(),
+            latest_version: None,
+            has_update: false,
+            release_url: patcher::GITHUB_RELEASES_PAGE_URL.to_string(),
+            release_notes: None,
+            checked_at: chrono::Utc::now().to_rfc3339(),
+            error: Some(format!("Task error: {e}")),
+        })
+}
+
+#[tauri::command]
+async fn open_release_url(url: String) -> Result<(), String> {
+    let clean = patcher::sanitize_release_url(Some(&url));
+    tauri::async_runtime::spawn_blocking(move || system::open_external_https_url(&clean))
+        .await
+        .map_err(|e| format!("Task error: {e}"))?
+}
+
+#[tauri::command]
+async fn get_profiles_overview(state: State<'_, AppState>) -> Result<bundles::ProfilesOverview, String> {
     let dir = state
         .antigravity_dir
         .lock()
         .map_err(|_| "State lock poisoned".to_string())?
         .clone();
+    tauri::async_runtime::spawn_blocking(move || bundles::get_profiles_overview(&dir))
+        .await
+        .map_err(|e| format!("Task error: {e}"))
+}
+
+#[tauri::command]
+async fn sync_shared_vault_offline(
+    state: State<'_, AppState>,
+    target_profile_ids: Vec<String>,
+    force: Option<bool>,
+) -> Result<bundles::SyncOfflineResult, String> {
+    let _guard = OpGuard::try_acquire(&state.op_in_progress)?;
+    let dir = state
+        .antigravity_dir
+        .lock()
+        .map_err(|_| "State lock poisoned".to_string())?
+        .clone();
+    let force_sync = force.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = op_guard;
-        accounts_net::full_deactivate(&dir, revert_asar, clean_external, |stage, percent, level| {
-            let _ = window.emit(
-                "patch-progress",
-                ProgressEvent {
-                    stage: stage.to_string(),
-                    percent,
-                    level: level.to_string(),
-                },
-            );
-        })
+        bundles::sync_shared_vault_offline(&dir, target_profile_ids, force_sync)
     })
     .await
     .map_err(|e| format!("Task error: {e}"))?
+}
+
+#[tauri::command]
+async fn export_agy_bundle(
+    state: State<'_, AppState>,
+    target_path: String,
+    options: bundles::BundleExportOptions,
+) -> Result<String, String> {
+    let _guard = OpGuard::try_acquire(&state.op_in_progress)?;
+    let trimmed = target_path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Не указан путь сохранения архива настроек.".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        bundles::export_agy_bundle(Path::new(&trimmed), options)
+    })
+    .await
+    .map_err(|e| format!("Task error: {e}"))?
+}
+
+#[tauri::command]
+async fn inspect_agy_bundle(source_path: String) -> Result<bundles::BundleInspectReport, String> {
+    let trimmed = source_path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Не указан путь к архиву настроек.".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        bundles::inspect_agy_bundle(Path::new(&trimmed))
+    })
+    .await
+    .map_err(|e| format!("Task error: {e}"))?
+}
+
+#[tauri::command]
+async fn import_agy_bundle(
+    state: State<'_, AppState>,
+    options: bundles::BundleImportOptions,
+) -> Result<bundles::BundleImportResult, String> {
+    let _guard = OpGuard::try_acquire(&state.op_in_progress)?;
+    let dir = state
+        .antigravity_dir
+        .lock()
+        .map_err(|_| "State lock poisoned".to_string())?
+        .clone();
+    tauri::async_runtime::spawn_blocking(move || bundles::import_agy_bundle(&dir, options))
+        .await
+        .map_err(|e| format!("Task error: {e}"))?
+}
+
+#[tauri::command]
+async fn open_user_config_dir() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let dir = patcher::resolve_active_config_dir()?;
+        system::create_dir_all_for_sudo(&dir)
+            .map_err(|e| format!("Не удалось открыть папку user_config: {e}"))?;
+        system::open_folder_in_file_manager(&dir)?;
+        Ok(dir.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("Task error: {e}"))?
+}
+
+#[tauri::command]
+async fn open_dev_dumps_dir() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let dir = patcher::resolve_dev_dumps_dir()?;
+        system::open_folder_in_file_manager(&dir)?;
+        Ok(dir.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("Task error: {e}"))?
+}
+
+#[tauri::command]
+async fn collect_ai_dev_report(
+    ui_logs: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let dir = state
+        .antigravity_dir
+        .lock()
+        .map_err(|_| "State lock poisoned".to_string())?
+        .clone();
+    tauri::async_runtime::spawn_blocking(move || patcher::collect_ai_dev_report(&dir, &ui_logs))
+        .await
+        .map_err(|e| format!("Task error: {e}"))?
+}
+
+fn parse_cli_ag_dir() -> Option<String> {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if let Some(rest) = arg.strip_prefix("--ag-dir=") {
+            let trimmed = rest.trim().trim_matches('"');
+            if !trimmed.is_empty() && system::is_valid_antigravity_dir(Path::new(trimmed)) {
+                return Some(trimmed.to_string());
+            }
+        } else if arg == "--ag-dir" {
+            if let Some(next_val) = args.next() {
+                let trimmed = next_val.trim().trim_matches('"');
+                if !trimmed.is_empty() && system::is_valid_antigravity_dir(Path::new(trimmed)) {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_cli_ag_config_dir() -> Option<std::path::PathBuf> {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let raw = if let Some(rest) = arg.strip_prefix("--ag-config-dir=") {
+            Some(rest.to_string())
+        } else if arg == "--ag-config-dir" {
+            args.next()
+        } else {
+            None
+        };
+        if let Some(val) = raw {
+            let trimmed = val.trim().trim_matches('"');
+            if !trimmed.is_empty() {
+                let p = std::path::PathBuf::from(trimmed);
+                if p.is_absolute()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| n.eq_ignore_ascii_case("antigravity"))
+                        .unwrap_or(false)
+                {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let detected = system::find_antigravity_dir();
-
-    if std::env::args().any(|a| a == "--auto-patch") {
-        let dir = if !detected.is_empty() {
-            detected
-        } else {
-            patcher::read_patch_state().antigravity_path
-        };
-        if !dir.is_empty() {
-            let _ = patcher::check_and_run_auto_patch(
-                &dir,
-                std::time::Duration::from_millis(1500),
-                true,
-                |_, _, _| {},
-            );
-        }
-        return;
+    if let Some(cfg_dir) = parse_cli_ag_config_dir() {
+        system::set_antigravity_config_dir_override(cfg_dir);
     }
-
-    let op_flag = Arc::new(AtomicBool::new(false));
-    let watcher_flag = Arc::clone(&op_flag);
+    let detected = parse_cli_ag_dir().unwrap_or_else(system::find_antigravity_dir);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             antigravity_dir: Mutex::new(detected),
-            op_in_progress: op_flag,
+            op_in_progress: Arc::new(AtomicBool::new(false)),
         })
-        .setup(move |app| {
-            let handle = app.handle().clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_secs(18));
-                if watcher_flag
-                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_ok()
-                {
-                    let dir = handle
-                        .state::<AppState>()
-                        .antigravity_dir
-                        .lock()
-                        .map(|g| g.clone())
-                        .unwrap_or_default();
-                    let res = patcher::check_and_run_auto_patch(
-                        &dir,
-                        std::time::Duration::from_millis(1500),
-                        true,
-                        |stage, percent, level| {
-                            let _ = handle.emit(
-                                "patch-progress",
-                                ProgressEvent {
-                                    stage: stage.to_string(),
-                                    percent,
-                                    level: level.to_string(),
-                                },
-                            );
-                        },
-                    );
-                    watcher_flag.store(false, Ordering::SeqCst);
-                    if let Ok(auto_res) = res {
-                        if auto_res.ran && !auto_res.message.is_empty() {
-                            let _ = handle.emit("auto-patch-event", auto_res);
+        .setup(|app| {
+            if let Some(win) = app.get_webview_window("main") {
+                if let Ok(Some(mon)) = win.current_monitor() {
+                    let scale = mon.scale_factor();
+                    let wa = mon.work_area();
+                    let wa_w = (wa.size.width as f64) / scale;
+                    let wa_h = (wa.size.height as f64) / scale;
+                    if let Ok(cur) = win.outer_size() {
+                        let cur_w = (cur.width as f64) / scale;
+                        let cur_h = (cur.height as f64) / scale;
+                        let target_w = cur_w.min((wa_w - 32.0).max(480.0));
+                        let target_h = cur_h.min((wa_h - 32.0).max(460.0));
+                        if (target_w - cur_w).abs() > 1.0 || (target_h - cur_h).abs() > 1.0 {
+                            let _ = win.set_size(tauri::LogicalSize::new(target_w, target_h));
+                            let _ = win.center();
                         }
                     }
                 }
-            });
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -570,24 +501,22 @@ pub fn run() {
             launch_antigravity,
             open_custom_wallpapers,
             get_theme_hint,
-            get_accounts_overview,
-            set_startup_mode,
-            rename_account,
-            set_account_proxy,
-            add_account,
-            delete_account,
-            repair_account_isolation,
-            set_default_isolation,
-            grant_account_folder,
-            get_network_overview,
-            save_network_settings,
-            test_network_route,
-            verify_standalone_bypass,
-            set_auto_patch,
-            run_auto_patch_now,
-            patch_integration_binary,
-            cleanup_unlocker_conflict,
-            full_deactivate,
+            relaunch_as_admin,
+            load_patcher_ui_settings,
+            save_patcher_ui_settings,
+            get_presets_dir,
+            export_settings_bundle,
+            import_settings_bundle,
+            open_user_config_dir,
+            open_dev_dumps_dir,
+            collect_ai_dev_report,
+            check_for_updates,
+            open_release_url,
+            get_profiles_overview,
+            sync_shared_vault_offline,
+            export_agy_bundle,
+            inspect_agy_bundle,
+            import_agy_bundle,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Ave Maria Patcher");

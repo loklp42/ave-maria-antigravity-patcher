@@ -1,0 +1,118 @@
+/* ===== 7. Built-in Browser Viewport Hole & Chrome Styling ===== */
+/* Keep [data-browser-hole] and its non-chat enclosing pane containers 100% transparent so WebContentsView shines through when demoted (e.g. while agent is working), with zero :has() pane invalidation */
+html[data-agy-theme-mode] body[data-agy-theme] [data-browser-hole][data-browser-hole][data-browser-hole],
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-hole-active="1"][data-browser-hole][data-browser-hole],
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-hole-anc="1"][data-agy-browser-hole-anc="1"][data-agy-browser-hole-anc="1"] {
+    background-color: transparent !important;
+    background-image: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
+}
+
+/* Built-in browser header strip, tab strip, navigation buttons, and URL omnibox pill */
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-chrome="1"][data-agy-browser-chrome="1"],
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar]:not([data-agy-browser-chrome="1"] [data-agy-browser-bar]) {
+    background-color: var(--agy-surface-sidebar) !important;
+    background-image: none !important;
+    backdrop-filter: blur(var(--agy-panel-blur, 20px)) !important;
+    -webkit-backdrop-filter: blur(var(--agy-panel-blur, 20px)) !important;
+    border-bottom: 1px solid var(--agy-divider) !important;
+    color: var(--agy-fg) !important;
+    box-shadow: none !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-chrome="1"] [data-agy-browser-bar] {
+    background-color: transparent !important;
+    background-image: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-chrome="1"] [data-agy-browser-bar="tabs"] {
+    border-bottom: 1px solid var(--agy-divider) !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] :is(div, nav, header, form, section):not([data-agy-browser-tab]):not([data-agy-browser-omnibox="1"]):not([role="tab"]):not([role="menu"]):not([role="listbox"]) {
+    background-color: transparent !important;
+    background-image: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] [data-agy-browser-tab="inactive"] {
+    background-color: transparent !important;
+    background-image: none !important;
+    border: 1px solid transparent !important;
+    border-radius: var(--agy-radius-sm) !important;
+    color: var(--agy-fg-muted) !important;
+    box-shadow: none !important;
+    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] [data-agy-browser-tab="inactive"]:hover {
+    background-color: var(--agy-hover-bg) !important;
+    color: var(--agy-fg) !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] [data-agy-browser-tab="active"] {
+    background-color: rgba(var(--agy-accent-rgb), 0.19) !important;
+    background-image: none !important;
+    border: 1px solid rgba(var(--agy-accent-rgb), 0.46) !important;
+    border-radius: var(--agy-radius-sm) !important;
+    color: var(--agy-on-tinted-accent, var(--agy-fg)) !important;
+    box-shadow: none !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] [data-agy-browser-tab] :is(span, div, p) {
+    color: inherit !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] [data-agy-browser-omnibox="1"][data-agy-browser-omnibox="1"] {
+    background-color: var(--agy-subtle-bg) !important;
+    background-image: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    border: 1px solid var(--agy-border) !important;
+    border-radius: var(--agy-radius-sm) !important;
+    color: var(--agy-fg) !important;
+    box-shadow: none !important;
+    transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] [data-agy-browser-omnibox="1"][data-agy-browser-omnibox="1"]:hover {
+    background-color: var(--agy-hover-bg) !important;
+    border-color: var(--agy-border-strong) !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] [data-agy-browser-omnibox="1"][data-agy-browser-omnibox="1"]:focus-within {
+    background-color: var(--agy-card-bg) !important;
+    border-color: rgba(var(--agy-accent-rgb), 0.60) !important;
+    box-shadow: 0 0 0 2px rgba(var(--agy-accent-rgb), 0.16) !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] [data-agy-browser-omnibox="1"] :is(input, [role="textbox"], div, span, button) {
+    background-color: transparent !important;
+    background-image: none !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    color: var(--agy-fg) !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] [data-agy-browser-omnibox="1"] input::placeholder {
+    color: var(--agy-fg-subtle) !important;
+    opacity: 1 !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] :is(button, a, [role="button"]):not([data-agy-browser-tab]):not([data-agy-browser-omnibox="1"]):not([data-agy-browser-omnibox="1"] *) {
+    background-color: transparent !important;
+    border-color: transparent !important;
+    border-radius: calc(var(--agy-radius-sm) * 0.85) !important;
+    color: var(--agy-fg-muted) !important;
+    box-shadow: none !important;
+    transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] :is(button, a, [role="button"]):not([data-agy-browser-tab]):not([data-agy-browser-omnibox="1"]):not([data-agy-browser-omnibox="1"] *):not(:disabled):not([aria-disabled="true"]):hover {
+    background-color: var(--agy-hover-bg) !important;
+    color: var(--agy-fg) !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] :is(button, [role="button"]):is([aria-pressed="true"], [data-pressed], [data-state="on"]):not([data-agy-browser-tab]):not([data-agy-browser-omnibox="1"]) {
+    background-color: rgba(var(--agy-accent-rgb), 0.22) !important;
+    border: 1px solid rgba(var(--agy-accent-rgb), 0.46) !important;
+    color: var(--agy-accent-text, var(--agy-fg)) !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] :is(button, [role="button"]):is(:disabled, [aria-disabled="true"]) {
+    opacity: 0.42 !important;
+}
+html[data-agy-contrast="high"] body[data-agy-theme] [data-agy-browser-bar] [data-agy-browser-omnibox="1"][data-agy-browser-omnibox="1"] {
+    border-color: var(--agy-border-strong) !important;
+}

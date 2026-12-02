@@ -1,0 +1,359 @@
+{
+  "schemaVersion": 1,
+  "description": "Declarative expectedCount=1 host anchors for 11 Antigravity dist/*.js files (9 required + 2 defensive teardown guards).",
+  "files": [
+    {
+      "target": "dist/paths.js",
+      "required": true,
+      "hooks": [
+        {
+          "id": "paths-bind-and-reexports",
+          "mode": "insert_after",
+          "anchor": "const constants_1 = require(\"./constants\");",
+          "expectedCount": 1,
+          "code": "\nconst _agySchemeAndIpc = require('./agy/host/schemeAndIpc');\n_agySchemeAndIpc.bindPathsHost({ app: electron_1.app, constants: constants_1, getAppDataDirName });\nexports.getActiveProfileName = _agySchemeAndIpc.getActiveProfileName;\nexports.setActiveProfileName = _agySchemeAndIpc.setActiveProfileName;\nexports.invalidateDefaultIsolationCache = _agySchemeAndIpc.invalidateDefaultIsolationCache;\nexports.isDefaultProfileIsolated = _agySchemeAndIpc.isDefaultProfileIsolated;\nexports.setDefaultProfileIsolated = _agySchemeAndIpc.setDefaultProfileIsolated;\nexports.getDefaultProfileIsolationMode = _agySchemeAndIpc.getDefaultProfileIsolationMode;\nexports.getGeminiDirForProfile = _agySchemeAndIpc.getGeminiDirForProfile;\nexports.getAppDataDirForProfile = _agySchemeAndIpc.getAppDataDirForProfile;\nexports.getSharedConfigDir = _agySchemeAndIpc.getSharedConfigDir;\nexports.isGeminiProfileReady = _agySchemeAndIpc.isGeminiProfileReady;\nexports.getOverrideIdeName = _agySchemeAndIpc.getOverrideIdeName;\nexports.getGeminiDir = _agySchemeAndIpc.getGeminiDir;\nexports.resetPathsStateForTest = _agySchemeAndIpc.resetPathsStateForTest;"
+        },
+        {
+          "id": "paths-gemini-dir",
+          "mode": "replace",
+          "anchor": "function getAppDataDir() {\n    return path_1.default.join(os_1.default.homedir(), '.gemini', getAppDataDirName());\n}",
+          "expectedCount": 1,
+          "code": "function getAppDataDir() {\n    return path_1.default.join(_agySchemeAndIpc.getGeminiDir(), getAppDataDirName());\n}"
+        },
+        {
+          "id": "paths-ls-log-path",
+          "mode": "replace",
+          "anchor": "function getLsLogPath() {\n    return path_1.default.join(electron_1.app.getPath('logs'), constants_1.LS_LOG_FILE_NAME);\n}",
+          "expectedCount": 1,
+          "code": "function getLsLogPath(profileId) {\n    return _agySchemeAndIpc.getLsLogPath(profileId);\n}"
+        }
+      ]
+    },
+    {
+      "target": "dist/utils.js",
+      "required": true,
+      "hooks": [
+        {
+          "id": "utils-export-wrappers",
+          "mode": "insert_after",
+          "anchor": "const customWindowControls_1 = require(\"./customWindowControls\");",
+          "expectedCount": 1,
+          "code": "\nconst _agyWindowRegistry = require('./agy/host/windowRegistry');\nexports.isTabHostWindow = _agyWindowRegistry.isTabHostWindow;\nexports.getTabBarHeightForWindow = _agyWindowRegistry.getTabBarHeightForWindow;\nexports.setTabBarHeightForWindow = _agyWindowRegistry.setTabBarHeightForWindow;\nexports.registerTabHostWindow = _agyWindowRegistry.registerTabHostWindow;\nexports.setActiveHubViewForWindow = _agyWindowRegistry.setActiveHubViewForWindow;\nexports.registerAccountTabWebContents = _agyWindowRegistry.registerAccountTabWebContents;\nexports.unregisterWindowWebContents = _agyWindowRegistry.unregisterWindowWebContents;\nexports.isRegisteredAccountTabWebContents = _agyWindowRegistry.isRegisteredAccountTabWebContents;\nexports.getAllHubWebContents = _agyWindowRegistry.getAllHubWebContents;"
+        },
+        {
+          "id": "utils-bind-state",
+          "mode": "insert_after",
+          "anchor": "const lastFocusOf = new WeakMap();\nlet focusCount = 0;",
+          "expectedCount": 1,
+          "code": "\n_agyWindowRegistry.bindUtilsState({\n    hubWindows,\n    hubViewByWindow,\n    hubCurtainViewByWindow,\n    hubCurtainColorByWindow,\n    hubSurfaceTransparentByWindow,\n    windowByWebContents,\n    windowByWebContentsId,\n    getHubWebContents,\n    getHubCurtainColor,\n    registerWindowWebContents,\n    notifyHubFocusChange,\n    onFocus: (win) => lastFocusOf.set(win, ++focusCount),\n});"
+        },
+        {
+          "id": "utils-surface-transparency",
+          "mode": "replace",
+          "anchor": "function setHubSurfaceTransparent(win, transparent) {\n    if (!win || typeof win !== 'object') {\n        return;\n    }\n    const hubView = hubViewByWindow.get(win);\n    if (!hubView ||\n        hubView.webContents?.isDestroyed?.() ||\n        hubSurfaceTransparentByWindow.get(win) === transparent) {\n        return;\n    }\n    hubSurfaceTransparentByWindow.set(win, transparent);\n    hubView.setBackgroundColor?.(transparent ? '#00000000' : getHubCurtainColor(win));\n}\n/** Returns whether `hubWcv` is currently see-through (see `setHubSurfaceTransparent`). */\nfunction isHubSurfaceTransparent(win) {\n    return Boolean(win && typeof win === 'object' && hubSurfaceTransparentByWindow.get(win));\n}",
+          "expectedCount": 1,
+          "code": "function setHubSurfaceTransparent(win, transparent) {\n    _agyWindowRegistry.setHubSurfaceTransparentForWindow(win, transparent, {\n        hubViewByWindow,\n        hubSurfaceTransparentByWindow,\n        getHubCurtainColor,\n    });\n}\n/** Returns whether `hubWcv` is currently see-through (see `setHubSurfaceTransparent`). */\nfunction isHubSurfaceTransparent(win) {\n    return _agyWindowRegistry.isHubSurfaceTransparentForWindow(win, hubViewByWindow, hubSurfaceTransparentByWindow);\n}"
+        },
+        {
+          "id": "utils-local-hub-top-frame",
+          "mode": "replace",
+          "anchor": "        getLocalHubWindows().some((w) => getHubWebContents(w) === s));",
+          "expectedCount": 1,
+          "code": "        getLocalHubWindows().some((w) => _agyWindowRegistry.windowHasHubOrAccountTabWebContents(w, s, getHubWebContents)));"
+        },
+        {
+          "id": "utils-transparent-titlebar-overlay",
+          "mode": "replace",
+          "anchor": "        titleBarOverlay: isMacOS() || customWindowControls\n            ? false\n            : {\n                color: backgroundColor,\n                symbolColor: foregroundColor,\n                height: windowState_1.DEFAULT_TITLE_BAR_OVERLAY_HEIGHT,\n            },",
+          "expectedCount": 1,
+          "code": "        titleBarOverlay: isMacOS() || customWindowControls\n            ? false\n            : {\n                color: '#00000000',\n                symbolColor: foregroundColor,\n                height: windowState_1.DEFAULT_TITLE_BAR_OVERLAY_HEIGHT,\n            },"
+        },
+        {
+          "id": "utils-attach-single-window-injector",
+          "mode": "insert_before",
+          "anchor": "    (0, previewViewers_1.registerPreviewViewer)(hubContents);",
+          "expectedCount": 1,
+          "code": "    _agyWindowRegistry.attachSingleWindowInjector(win, hubContents);\n"
+        }
+      ]
+    },
+    {
+      "target": "dist/customScheme.js",
+      "required": true,
+      "hooks": [
+        {
+          "id": "custom-scheme-session-exports",
+          "mode": "insert_after",
+          "anchor": "exports.extensionAuthorities = new Map();",
+          "expectedCount": 1,
+          "code": "\nconst _agySchemeAndIpc = require('./agy/host/schemeAndIpc');\nexports.isAllowedSidecarAuthorityUrl = _agySchemeAndIpc.isAllowedSidecarAuthorityUrl;\nexports.getExtensionAuthoritiesForSession = (targetSession) =>\n    _agySchemeAndIpc.getExtensionAuthoritiesForSession(targetSession, exports.extensionAuthorities);\nexports.setExtensionAuthoritiesForSession = (targetSession, authorities) =>\n    _agySchemeAndIpc.setExtensionAuthoritiesForSession(targetSession, authorities, exports.extensionAuthorities);\nexports.handlePluginProtocolRequestForSession = (targetSession, request) =>\n    _agySchemeAndIpc.handlePluginProtocolRequestForSession(targetSession, request, {\n        defaultAuthoritiesMap: exports.extensionAuthorities,\n        redirects: redirects_1,\n    });\nexports.registerCustomSchemeHandlersForSession = (targetSession) =>\n    _agySchemeAndIpc.registerCustomSchemeHandlersForSession(targetSession, {\n        defaultAuthoritiesMap: exports.extensionAuthorities,\n        redirects: redirects_1,\n        faviconScheme: faviconStore_1.FAVICON_SCHEME,\n        handleFaviconProtocolRequest,\n    });"
+        },
+        {
+          "id": "custom-scheme-register-wallpaper-protocol",
+          "mode": "insert_after",
+          "anchor": "function registerCustomSchemeHandlers() {",
+          "expectedCount": 1,
+          "code": "\n    _agySchemeAndIpc.registerWallpaperProtocol();"
+        },
+        {
+          "id": "custom-scheme-loopback-guard",
+          "mode": "replace",
+          "anchor": "        const originalHost = exports.extensionAuthorities.get(authority);\n        if (!originalHost) {\n            return new Response(null, { status: 404 });\n        }",
+          "expectedCount": 1,
+          "code": "        const originalHost = exports.extensionAuthorities.get(authority);\n        if (!originalHost || !_agySchemeAndIpc.isAllowedSidecarAuthorityUrl(originalHost)) {\n            return new Response(null, { status: 404 });\n        }"
+        }
+      ]
+    },
+    {
+      "target": "dist/ipcHandlers.js",
+      "required": true,
+      "hooks": [
+        {
+          "id": "ipc-require-scheme",
+          "mode": "insert_after",
+          "anchor": "const remoteWindowSecurity_1 = require(\"./remote/remoteWindowSecurity\");",
+          "expectedCount": 1,
+          "code": "\nconst _agySchemeAndIpc = require('./agy/host/schemeAndIpc');"
+        },
+        {
+          "id": "ipc-open-workspace-arg",
+          "mode": "replace",
+          "anchor": "    localOnly('dialog:open-workspace', async () => {",
+          "expectedCount": 1,
+          "code": "    localOnly('dialog:open-workspace', async (event) => {"
+        },
+        {
+          "id": "ipc-open-workspace-grant",
+          "mode": "replace",
+          "anchor": "        return mapPickedPath(result.filePaths[0]);",
+          "expectedCount": 1,
+          "code": "        return _agySchemeAndIpc.handleOpenWorkspaceGrant(event?.sender, mapPickedPath(result.filePaths[0]), (0, wsl_1.getActiveWslDistro)());"
+        },
+        {
+          "id": "ipc-open-workspaces-arg",
+          "mode": "replace",
+          "anchor": "    localOnly('dialog:open-workspaces', async () => {",
+          "expectedCount": 1,
+          "code": "    localOnly('dialog:open-workspaces', async (event) => {"
+        },
+        {
+          "id": "ipc-open-workspaces-grant",
+          "mode": "replace",
+          "anchor": "        return result.filePaths\n            .map(mapPickedPath)\n            .filter((p) => p !== undefined);",
+          "expectedCount": 1,
+          "code": "        return _agySchemeAndIpc.handleOpenWorkspacesGrant(event?.sender, result.filePaths.map(mapPickedPath).filter((p) => p !== undefined), (0, wsl_1.getActiveWslDistro)());"
+        },
+        {
+          "id": "ipc-notification-focus",
+          "mode": "insert_after",
+          "anchor": "        notification.on('click', () => {\n            // A remote payload goes only to the window that posted it (if open); a",
+          "expectedCount": 1,
+          "code": "\n            if (_agySchemeAndIpc.handleNotificationFocus(event?.sender, options?.payload, remote)) {\n                return;\n            }"
+        },
+        {
+          "id": "ipc-extensions-authorities-session",
+          "mode": "insert_before",
+          "anchor": "        customScheme_1.extensionAuthorities.clear();",
+          "expectedCount": 1,
+          "code": "        if (event?.sender?.session && event.sender.session !== electron_1.session.defaultSession) {\n            (0, customScheme_1.setExtensionAuthoritiesForSession)(event.sender.session, authorities);\n            return;\n        }\n"
+        },
+        {
+          "id": "ipc-agent-active-count",
+          "mode": "insert_before",
+          "anchor": "        (0, tray_1.updateTrayAgentCount)(count);",
+          "expectedCount": 1,
+          "code": "        if (_agySchemeAndIpc.handleAgentCountUpdate(event?.sender, count, tray_1.updateTrayAgentCount)) {\n            return;\n        }\n"
+        },
+        {
+          "id": "ipc-titlebar-overlay-host",
+          "mode": "insert_after",
+          "anchor": "        // The sender's own window: each window has its own overlay, and a theme\n        // change reaches every window's renderer, focused or not.\n        const win = windowForSender(event?.sender);",
+          "expectedCount": 1,
+          "code": "\n        if (_agySchemeAndIpc.handleTitleBarOverlayUpdate(win, options)) {\n            return;\n        }"
+        },
+        {
+          "id": "ipc-pin-uploads-root-sig",
+          "mode": "replace",
+          "anchor": "    const pinUploadsRoot = (conversationId) => {",
+          "expectedCount": 1,
+          "code": "    const pinUploadsRoot = (conversationId, sender) => {"
+        },
+        {
+          "id": "ipc-pin-uploads-root-dir",
+          "mode": "replace",
+          "anchor": "        let appDataDir = (0, paths_1.getAppDataDir)();",
+          "expectedCount": 1,
+          "code": "        let appDataDir = _agySchemeAndIpc.resolveProfileUploadsAppDataDir(sender, paths_1.getAppDataDir);"
+        },
+        {
+          "id": "ipc-file-chooser-uploads",
+          "mode": "replace",
+          "anchor": "            pinned.allowedUploadsDir = pinUploadsRoot(pinned.expectedConversationId);",
+          "expectedCount": 1,
+          "code": "            pinned.allowedUploadsDir = pinUploadsRoot(pinned.expectedConversationId, event?.sender);"
+        },
+        {
+          "id": "ipc-set-input-files-uploads",
+          "mode": "replace",
+          "anchor": "            allowedUploadsDir: pinUploadsRoot(request?.expectedConversationId),",
+          "expectedCount": 1,
+          "code": "            allowedUploadsDir: pinUploadsRoot(request?.expectedConversationId, event?.sender),"
+        },
+        {
+          "id": "ipc-resolve-upload-files-uploads",
+          "mode": "replace",
+          "anchor": "            uploadsRoot: pinUploadsRoot(req.expectedConversationId),",
+          "expectedCount": 1,
+          "code": "            uploadsRoot: pinUploadsRoot(req.expectedConversationId, event?.sender),"
+        }
+      ]
+    },
+    {
+      "target": "dist/wcvBrowserRegistry.js",
+      "required": true,
+      "hooks": [
+        {
+          "id": "wcv-bounds-tabbar-offset",
+          "mode": "replace",
+          "anchor": "        const round = (value) => typeof value === 'number' && Number.isFinite(value)\n            ? Math.round(value)\n            : 0;\n        const nextBounds = {\n            x: round(bounds.x),\n            y: round(bounds.y),\n            width: Math.max(0, round(bounds.width)),\n            height: Math.max(0, round(bounds.height)),\n        };",
+          "expectedCount": 1,
+          "code": "        const nextBounds = require('./agy/host/windowRegistry').adjustWcvBoundsForTabBar(entry, bounds);"
+        }
+      ]
+    },
+    {
+      "target": "dist/wcvIpcHandlers.js",
+      "required": true,
+      "hooks": [
+        {
+          "id": "wcv-ipc-authorized-mainframe",
+          "mode": "replace",
+          "anchor": "    const win = (0, utils_1.resolveHubWindowFromWebContents)(s);\n    const hub = win ? (0, utils_1.getHubWebContents)(win) : undefined;\n    return hub === s || (typeof s.id === 'number' && hub?.id === s.id);",
+          "expectedCount": 1,
+          "code": "    return require('./agy/host/windowRegistry').isAuthorizedWcvSender(s, utils_1.resolveHubWindowFromWebContents, utils_1.getHubWebContents);"
+        },
+        {
+          "id": "wcv-ipc-assert-caller",
+          "mode": "replace",
+          "anchor": "    const win = (0, utils_1.resolveHubWindowFromWebContents)(sender);\n    if (!win || (0, utils_1.getHubWebContents)(win) !== sender) {\n        throw new Error('Unauthorized WCV IPC window sender');\n    }",
+          "expectedCount": 1,
+          "code": "    const win = require('./agy/host/windowRegistry').assertAuthorizedWcvSenderWindow(sender, utils_1.resolveHubWindowFromWebContents, utils_1.getHubWebContents);"
+        }
+      ]
+    },
+    {
+      "target": "dist/storage.js",
+      "required": true,
+      "hooks": [
+        {
+          "id": "storage-broadcast-all-hubs",
+          "mode": "replace",
+          "anchor": "            for (const win of (0, utils_1.getHubWindows)()) {\n                const hubContents = (0, utils_1.getHubWebContents)(win);\n                if (hubContents && !hubContents.isDestroyed?.()) {\n                    // The update is saved: one window must not keep it from the others.\n                    try {\n                        const scoped = this.scope(win, changes);\n                        if (scoped && Object.keys(scoped).length > 0) {\n                            hubContents.send('storage:changed', scoped);\n                        }\n                    }\n                    catch (e) {\n                        console.error('Error sending storage changes to a window:', e);\n                    }\n                }\n            }",
+          "expectedCount": 1,
+          "code": "            require('./agy/host/windowRegistry').broadcastStorageChangesToHubWindows((0, utils_1.getHubWindows)(), changes, (win, ch) => this.scope(win, ch), utils_1.getHubWebContents);"
+        }
+      ]
+    },
+    {
+      "target": "dist/languageServer.js",
+      "required": true,
+      "hooks": [
+        {
+          "id": "ls-delegate-to-pool",
+          "mode": "insert_after",
+          "anchor": "const shellEnvReads = new loginShellEnvReads_1.LoginShellEnvReads(false);",
+          "expectedCount": 1,
+          "code": "\nconst _agyLsPool = require('./agy/host/lsPool');\n_agyLsPool.bindLsHostDeps({\n    electron: electron_1,\n    authBootstrap: authBootstrap_1,\n    paths: paths_1,\n    utils: utils_1,\n    wsl: wsl_1,\n    lsDefaults: lsDefaults_1,\n    loginShellEnvReads: shellEnvReads,\n    externalUrl: require('./externalUrl'),\n    lsBinary: exports.LS_BINARY,\n});\nexports.configureLanguageServerPool = _agyLsPool.configureLanguageServerPool;\nexports.ensureProfileServer = _agyLsPool.ensureProfileServer;\nexports.getProfileServerInfo = _agyLsPool.getProfileServerInfo;\nexports.setActiveProfileServer = _agyLsPool.setActiveProfileServer;\nexports.switchActiveProfileInPlace = _agyLsPool.switchActiveProfileInPlace;\nexports.stopProfileServer = _agyLsPool.stopProfileServer;\nexports.getRunningProfiles = _agyLsPool.getRunningProfiles;\nexports.consumeForceRootReload = _agyLsPool.consumeForceRootReload;\nexports.setupLocalCertTrustForSession = _agyLsPool.setupLocalCertTrustForSession;\nexports.mintBootstrapTokenForInstance = _agyLsPool.mintBootstrapTokenForInstance;\nexports.getLsProcess = _agyLsPool.getLsProcess;\nexports.clearLsProcess = _agyLsPool.clearLsProcess;\nexports.setIntentionalTermination = _agyLsPool.setIntentionalTermination;\nexports.startLanguageServer = _agyLsPool.startLanguageServer;\nexports.startAndMonitorLanguageServer = _agyLsPool.startAndMonitorLanguageServer;\nexports.killLanguageServer = _agyLsPool.killLanguageServer;\nexports.setupLocalCertTrust = _agyLsPool.setupLocalCertTrust;"
+        }
+      ]
+    },
+    {
+      "target": "dist/main.js",
+      "required": true,
+      "hooks": [
+        {
+          "id": "main-early-cli-profile-isolation",
+          "mode": "insert_before",
+          "anchor": "const gotTheLock = electron_1.app.requestSingleInstanceLock();",
+          "expectedCount": 1,
+          "code": "const _agyLifecycle = require('./agy/host/appLifecycle');\nconst _agyCliProfile = _agyLifecycle.applyEarlyCliProfileIsolation(electron_1.app, require('./paths'));\n_agyLifecycle.wireAppFocusAndPrivacyEvents(electron_1.app);\n"
+        },
+        {
+          "id": "main-handle-deep-link-oauth",
+          "mode": "insert_after",
+          "anchor": "    if ((0, signInReturn_1.isOAuthSuccessLink)(url, PROTOCOL)) {\n        void mendelFlagSync?.refresh();\n    }",
+          "expectedCount": 1,
+          "code": "\n    if (_agyLifecycle.handleSecondInstanceDeepLink(url, {\n        app: electron_1.app,\n        protocol: PROTOCOL,\n        isOAuthSuccessLink: signInReturn_1.isOAuthSuccessLink,\n        setPendingDeepLink: (v) => { pendingDeepLink = v; },\n    })) {\n        return;\n    }"
+        },
+        {
+          "id": "main-second-instance-focus",
+          "mode": "replace",
+          "anchor": "    if (!HEADLESS && hasStartedMainApplication) {\n        (0, utils_1.showOrCreateWindow)((0, languageServer_1.getLsPort)());\n        electron_1.app.focus({ steal: true });\n    }",
+          "expectedCount": 1,
+          "code": "    if (!HEADLESS && hasStartedMainApplication && (!url || !(0, signInReturn_1.isOAuthSuccessLink)(url, PROTOCOL))) {\n        if (!_agyLifecycle.handleSecondInstanceFocus()) {\n            (0, utils_1.showOrCreateWindow)((0, languageServer_1.getLsPort)());\n        }\n        electron_1.app.focus({ steal: true });\n    }"
+        },
+        {
+          "id": "main-cold-start-deep-link-account",
+          "mode": "replace",
+          "anchor": "        pendingDeepLink = deepLinkFromArg;",
+          "expectedCount": 1,
+          "code": "        pendingDeepLink = {\n            url: deepLinkFromArg,\n            accountId: _agyLifecycle.resolveColdStartDeepLinkAccountId({\n                headless: HEADLESS,\n                devUrl: DEV_URL,\n                cliProfile: _agyCliProfile,\n            }),\n        };"
+        },
+        {
+          "id": "main-deep-link-get-stored",
+          "mode": "replace",
+          "anchor": "    electron_1.ipcMain.handle('deep-link:get-stored', (event) => {\n        if ((0, remoteWindowSecurity_1.isRemoteContents)(event?.sender)) {\n            return null; // Deep links are for local windows only.\n        }\n        const link = pendingDeepLink;\n        pendingDeepLink = null; // Clear after read\n        return link;\n    });",
+          "expectedCount": 1,
+          "code": "    electron_1.ipcMain.handle('deep-link:get-stored', (event) => _agyLifecycle.resolveDeepLinkGetStored(event, {\n        getPendingDeepLink: () => pendingDeepLink,\n        setPendingDeepLink: (v) => { pendingDeepLink = v; },\n        isRemoteContents: remoteWindowSecurity_1.isRemoteContents,\n        isAuthorizedHubMainFrameEvent: require('./wcvIpcHandlers').isAuthorizedHubMainFrameEvent,\n    }));"
+        },
+        {
+          "id": "main-boot-tabbed-application",
+          "mode": "insert_before",
+          "anchor": "    let handle;\n    let lsExited = false;",
+          "expectedCount": 1,
+          "code": "    if (await _agyLifecycle.bootTabbedApplication({\n        app: electron_1.app,\n        Menu: electron_1.Menu,\n        constants: constants_1,\n        lsLogPath: require('./paths').getLsLogPath(),\n        electronLogFile: main_1.default.transports.file.getFile().path,\n        wslOptions,\n        hostBridgeServer,\n        storageManager,\n        computerUseOn,\n        registerComputerUse: computer_1.registerComputerUse,\n        mendelFlagSyncMod: mendelFlagSync_1,\n        browserViewerHandlerMod: browserViewerHandler_1,\n        captureWindowMod: captureWindow_1,\n        menuMod: menu_1,\n        trayMod: tray_1,\n        updaterMod: updater_1,\n        openStartupSshWindows,\n        cliProfile: _agyCliProfile,\n        pendingDeepLink,\n        plugins: [\n            require('./agy/plugins/wallpaperPlugin'),\n            require('./agy/plugins/mediaPlugin'),\n            require('./agy/plugins/extrasPlugin'),\n            require('./agy/plugins/i18nPlugin'),\n            require('./agy/plugins/accountsPlugin'),\n        ],\n        hostDeps: {\n            electron: electron_1,\n            constants: constants_1,\n            windowState: require('./windowState'),\n            utils: utils_1,\n            languageServer: languageServer_1,\n            authBootstrap: authBootstrap_1,\n            customScheme: customScheme_1,\n            externalUrl: require('./externalUrl'),\n            debugConsole: require('./debugConsole'),\n            keybindings: require('./keybindings'),\n            previewViewers: require('./computer/previewViewers'),\n            wsl: require('./wsl'),\n            mainActuator: mainClient_1,\n            paths: require('./paths'),\n            wcvBrowserRegistry: wcvBrowserRegistry_1,\n        },\n        settingsService,\n        isQuitting: () => isQuitting,\n        getBrowserViewerRegistered: () => browserViewerRegistered,\n        setBrowserViewerRegistered: (v) => { browserViewerRegistered = v; },\n        getBrowserViewerStorageSub: () => browserViewerStorageSub,\n        setBrowserViewerStorageSub: (v) => { browserViewerStorageSub = v; },\n        getMendelFlagSync: () => mendelFlagSync,\n        setMendelFlagSync: (v) => { mendelFlagSync = v; },\n        setHasStarted: (v) => { hasStartedMainApplication = v; },\n    })) {\n        return;\n    }\n"
+        },
+        {
+          "id": "main-before-quit-cleanup",
+          "mode": "replace",
+          "anchor": "        browserViewerRegistered = false;\n        mendelFlagSync?.dispose();\n        void (0, browserViewerHandler_1.resetBrowserViewerSessions)();",
+          "expectedCount": 1,
+          "code": "        const _agyWasBvReg = browserViewerRegistered;\n        browserViewerRegistered = false;\n        mendelFlagSync?.dispose();\n        void (0, browserViewerHandler_1.resetBrowserViewerSessions)();\n        await Promise.race([\n            Promise.all([\n                (0, computer_1.unregisterComputerUse)().catch(() => {}),\n                (0, browserEngine_1.closeAllBrowserSessions)().catch(() => {}),\n            ]),\n            new Promise((r) => setTimeout(r, 2000)),\n        ]);\n        await _agyLifecycle.handleBeforeQuitCleanup({\n            electron: electron_1,\n            utils: utils_1,\n            windowState: require('./windowState'),\n            captureWindow: captureWindow_1,\n            sshWindows,\n            remoteManager,\n            mainClient: mainClient_1,\n            lsPoolMod: languageServer_1,\n            session: electron_1.session,\n            hostBridgeServer,\n            browserViewerHandler: browserViewerHandler_1,\n            browserViewerRegistered: _agyWasBvReg,\n        });\n        electron_1.app.quit();\n        return;"
+        },
+        {
+          "id": "main-activate-tabbed-focus",
+          "mode": "insert_before",
+          "anchor": "    if (!HEADLESS && (0, utils_1.getHubWindows)().length === 0) {",
+          "expectedCount": 1,
+          "code": "    if (!HEADLESS && _agyLifecycle.handleSecondInstanceFocus()) {\n        return;\n    }\n"
+        }
+      ]
+    },
+    {
+      "target": "dist/keybindings.js",
+      "required": false,
+      "hooks": [
+        {
+          "id": "keybindings-safe-detach",
+          "mode": "replace",
+          "anchor": "    win.once?.('closed', () => {\n        hubContents?.off?.('before-input-event', handleBeforeInput);\n    });",
+          "expectedCount": 1,
+          "code": "    win.once?.('closed', () => {\n        require('./agy/host/windowRegistry').safeDetachKeybindings(hubContents, handleBeforeInput);\n    });"
+        }
+      ]
+    },
+    {
+      "target": "dist/windowState.js",
+      "required": false,
+      "hooks": [
+        {
+          "id": "window-state-safe-dispose",
+          "mode": "replace",
+          "anchor": "    const dispose = () => {\n        clearTimer();\n        win.off?.('resize', scheduleSave);\n        win.off?.('move', scheduleSave);\n        win.off?.('maximize', scheduleSave);\n        win.off?.('unmaximize', scheduleSave);\n        win.off?.('enter-full-screen', scheduleSave);\n        win.off?.('leave-full-screen', scheduleSave);\n        win.off?.('close', handleClose);\n        win.off?.('closed', dispose);\n        if (activeTrackers.get(win) === tracker) {\n            activeTrackers.delete(win);\n        }\n    };",
+          "expectedCount": 1,
+          "code": "    const dispose = () => {\n        clearTimer();\n        require('./agy/host/windowRegistry').safeDisposeWindowState(win, { scheduleSave, handleClose, dispose });\n        if (activeTrackers.get(win) === tracker) {\n            activeTrackers.delete(win);\n        }\n    };"
+        }
+      ]
+    }
+  ]
+}

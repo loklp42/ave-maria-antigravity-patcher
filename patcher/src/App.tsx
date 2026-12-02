@@ -3,31 +3,23 @@ import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { ProfilesBundlesTab } from "./components/ProfilesBundlesTab";
 import { STRINGS, type BackdropMode, type UiLang } from "./i18n";
-import { AccountsTab } from "./AccountsTab";
-import { BypassNetworkTab } from "./NetworkTab";
 import type {
-  AccountsOverview,
-  AutoPatchResult,
   DiagnosticsResult,
   LogLine,
   ModuleOptions,
-  NetworkOverview,
   PatcherStatus,
-  PatcherTab,
+  PatcherUiSettings,
   ProgressEvent,
   ThemeHint,
+  UpdateCheckResult,
 } from "./types";
 
 type ModuleKey = keyof Pick<
   ModuleOptions,
-  | "wallpaper"
-  | "media"
-  | "context"
-  | "i18n"
-  | "accounts"
-  | "autoPatch"
+  "wallpaper" | "media" | "context" | "i18n" | "accounts"
 >;
 
 const MODULE_KEYS: ModuleKey[] = [
@@ -36,7 +28,6 @@ const MODULE_KEYS: ModuleKey[] = [
   "context",
   "i18n",
   "accounts",
-  "autoPatch",
 ];
 
 function ModuleIcon({ id }: { id: ModuleKey }) {
@@ -81,20 +72,35 @@ function ModuleIcon({ id }: { id: ModuleKey }) {
           <path d="M10.4 9.7C11.9 9.8 13.1 10.8 13.5 12.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
         </svg>
       );
-    case "autoPatch":
-      return (
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-          <path d="M13 4.6V7.5H10.1" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
-          <path d="M3 11.4V8.5H5.9" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
-          <path d="M3.6 6.2A4.8 4.8 0 0 1 12.6 5.6L13 7.4" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-          <path d="M12.4 9.8A4.8 4.8 0 0 1 3.4 10.4L3 8.6" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-        </svg>
-      );
   }
 }
 
 function nowTime(lang: UiLang): string {
   return new Date().toLocaleTimeString(lang === "en" ? "en-US" : "ru-RU", { hour12: false });
+}
+
+function sanitizeReadableAccentRgb(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const m = /^\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*$/.exec(raw);
+  if (!m) return null;
+  let r = Number(m[1]), g = Number(m[2]), b = Number(m[3]);
+  if (r > 255 || g > 255 || b > 255) return null;
+  const maxC = Math.max(r, g, b);
+  if (maxC < 18) return null;
+  if (maxC < 165) {
+    const scale = 180 / maxC;
+    r = Math.min(255, r * scale);
+    g = Math.min(255, g * scale);
+    b = Math.min(255, b * scale);
+  }
+  const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  if (luma < 128) {
+    const lift = Math.min(0.85, Math.max(0, (128 - luma) / Math.max(1, 255 - luma)));
+    r += (255 - r) * lift;
+    g += (255 - g) * lift;
+    b += (255 - b) * lift;
+  }
+  return `${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}`;
 }
 
 export default function App() {
@@ -111,10 +117,12 @@ export default function App() {
     const saved = localStorage.getItem("patcher_backdrop");
     return saved === "gradient" || saved === "solid" ? saved : "wallpaper";
   });
+  const [devMode, setDevMode] = useState(false);
+  const [uiHydrated, setUiHydrated] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<PatcherTab>("patcher");
-  const [accountsOverview, setAccountsOverview] = useState<AccountsOverview | null>(null);
-  const [networkOverview, setNetworkOverview] = useState<NetworkOverview | null>(null);
+  const [activeTab, setActiveTab] = useState<"patcher" | "bundles">("patcher");
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   const t = STRINGS[lang];
 
@@ -123,18 +131,15 @@ export default function App() {
     customizationFound: true,
     version: "—",
     state: "not_found",
-    binaryState: "missing",
     hasBackup: false,
     asarSize: 0,
     wallpaperPath: "",
     wallpaperCount: 0,
     runningProcesses: [],
     installedAt: null,
-    autoPatch: true,
-    patchDeclined: false,
-    updatePending: false,
-    integrations: [],
-    externalConflict: { found: false, details: [], proxyUrl: "" },
+    writePermission: true,
+    canElevate: false,
+    canRelaunchAdmin: false,
   });
 
   const [options, setOptions] = useState<ModuleOptions>({
@@ -145,10 +150,6 @@ export default function App() {
     context: true,
     i18n: true,
     accounts: true,
-    smartNetwork: true,
-    bypass400: true,
-    loginUnlock: true,
-    autoPatch: true,
   });
 
   const [theme, setTheme] = useState<ThemeHint>({
@@ -164,6 +165,7 @@ export default function App() {
   const [hasErrorLog, setHasErrorLog] = useState(false);
   const [copied, setCopied] = useState(false);
 
+  const langRef = useRef<UiLang>(lang);
   const logIdRef = useRef(1);
   const logEndRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
@@ -181,6 +183,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    langRef.current = lang;
     localStorage.setItem("patcher_lang", lang);
     document.documentElement.lang = lang;
   }, [lang]);
@@ -188,6 +191,7 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem("patcher_scale", String(scale));
     document.documentElement.style.zoom = `${scale}%`;
+    document.documentElement.style.setProperty("--ui-zoom", String(scale / 100));
   }, [scale]);
 
   useEffect(() => {
@@ -209,7 +213,7 @@ export default function App() {
     if (level === "error") setHasErrorLog(true);
     setLogs((prev) => [
       ...prev,
-      { id: logIdRef.current++, time: nowTime(lang), text, level },
+      { id: logIdRef.current++, time: nowTime(langRef.current), text, level },
     ]);
   };
 
@@ -222,7 +226,6 @@ export default function App() {
         ...prev,
         antigravityPath: st.antigravityPath,
         wallpaperDir: prev.wallpaperDir || st.wallpaperPath,
-        autoPatch: st.autoPatch,
       }));
       if (!silent) {
         if (st.state === "not_found") {
@@ -243,38 +246,20 @@ export default function App() {
         .then((hint) => {
           if (!mountedRef.current) return;
           setTheme(hint);
-          if (hint.accentRgb) {
-            document.documentElement.style.setProperty("--accent-rgb", hint.accentRgb);
+          const safeAccent = sanitizeReadableAccentRgb(hint.accentRgb);
+          if (safeAccent) {
+            document.documentElement.style.setProperty("--accent-rgb", safeAccent);
+          } else {
+            document.documentElement.style.removeProperty("--accent-rgb");
+          }
+          if (typeof hint.radiusPx === "number" && Number.isFinite(hint.radiusPx)) {
+            const rad = Math.max(0, Math.min(18, Math.round(hint.radiusPx)));
+            document.documentElement.style.setProperty("--switch-radius", `${rad}px`);
+          } else {
+            document.documentElement.style.removeProperty("--switch-radius");
           }
         })
         .catch(() => {});
-    } catch (err) {
-      if (mountedRef.current) pushLog(String(err), "error");
-    }
-  };
-
-  const refreshAccounts = async () => {
-    try {
-      const res = await invoke<AccountsOverview>("get_accounts_overview");
-      if (mountedRef.current) setAccountsOverview(res);
-    } catch (err) {
-      if (mountedRef.current) pushLog(String(err), "error");
-    }
-  };
-
-  const refreshNetwork = async () => {
-    try {
-      const res = await invoke<NetworkOverview>("get_network_overview");
-      if (mountedRef.current) {
-        setNetworkOverview(res);
-        if (res?.config) {
-          setOptions((prev) => ({
-            ...prev,
-            bypass400: res.config.bypass400,
-            loginUnlock: res.config.loginUnlock,
-          }));
-        }
-      }
     } catch (err) {
       if (mountedRef.current) pushLog(String(err), "error");
     }
@@ -286,30 +271,145 @@ export default function App() {
         if (mountedRef.current && ver) setAppVersion(ver);
       })
       .catch(() => {});
-    refreshStatus();
-    refreshAccounts();
-    refreshNetwork();
+    invoke<PatcherUiSettings>("load_patcher_ui_settings")
+      .then(async (saved) => {
+        if (!mountedRef.current || !saved) return;
+        if (saved.lang === "ru" || saved.lang === "en") {
+          langRef.current = saved.lang;
+          setLang(saved.lang);
+        }
+        if (saved.scale === 90 || saved.scale === 100 || saved.scale === 110) setScale(saved.scale);
+        if (saved.backdropMode === "wallpaper" || saved.backdropMode === "gradient" || saved.backdropMode === "solid") {
+          setBackdropMode(saved.backdropMode);
+        }
+        if (typeof saved.devMode === "boolean") setDevMode(saved.devMode);
+        if (saved.modules || saved.wallpaperDir) {
+          setOptions((prev) => ({
+            ...prev,
+            wallpaperDir: saved.wallpaperDir || prev.wallpaperDir,
+            wallpaper: typeof saved.modules?.wallpaper === "boolean" ? saved.modules.wallpaper : prev.wallpaper,
+            media: typeof saved.modules?.media === "boolean" ? saved.modules.media : prev.media,
+            context: typeof saved.modules?.context === "boolean" ? saved.modules.context : prev.context,
+            i18n: typeof saved.modules?.i18n === "boolean" ? saved.modules.i18n : prev.i18n,
+            accounts: typeof saved.modules?.accounts === "boolean" ? saved.modules.accounts : prev.accounts,
+          }));
+        }
+        if (typeof saved.antigravityPath === "string" && saved.antigravityPath.trim()) {
+          try {
+            const st = await invoke<PatcherStatus>("set_antigravity_dir", { dir: saved.antigravityPath.trim() });
+            if (mountedRef.current && st.state !== "not_found") {
+              await refreshStatus();
+              return;
+            }
+          } catch {}
+        }
+        if (mountedRef.current) await refreshStatus();
+      })
+      .catch(async () => {
+        if (mountedRef.current) await refreshStatus();
+      })
+      .finally(() => {
+        if (mountedRef.current) setUiHydrated(true);
+      });
 
-    const unlistenProgress = listen<ProgressEvent>("patch-progress", (event) => {
+    const unlistenPromise = listen<ProgressEvent>("patch-progress", (event) => {
       if (!mountedRef.current) return;
       const payload = event.payload;
       setProgress(payload);
       pushLog(payload.stage, payload.level);
     });
 
-    const unlistenAutoPatch = listen<AutoPatchResult>("auto-patch-event", (event) => {
-      if (!mountedRef.current) return;
-      const ev = event.payload;
-      if (ev.message) pushLog(ev.message, ev.level || "info");
-      void refreshStatus(true);
-      void refreshNetwork();
-    });
+    const updateTimer = window.setTimeout(() => {
+      invoke<UpdateCheckResult>("check_for_updates")
+        .then((res) => {
+          if (mountedRef.current && res) setUpdateInfo(res);
+        })
+        .catch(() => {});
+    }, 1200);
 
     return () => {
-      unlistenProgress.then((fn) => fn());
-      unlistenAutoPatch.then((fn) => fn());
+      window.clearTimeout(updateTimer);
+      unlistenPromise.then((fn) => fn());
     };
   }, []);
+
+  useEffect(() => {
+    if (!uiHydrated) return;
+    const timer = window.setTimeout(() => {
+      invoke("save_patcher_ui_settings", {
+        settings: {
+          lang,
+          scale,
+          backdropMode,
+          devMode,
+          antigravityPath: options.antigravityPath || undefined,
+          wallpaperDir: options.wallpaperDir || undefined,
+          modules: {
+            wallpaper: options.wallpaper,
+            media: options.media,
+            context: options.context,
+            i18n: options.i18n,
+            accounts: options.accounts,
+          },
+        },
+      }).catch(() => {});
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [uiHydrated, lang, scale, backdropMode, devMode, options]);
+
+  const handleExportSettings = async (kind: "settings" | "theme" = "settings") => {
+    try {
+      const presetsDir = await invoke<string>("get_presets_dir").catch(() => "");
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      const ext = kind === "theme" ? "agy-theme.json" : "agy-settings.json";
+      const fileBase = kind === "theme" ? `ave-maria-theme-${stamp}.${ext}` : `ave-maria-settings-${stamp}.${ext}`;
+      const defaultPath = presetsDir
+        ? `${presetsDir.replace(/[\\/]+$/, "")}/${fileBase}`
+        : fileBase;
+      const target = await save({
+        title: t.savePresetTitle,
+        defaultPath,
+        filters: [{ name: kind === "theme" ? "Ave Maria Theme JSON" : "Ave Maria Settings JSON", extensions: ["json"] }],
+      });
+      if (typeof target === "string" && target) {
+        const out = await invoke<string>("export_settings_bundle", { targetPath: target, kind });
+        pushLog(`${t.exportDone} ${out}`, "success");
+      }
+    } catch (err) {
+      pushLog(String(err), "error");
+    }
+  };
+
+  const handleImportSettings = async () => {
+    try {
+      const presetsDir = await invoke<string>("get_presets_dir").catch(() => undefined);
+      const selected = await open({
+        title: t.loadPresetTitle,
+        defaultPath: presetsDir || undefined,
+        multiple: false,
+        filters: [{ name: "Ave Maria Settings JSON", extensions: ["json"] }],
+      });
+      if (typeof selected === "string" && selected) {
+        const resPath = await invoke<string>("import_settings_bundle", { sourcePath: selected });
+        pushLog(`${t.importDone} ${resPath}`, "success");
+        await refreshStatus(true);
+      }
+    } catch (err) {
+      pushLog(String(err), "error");
+      setDrawerOpen(true);
+    }
+  };
+
+  const handleCollectAiReport = async () => {
+    try {
+      const uiLogs = logs.map((l) => `[${l.time}] [${l.level.toUpperCase()}] ${l.text}`);
+      const reportPath = await invoke<string>("collect_ai_dev_report", { uiLogs });
+      pushLog(`${t.reportDone} ${reportPath}`, "success");
+      try { await navigator.clipboard.writeText(reportPath); } catch {}
+    } catch (err) {
+      pushLog(String(err), "error");
+    }
+  };
 
   useEffect(() => {
     if (drawerOpen) {
@@ -363,7 +463,6 @@ export default function App() {
     try {
       await invoke("apply_patch", { options });
       await refreshStatus(true);
-      await refreshNetwork();
     } catch (err) {
       const msg = String(err);
       setProgress({ stage: msg, percent: 100, level: "error" });
@@ -384,22 +483,6 @@ export default function App() {
     } catch (err) {
       const msg = String(err);
       setProgress({ stage: msg, percent: 100, level: "error" });
-      pushLog(msg, "error");
-      setDrawerOpen(true);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRunAutoPatchNow = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const res = await invoke<AutoPatchResult>("run_auto_patch_now");
-      if (res.message) pushLog(res.message, res.level || "info");
-      await Promise.all([refreshStatus(true), refreshNetwork()]);
-    } catch (err) {
-      const msg = String(err);
       pushLog(msg, "error");
       setDrawerOpen(true);
     } finally {
@@ -434,6 +517,16 @@ export default function App() {
     }
   };
 
+  const handleRelaunchAsAdmin = async () => {
+    if (busy) return;
+    try {
+      await invoke("relaunch_as_admin");
+    } catch (err) {
+      pushLog(String(err), "error");
+      setDrawerOpen(true);
+    }
+  };
+
   const handleCopyLogs = async () => {
     try {
       const text = logs
@@ -463,10 +556,6 @@ export default function App() {
       ? t.corrupted
       : t.notFound;
 
-  const sizeText = status.asarSize
-    ? `${(status.asarSize / (1024 * 1024)).toFixed(1)} ${t.mb}`
-    : "—";
-
   return (
     <div className="app" onClick={() => settingsOpen && setSettingsOpen(false)}>
       {/* Ambient Backdrop */}
@@ -488,35 +577,17 @@ export default function App() {
             </svg>
             <span className="brand-name">Ave Maria Patcher</span>
             <span className="brand-ver">v{appVersion}</span>
-          </div>
-
-          <nav className="titlebar-tabs" aria-label="Sections">
-            {(
-              [
-                ["patcher", t.tabs.patcher],
-                ["network", t.tabs.network],
-                ["accounts", t.tabs.accounts],
-              ] as [PatcherTab, string][]
-            ).map(([tabId, label]) => (
+            {updateInfo?.hasUpdate && updateInfo.latestVersion && (
               <button
-                key={tabId}
                 type="button"
-                className={`titlebar-tab ${activeTab === tabId ? "active" : ""}`}
-                onClick={() => {
-                  setActiveTab(tabId);
-                  if (tabId === "network") {
-                    void refreshStatus(true);
-                    void refreshNetwork();
-                  } else if (tabId === "accounts") {
-                    void refreshAccounts();
-                    void refreshNetwork();
-                  }
-                }}
+                className="update-pill"
+                title={t.openReleaseBtn}
+                onClick={() => invoke("open_release_url", { url: updateInfo.releaseUrl }).catch(() => {})}
               >
-                {label}
+                ↑ v{updateInfo.latestVersion}
               </button>
-            ))}
-          </nav>
+            )}
+          </div>
 
           <div className="win-controls">
             <button
@@ -561,40 +632,40 @@ export default function App() {
           </div>
         </header>
 
+        <nav className="nav-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "patcher"}
+            className={`nav-tab ${activeTab === "patcher" ? "active" : ""}`}
+            onClick={() => setActiveTab("patcher")}
+          >
+            {t.tabPatcher}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "bundles"}
+            className={`nav-tab ${activeTab === "bundles" ? "active" : ""}`}
+            onClick={() => setActiveTab("bundles")}
+          >
+            {t.tabProfilesBundles}
+          </button>
+        </nav>
+
+        {activeTab === "bundles" ? (
+          <ProfilesBundlesTab
+            lang={lang}
+            busy={busy}
+            setBusy={setBusy}
+            pushLog={pushLog}
+            onAfterImportRefresh={() => refreshStatus(true)}
+          />
+        ) : (
+        <>
         {/* Main */}
         <main className="content">
-          {activeTab === "accounts" ? (
-            <AccountsTab
-              lang={lang}
-              overview={accountsOverview}
-              networkOverview={networkOverview}
-              busyGlobal={busy}
-              onRefresh={async () => {
-                await Promise.all([refreshAccounts(), refreshNetwork()]);
-              }}
-              onOverviewChange={setAccountsOverview}
-              onOpenNetworkTab={() => {
-                setActiveTab("network");
-                void refreshStatus(true);
-                void refreshNetwork();
-              }}
-              onLog={pushLog}
-            />
-          ) : activeTab === "network" ? (
-            <BypassNetworkTab
-              lang={lang}
-              status={status}
-              overview={networkOverview}
-              busyGlobal={busy}
-              onRefreshStatus={async () => {
-                await refreshStatus(true);
-              }}
-              onOverviewChange={setNetworkOverview}
-              onLog={pushLog}
-            />
-          ) : (
-            <>
-              {/* Target Card */}
+          {/* Target Card */}
           <section className="glass-card target-card">
             <div className="target-top">
               <div className="target-title-wrap">
@@ -602,7 +673,6 @@ export default function App() {
                   Antigravity {status.version !== "—" ? status.version : ""}
                 </span>
                 <span className={`status-pill ${status.state}`}>
-                  <span className="status-pill-dot" />
                   {statusLabel}
                 </span>
               </div>
@@ -623,57 +693,15 @@ export default function App() {
               </span>
             </div>
 
-            <div className="metrics-row">
-              <span className="metric-chip">
-                {t.size} <strong>{sizeText}</strong>
-              </span>
-              <span className={`metric-chip ${status.hasBackup ? "ok" : ""}`}>
-                {t.backup} <strong>{status.hasBackup ? t.yes : t.no}</strong>
-              </span>
-              {status.binaryState !== "missing" && (
-                <span
-                  className={`metric-chip ${
-                    status.binaryState === "patched"
-                      ? "ok"
-                      : status.binaryState === "original" || status.binaryState === "partial"
-                      ? "warn"
-                      : ""
-                  }`}
-                >
-                  LS{" "}
-                  <strong>
-                    {status.binaryState === "patched"
-                      ? t.net.binPatched
-                      : status.binaryState === "partial"
-                      ? t.net.binPartial
-                      : status.binaryState === "signature_missing"
-                      ? t.net.binSigMissing
-                      : t.net.binOriginal}
-                  </strong>
-                </span>
-              )}
-              {status.runningProcesses.length > 0 && (
-                <span className="metric-chip warn">
-                  {t.running} <strong>{status.runningProcesses.length}</strong>
-                </span>
-              )}
-              {status.wallpaperCount > 0 && (
-                <span className="metric-chip">
-                  {t.wallpapersCount} <strong>{status.wallpaperCount}</strong>
-                </span>
-              )}
-            </div>
-
-            {status.updatePending && (
-              <div className="inline-notice warn update-row" style={{ marginTop: 8 }}>
-                <span>{t.updateDetectedBanner}</span>
+            {status.state !== "not_found" && status.canRelaunchAdmin && (
+              <div className="target-uac-row">
                 <button
                   type="button"
-                  className="btn btn-sm btn-primary-sm"
+                  className="btn btn-sm btn-uac"
+                  onClick={handleRelaunchAsAdmin}
                   disabled={busy}
-                  onClick={() => void handleRunAutoPatchNow()}
                 >
-                  {t.updateApplyNow}
+                  {t.relaunchAdmin}
                 </button>
               </div>
             )}
@@ -693,15 +721,12 @@ export default function App() {
               const meta = t.modules[key];
               return (
                 <div key={key} className="module-item">
-                  <label className={`module-row ${checked ? "active" : ""}`}>
+                  <label className={`module-row ${checked ? "active" : ""}`} title={meta.desc}>
                     <div className="module-left">
                       <span className="module-icon">
                         <ModuleIcon id={key} />
                       </span>
-                      <div className="module-info">
-                        <span className="module-title">{meta.title}</span>
-                        <span className="module-desc">{meta.desc}</span>
-                      </div>
+                      <span className="module-title">{meta.title}</span>
                     </div>
                     <input
                       type="checkbox"
@@ -763,8 +788,6 @@ export default function App() {
               </div>
             </div>
           )}
-            </>
-          )}
         </main>
 
         {/* Action Bar */}
@@ -815,6 +838,8 @@ export default function App() {
             {t.log}
           </button>
         </footer>
+        </>
+        )}
       </div>
 
       {/* Patcher Settings Popover */}
@@ -886,6 +911,102 @@ export default function App() {
               </button>
             </div>
           </div>
+
+          <div className="settings-group">
+            <span className="settings-label">{t.configSection}</span>
+            <div className="settings-btn-row">
+              <button type="button" className="btn btn-sm" onClick={() => handleExportSettings("theme")} disabled={busy}>
+                {t.exportTheme}
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => handleExportSettings("settings")} disabled={busy}>
+                {t.exportSettings}
+              </button>
+              <button type="button" className="btn btn-sm" onClick={handleImportSettings} disabled={busy}>
+                {t.importSettings}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => invoke("open_user_config_dir").catch((e) => pushLog(String(e), "error"))}
+                disabled={busy}
+              >
+                {t.openConfigDir}
+              </button>
+            </div>
+          </div>
+
+          <div className="settings-group">
+            <span className="settings-label">{t.updatesLabel}</span>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                {checkingUpdate
+                  ? t.checkingUpdates
+                  : updateInfo?.hasUpdate && updateInfo.latestVersion
+                  ? `${t.updateAvailableBadge}: v${updateInfo.latestVersion}`
+                  : updateInfo?.status === "up_to_date"
+                  ? t.upToDateText
+                  : t.offlineText}
+              </span>
+              <div style={{ display: "flex", gap: 6 }}>
+                {updateInfo?.hasUpdate && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => invoke("open_release_url", { url: updateInfo.releaseUrl }).catch(() => {})}
+                  >
+                    {t.openReleaseBtn}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={checkingUpdate}
+                  onClick={() => {
+                    setCheckingUpdate(true);
+                    invoke<UpdateCheckResult>("check_for_updates")
+                      .then((res) => { if (mountedRef.current && res) setUpdateInfo(res); })
+                      .catch(() => {})
+                      .finally(() => { if (mountedRef.current) setCheckingUpdate(false); });
+                  }}
+                >
+                  {t.checkUpdatesBtn}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="settings-group">
+            <label className="settings-switch-row">
+              <div className="settings-switch-meta">
+                <span className="settings-switch-title">{t.devModeLabel}</span>
+                <span className="settings-switch-desc">{t.devModeDesc}</span>
+              </div>
+              <input
+                type="checkbox"
+                role="switch"
+                aria-checked={devMode}
+                className="switch"
+                checked={devMode}
+                disabled={busy}
+                onChange={(e) => setDevMode(e.target.checked)}
+              />
+            </label>
+            {devMode && (
+              <div className="settings-dev-btns">
+                <button type="button" className="btn btn-sm" onClick={handleCollectAiReport} disabled={busy}>
+                  {t.collectAiReport}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => invoke("open_dev_dumps_dir").catch((e) => pushLog(String(e), "error"))}
+                  disabled={busy}
+                >
+                  {t.openDevDumps}
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -909,6 +1030,16 @@ export default function App() {
                 >
                   {t.checkFiles}
                 </button>
+                {devMode && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={handleCollectAiReport}
+                    disabled={busy}
+                  >
+                    {t.collectAiReport}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -931,7 +1062,7 @@ export default function App() {
                 <span className="diag-item">
                   {t.writeAccess}{" "}
                   <b className={diag.writePermission || diag.canElevate ? "ok" : "err"}>
-                    {diag.writePermission ? t.ok : diag.canElevate ? "pkexec" : t.noAccess}
+                    {diag.writePermission ? t.ok : diag.canElevate ? (status.canRelaunchAdmin ? "UAC" : "pkexec") : t.noAccess}
                   </b>
                 </span>
                 <span className="diag-item">
@@ -943,6 +1074,16 @@ export default function App() {
                 <span className="diag-item">
                   {t.backup}: <b>{diag.backupExists ? t.yes : t.no}</b>
                 </span>
+                {!diag.writePermission && status.canRelaunchAdmin && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-uac"
+                    onClick={handleRelaunchAsAdmin}
+                    disabled={busy}
+                  >
+                    {t.relaunchAdmin}
+                  </button>
+                )}
               </div>
             )}
 

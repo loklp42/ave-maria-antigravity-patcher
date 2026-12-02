@@ -15,6 +15,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const BLOCK_SIZE: usize = 4 * 1024 * 1024; // 4 MB Electron integrity block size
 const MAX_HEADER_JSON_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB anti-OOM ceiling
 const MAX_ENTRY_BYTES: u64 = 512 * 1024 * 1024; // 512 MiB single-entry ceiling
+const MAX_TOTAL_PACKED_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB cumulative packed ceiling
+const MAX_ARCHIVE_ENTRIES: usize = 200_000;
+
+fn max_cumulative_packed_bytes(file_len: u64) -> u64 {
+    file_len
+        .saturating_mul(4)
+        .max(16 * 1024 * 1024)
+        .min(MAX_TOTAL_PACKED_BYTES)
+}
 
 struct TmpFileGuard {
     path: PathBuf,
@@ -256,15 +265,30 @@ impl AsarArchive {
         let Some(files) = self.header.get("files").and_then(|v| v.as_object()) else {
             return Err("Некорректный заголовок ASAR: отсутствует корневой объект files".to_string());
         };
-        self.verify_files_map_bounds(files, "")
+        let mut entry_count = 0usize;
+        let mut total_packed = 0u64;
+        let max_total = max_cumulative_packed_bytes(self.file_len);
+        self.verify_files_map_bounds(files, "", &mut entry_count, &mut total_packed, max_total)
     }
 
     fn verify_files_map_bounds(
         &self,
         files: &Map<String, Value>,
         prefix: &str,
+        entry_count: &mut usize,
+        total_packed: &mut u64,
+        max_total: u64,
     ) -> Result<(), String> {
         for (name, item) in files {
+            *entry_count = entry_count
+                .checked_add(1)
+                .ok_or_else(|| "Переполнение числа записей в ASAR".to_string())?;
+            if *entry_count > MAX_ARCHIVE_ENTRIES {
+                return Err(format!(
+                    "Превышен лимит числа узлов ASAR ({} > {MAX_ARCHIVE_ENTRIES})",
+                    *entry_count
+                ));
+            }
             validate_entry_name(name)?;
             let full_path = if prefix.is_empty() {
                 name.clone()
@@ -278,7 +302,7 @@ impl AsarArchive {
                 let Some(sub_files) = sub_files_val.as_object() else {
                     return Err(format!("Некорректный каталог ASAR для {full_path}"));
                 };
-                self.verify_files_map_bounds(sub_files, &full_path)?;
+                self.verify_files_map_bounds(sub_files, &full_path, entry_count, total_packed, max_total)?;
             } else if let Some(link_val) = item_obj.get("link") {
                 if !link_val.is_string() {
                     return Err(format!("Некорректный symlink link для {full_path}"));
@@ -305,6 +329,15 @@ impl AsarArchive {
                     return Err(format!(
                         "Усечённый или повреждённый ASAR: запись {full_path} выходит за пределы файла ({end} > {})",
                         self.file_len
+                    ));
+                }
+                *total_packed = total_packed
+                    .checked_add(size)
+                    .ok_or_else(|| "Переполнение суммарного объёма ASAR".to_string())?;
+                if *total_packed > max_total {
+                    return Err(format!(
+                        "Подозрительный ASAR (перекрывающиеся смещения / архивная бомба): суммарный объём {} превышает лимит {}",
+                        *total_packed, max_total
                     ));
                 }
             }
@@ -369,7 +402,18 @@ impl AsarArchive {
     pub fn read_all_entries(&self) -> Result<BTreeMap<String, AsarEntry>, String> {
         let mut f = File::open(&self.path).map_err(|e| format!("Ошибка открытия ASAR: {e}"))?;
         let mut out = BTreeMap::new();
-        self.traverse_node(&self.header, "", &mut f, &mut out)?;
+        let mut entry_count = 0usize;
+        let mut total_packed = 0u64;
+        let max_total = max_cumulative_packed_bytes(self.file_len);
+        self.traverse_node(
+            &self.header,
+            "",
+            &mut f,
+            &mut out,
+            &mut entry_count,
+            &mut total_packed,
+            max_total,
+        )?;
         Ok(out)
     }
 
@@ -385,12 +429,24 @@ impl AsarArchive {
         prefix: &str,
         file: &mut File,
         out: &mut BTreeMap<String, AsarEntry>,
+        entry_count: &mut usize,
+        total_packed: &mut u64,
+        max_total: u64,
     ) -> Result<(), String> {
         let Some(files) = node.get("files").and_then(|v| v.as_object()) else {
             return Ok(());
         };
 
         for (name, item) in files {
+            *entry_count = entry_count
+                .checked_add(1)
+                .ok_or_else(|| "Переполнение числа записей в ASAR".to_string())?;
+            if *entry_count > MAX_ARCHIVE_ENTRIES {
+                return Err(format!(
+                    "Превышен лимит числа узлов ASAR ({} > {MAX_ARCHIVE_ENTRIES})",
+                    *entry_count
+                ));
+            }
             validate_entry_name(name)?;
             let full_path = if prefix.is_empty() {
                 name.clone()
@@ -402,7 +458,15 @@ impl AsarArchive {
                 if !sub_files_val.is_object() {
                     return Err(format!("Некорректный каталог ASAR для {full_path}"));
                 }
-                self.traverse_node(item, &full_path, file, out)?;
+                self.traverse_node(
+                    item,
+                    &full_path,
+                    file,
+                    out,
+                    entry_count,
+                    total_packed,
+                    max_total,
+                )?;
             } else if let Some(link) = item.get("link").and_then(|v| v.as_str()) {
                 out.insert(
                     full_path,
@@ -443,6 +507,15 @@ impl AsarArchive {
                         .ok_or_else(|| format!("Переполнение size в ASAR для {full_path}"))?;
                     if size > MAX_ENTRY_BYTES || end > self.file_len {
                         return Err(format!("Запись {full_path} выходит за пределы ASAR"));
+                    }
+                    *total_packed = total_packed
+                        .checked_add(size)
+                        .ok_or_else(|| "Переполнение суммарного объёма ASAR".to_string())?;
+                    if *total_packed > max_total {
+                        return Err(format!(
+                            "Подозрительный ASAR (перекрывающиеся смещения / архивная бомба): суммарный объём {} превышает лимит {}",
+                            *total_packed, max_total
+                        ));
                     }
                     let alloc_len = usize::try_from(size)
                         .map_err(|_| format!("Размер файла {full_path} превышает usize"))?;
@@ -931,5 +1004,40 @@ mod tests {
             "write_asar must reject file vs directory prefix collision"
         );
         let _ = fs::remove_file(&coll_path);
+    }
+
+    #[test]
+    fn asar_rejects_overlapping_bomb_entries() {
+        let bomb_path = std::env::temp_dir().join("agy_test_overlap_bomb.asar");
+        let chunk_size: usize = 65_536;
+        let mut files_obj = Map::new();
+        for i in 0..500 {
+            let mut meta = Map::new();
+            meta.insert("size".to_string(), Value::from(chunk_size as u64));
+            meta.insert("offset".to_string(), Value::from("0"));
+            files_obj.insert(format!("f{i}.bin"), Value::Object(meta));
+        }
+        let mut root_obj = Map::new();
+        root_obj.insert("files".to_string(), Value::Object(files_obj));
+        let mut json_bytes = serde_json::to_vec(&Value::Object(root_obj)).unwrap();
+        let json_len = json_bytes.len() as u32;
+        let padding = (4 - (json_bytes.len() % 4)) % 4;
+        json_bytes.resize(json_bytes.len() + padding, 0u8);
+        let total_size = json_len + (padding as u32) + 8;
+        let payload_size = total_size - 4;
+
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&4u32.to_le_bytes());
+        raw.extend_from_slice(&total_size.to_le_bytes());
+        raw.extend_from_slice(&payload_size.to_le_bytes());
+        raw.extend_from_slice(&json_len.to_le_bytes());
+        raw.extend_from_slice(&json_bytes);
+        raw.resize(raw.len() + chunk_size, b'A');
+        fs::write(&bomb_path, &raw).unwrap();
+
+        let arc = AsarArchive::open(&bomb_path).unwrap();
+        assert!(arc.verify_structural_bounds().is_err());
+        assert!(arc.read_all_entries().is_err());
+        let _ = fs::remove_file(&bomb_path);
     }
 }

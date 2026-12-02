@@ -21,7 +21,7 @@ try:
 except ImportError:
     pwd = None
 
-PATCHER_VERSION = "2.35.0"
+PATCHER_VERSION = "2.37.0"
 
 from .asar_engine import (
     AsarArchive,
@@ -34,7 +34,8 @@ from .detector import get_antigravity_config_dir
 from .process_guard import terminate_antigravity_processes, wait_for_file_unlock
 
 
-AUTONOMOUS_MODULES = [
+# Legacy pre-restructuring filenames retained only for upgrade detection & rollback cleanup
+LEGACY_AUTONOMOUS_MODULES = [
     "wallpaperEngine.js",
     "agyExtras.js",
     "agyMediaDaemon.js",
@@ -45,22 +46,13 @@ AUTONOMOUS_MODULES = [
     "agyAccounts.js",
     "agyWinUserIsolation.js",
 ]
+AUTONOMOUS_MODULES = LEGACY_AUTONOMOUS_MODULES
 
-PATCHED_SYSTEM_FILES = [
-    "main.js",
-    "languageServer.js",
-    "paths.js",
-    "utils.js",
-    "customScheme.js",
-    "authBootstrap.js",
-    "ipcHandlers.js",
-    "wcvBrowserRegistry.js",
-    "wcvIpcHandlers.js",
-    "storage.js",
-    "lsDefaults.js",
-    "windowState.js",
-    "keybindings.js",
-]
+AGY_CORE_MARKER = "dist/agy/core/bootstrap.js"
+AGY_IN_ASAR_MANIFEST = "dist/agy_patch_manifest.json"
+LEGACY_MARKER = "dist/wallpaperEngine.js"
+PATCH_MANIFEST_FILENAME = "patch-manifest.json"
+HOST_HOOKS_RELPATH = "hooks/host-hooks.json"
 
 
 def _sha256_file(path: str) -> str:
@@ -74,16 +66,82 @@ def _sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-def _replace_default_wallpaper_dir(src: str, wallpaper_dir: str) -> str:
-    needle = "const DEFAULT_WALLPAPER_DIR = "
-    start = src.find(needle)
-    if start < 0:
-        return src
-    after = src[start + len(needle) :]
-    semi = after.find(";")
-    if semi < 0:
-        return src
-    return src[: start + len(needle)] + json.dumps(wallpaper_dir) + after[semi:]
+def _load_patch_manifest(cust_root: str) -> Dict[str, Any]:
+    manifest_file = os.path.join(cust_root, PATCH_MANIFEST_FILENAME)
+    with open(manifest_file, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict) or not isinstance(data.get("files"), list):
+        raise ValueError("Invalid patch-manifest.json: missing 'files' list")
+    return data
+
+
+def _load_host_hooks(cust_root: str, manifest: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    rel = (manifest or {}).get("hooksFile") or HOST_HOOKS_RELPATH
+    hooks_file = os.path.join(cust_root, rel.replace("/", os.sep))
+    with open(hooks_file, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict) or not isinstance(data.get("files"), list):
+        raise ValueError("Invalid host-hooks.json: missing 'files' list")
+    return data
+
+
+def apply_host_hooks_to_text(source_text: str, target: str, hooks: List[Dict[str, Any]]) -> str:
+    normalized = source_text.replace("\r\n", "\n")
+    for hook in hooks:
+        hook_id = str(hook.get("id") or "unnamed")
+        mode = str(hook.get("mode") or "")
+        anchor = str(hook.get("anchor") or "").replace("\r\n", "\n")
+        expected = int(hook.get("expectedCount", 1))
+        code = str(hook.get("code") or "")
+        if not anchor or expected < 1:
+            raise ValueError(f"Некорректный якорь {target} [{hook_id}]")
+        actual = normalized.count(anchor)
+        if actual != expected:
+            raise ValueError(
+                f"Якорь не совпал в {target} [{hook_id}]: ожидалось {expected}, найдено {actual}"
+            )
+        if mode == "replace":
+            normalized = normalized.replace(anchor, code, 1)
+        elif mode == "insert_after":
+            normalized = normalized.replace(anchor, anchor + code, 1)
+        elif mode == "insert_before":
+            normalized = normalized.replace(anchor, code + anchor, 1)
+        else:
+            raise ValueError(f"Неизвестный режим якоря {mode!r} в {target} [{hook_id}]")
+    return normalized
+
+
+def apply_host_hooks_to_entries(
+    entries: Dict[str, Dict[str, Any]],
+    hooks_spec: Dict[str, Any],
+    validate_only: bool = False,
+) -> List[str]:
+    errors: List[str] = []
+    for file_entry in hooks_spec.get("files", []):
+        target = str(file_entry.get("target") or "")
+        required = bool(file_entry.get("required", True))
+        hooks = file_entry.get("hooks") or []
+        entry = entries.get(target)
+        if not entry or entry.get("kind") != "packed":
+            if required:
+                errors.append(f"Target ASAR does not contain {target}")
+            continue
+        try:
+            text = entry["data"].decode("utf-8")
+        except UnicodeDecodeError as exc:
+            errors.append(f"Cannot decode {target}: {exc}")
+            continue
+        try:
+            transformed = apply_host_hooks_to_text(text, target, hooks)
+            if not validate_only:
+                entries[target] = {
+                    "kind": "packed",
+                    "data": transformed.encode("utf-8"),
+                    "executable": bool(entry.get("executable", False)),
+                }
+        except ValueError as exc:
+            errors.append(str(exc))
+    return errors
 
 
 def _set_readable_mode(path: str):
@@ -312,10 +370,12 @@ class _PatchLock:
             if lstat_res is not None:
                 if stat.S_ISLNK(lstat_res.st_mode) or not stat.S_ISREG(lstat_res.st_mode):
                     raise RuntimeError("Обнаружен небезопасный symlink по пути lock-файла патчера.")
-                is_old = (time.time() - lstat_res.st_mtime) > 15 * 60
+                age_sec = time.time() - lstat_res.st_mtime
+                is_old = age_sec > 15 * 60
                 pid = _read_lock_pid(self.lock_path, lstat_res)
                 pid_alive = _is_pid_alive(pid) if pid is not None else False
-                if is_old and not pid_alive:
+                dead_owner_stale = (pid is not None) and (not pid_alive) and (age_sec >= 1.0)
+                if dead_owner_stale or (is_old and not pid_alive):
                     try:
                         os.remove(self.lock_path)
                     except OSError:
@@ -606,7 +666,15 @@ class PatchEngine:
         self.customization_root = customization_root
 
     def _has_any_autonomous_module(self, archive: AsarArchive) -> bool:
-        return any(archive.has_file(f"dist/{m}") for m in AUTONOMOUS_MODULES)
+        if (
+            archive.has_file(AGY_CORE_MARKER)
+            or archive.has_file(AGY_IN_ASAR_MANIFEST)
+            or archive.has_file(LEGACY_MARKER)
+        ):
+            return True
+        if any(archive.has_file(f"dist/{m}") for m in LEGACY_AUTONOMOUS_MODULES):
+            return True
+        return any(name.startswith("dist/agy/") for name in archive.list_files())
 
     def get_status(self) -> Dict[str, Any]:
         """Returns the current patch status of the Antigravity installation."""
@@ -652,7 +720,7 @@ class PatchEngine:
             pkg = archive.extract_file("package.json")
             if pkg:
                 version = json.loads(pkg.decode("utf-8")).get("version", "unknown")
-            is_patched = archive.has_file("dist/wallpaperEngine.js")
+            is_patched = archive.has_file(AGY_CORE_MARKER) or archive.has_file(LEGACY_MARKER)
         except Exception:
             is_corrupted = True
 
@@ -674,47 +742,91 @@ class PatchEngine:
         }
 
     def dry_run_validate(self) -> Tuple[bool, List[str]]:
-        """Validates that all required source files and target anchors exist before writing."""
+        """Validates that manifest assets, host hooks, and target ASAR anchors match before writing."""
         errors: List[str] = []
+        manifest_spec: Optional[Dict[str, Any]] = None
+        hooks_spec: Optional[Dict[str, Any]] = None
 
-        mod_dir = os.path.join(self.customization_root, "modules")
-        for m in AUTONOMOUS_MODULES:
-            if not os.path.exists(os.path.join(mod_dir, m)):
-                errors.append(f"Missing autonomous module in source: {m}")
+        try:
+            manifest_spec = _load_patch_manifest(self.customization_root)
+        except Exception as exc:
+            errors.append(f"Missing or invalid {PATCH_MANIFEST_FILENAME}: {exc}")
 
-        sys_dir = os.path.join(self.customization_root, "patched_system")
-        for s in PATCHED_SYSTEM_FILES:
-            if not os.path.exists(os.path.join(sys_dir, s)):
-                errors.append(f"Missing patched system file in source: {s}")
+        if manifest_spec is not None:
+            agy_dir = os.path.join(self.customization_root, str(manifest_spec.get("sourceRoot") or "agy"))
+            for rel in manifest_spec.get("files", []):
+                norm_rel = str(rel).replace("\\", "/").lstrip("/")
+                if not norm_rel or ".." in norm_rel.split("/"):
+                    errors.append(f"Unsafe manifest entry: {rel}")
+                    continue
+                if not os.path.isfile(os.path.join(agy_dir, norm_rel.replace("/", os.sep))):
+                    errors.append(f"Missing patch payload file in source: agy/{norm_rel}")
+
+        try:
+            hooks_spec = _load_host_hooks(self.customization_root, manifest_spec)
+        except Exception as exc:
+            errors.append(f"Missing or invalid host-hooks.json: {exc}")
 
         if not self.antigravity_dir:
             errors.append("Antigravity directory is not specified.")
             return (False, errors)
 
-        source_asar = self.backup_asar if os.path.exists(self.backup_asar) else self.target_asar
-        if not os.path.exists(source_asar):
-            errors.append(f"Target ASAR not found: {source_asar}")
+        source_asar = None
+        if self._is_valid_stock_asar(self.target_asar):
+            orig_valid = self._is_valid_stock_asar(self.backup_asar)
+            if not orig_valid or _sha256_file(self.target_asar) != _sha256_file(self.backup_asar):
+                source_asar = self.target_asar
+            else:
+                source_asar = self.backup_asar
+        elif self._is_valid_stock_asar(self.backup_asar):
+            source_asar = self.backup_asar
+        elif os.path.exists(self.target_asar):
+            errors.append(
+                "Исходный app.asar уже пропатчен, а чистый бэкап app.asar.orig отсутствует или повреждён. "
+                "Выполните восстановление перед повторной установкой."
+            )
         else:
-            try:
-                archive = AsarArchive(source_asar)
-                archive.verify_structural_bounds()
-                for s in PATCHED_SYSTEM_FILES:
-                    if not archive.has_file(f"dist/{s}"):
-                        errors.append(f"Target ASAR does not contain dist/{s}")
-            except Exception as e:
-                errors.append(f"Cannot parse target ASAR: {e}")
+            errors.append(f"Target ASAR not found: {self.target_asar}")
+
+        if source_asar:
+            if not os.path.exists(source_asar):
+                errors.append(f"Target ASAR not found: {source_asar}")
+            else:
+                try:
+                    archive = AsarArchive(source_asar)
+                    archive.verify_structural_bounds()
+                    if hooks_spec is not None:
+                        entries, _ = archive.read_all_entries()
+                        errors.extend(apply_host_hooks_to_entries(entries, hooks_spec, validate_only=True))
+                except Exception as e:
+                    errors.append(f"Cannot parse target ASAR: {e}")
 
         return (len(errors) == 0, errors)
+
+    @staticmethod
+    def _is_system_protected_dir(directory: str) -> bool:
+        norm = os.path.normcase(os.path.abspath(directory or "")).rstrip("\\/")
+        if not norm:
+            return False
+        if sys.platform == "win32":
+            prefixes = []
+            for k in ("ProgramFiles", "ProgramFiles(x86)", "SystemRoot", "WINDIR"):
+                v = os.environ.get(k, "").strip()
+                if v:
+                    prefixes.append(os.path.normcase(os.path.abspath(v)).rstrip("\\/"))
+            return any(norm == p or norm.startswith(p + "\\") for p in prefixes)
+        return any(norm == p or norm.startswith(p + "/") for p in ("/usr", "/opt", "/lib", "/etc"))
 
     def resolve_custom_wallpapers_dir(self, config_dir: Optional[str] = None) -> str:
         repo_root = os.path.dirname(os.path.abspath(self.customization_root))
         preferred = os.path.join(repo_root, "custom_wallpapers")
-        try:
-            _makedirs_for_sudo(preferred)
-            if _can_write_dir(preferred):
-                return preferred
-        except OSError:
-            pass
+        if not self._is_system_protected_dir(preferred):
+            try:
+                _makedirs_for_sudo(preferred)
+                if _can_write_dir(preferred):
+                    return preferred
+            except OSError:
+                pass
         cfg = config_dir or get_antigravity_config_dir()
         if cfg:
             fallback = os.path.join(cfg, "custom_wallpapers")
@@ -725,38 +837,114 @@ class PatchEngine:
                 pass
         return preferred
 
+    def resolve_user_config_dir(
+        self,
+        config_dir: Optional[str] = None,
+        custom_dir: Optional[str] = None,
+    ) -> str:
+        repo_root = os.path.dirname(os.path.abspath(self.customization_root))
+        resolved_custom = custom_dir or self.resolve_custom_wallpapers_dir(config_dir=config_dir)
+        cfg = config_dir or get_antigravity_config_dir()
+        if resolved_custom and os.path.dirname(os.path.abspath(resolved_custom)) == repo_root:
+            preferred = os.path.join(repo_root, "user_config")
+            if not self._is_system_protected_dir(preferred):
+                try:
+                    _makedirs_for_sudo(preferred)
+                    if _can_write_dir(preferred):
+                        return preferred
+                except OSError:
+                    pass
+        return cfg
+
+    @staticmethod
+    def _migrate_missing_json_files(src_dir: str, dst_dir: str, filenames: List[str]):
+        if not src_dir or not dst_dir or os.path.abspath(src_dir) == os.path.abspath(dst_dir):
+            return
+        _makedirs_for_sudo(dst_dir)
+        for name in filenames:
+            src_fp = os.path.join(src_dir, name)
+            dst_fp = os.path.join(dst_dir, name)
+            if os.path.isfile(src_fp) and not os.path.exists(dst_fp):
+                try:
+                    with open(src_fp, "rb") as rf:
+                        data = rf.read()
+                    atomic_write_bytes(dst_fp, data, unix_mode=0o600 if name.startswith("agy_") else 0o644)
+                except OSError:
+                    pass
+
     def sync_user_configs(
         self,
         wallpaper_dir: str = "",
         enabled_modules: Optional[Dict[str, bool]] = None,
     ):
-        """Syncs custom_wallpapers/ folder and component settings into Antigravity's config dir."""
+        """Syncs custom_wallpapers/, portable user_config/ and component settings."""
         mods = enabled_modules or {}
-        config_dir = get_antigravity_config_dir()
-        _makedirs_for_sudo(config_dir)
-        custom_dir = self.resolve_custom_wallpapers_dir(config_dir=config_dir)
+        app_config_dir = get_antigravity_config_dir()
+        _makedirs_for_sudo(app_config_dir)
+        custom_dir = self.resolve_custom_wallpapers_dir(config_dir=app_config_dir)
+        config_dir = self.resolve_user_config_dir(config_dir=app_config_dir, custom_dir=custom_dir) or app_config_dir
+        repo_root = os.path.dirname(os.path.abspath(self.customization_root))
+        portable_active = os.path.abspath(config_dir) != os.path.abspath(app_config_dir)
+
+        if portable_active:
+            self._migrate_missing_json_files(
+                app_config_dir,
+                config_dir,
+                ["wallpaper_config.json", "agy_extras_settings.json", "agy_appearance.json", "agy_modules_state.json"],
+            )
+            _makedirs_for_sudo(os.path.join(config_dir, "presets"))
+
+        wp_config_path = os.path.join(config_dir, "wallpaper_config.json")
+        prev_sync_ver = 0
+        if os.path.exists(wp_config_path):
+            try:
+                with open(wp_config_path, "r", encoding="utf-8") as wf:
+                    parsed_wp = json.load(wf)
+                    if isinstance(parsed_wp, dict):
+                        prev_sync_ver = int(parsed_wp.get("_syncV") or 0)
+            except Exception:
+                prev_sync_ver = 0
 
         wp_enabled = bool(mods.get("wallpaper", True))
         wp_updates: Dict[str, Any] = {
             "customWallpaperDir": custom_dir,
+            "_syncV": 2,
         }
+        if portable_active:
+            wp_updates["userConfigDir"] = config_dir
+            wp_updates["patcherRootDir"] = repo_root
         if wallpaper_dir.strip():
             wp_updates["wallpaperDir"] = wallpaper_dir.strip()
-        _merge_json_file(os.path.join(config_dir, "wallpaper_config.json"), wp_updates)
+        _merge_json_file(wp_config_path, wp_updates)
+        if portable_active:
+            _merge_json_file(os.path.join(app_config_dir, "wallpaper_config.json"), wp_updates)
 
+        prev_modules: Dict[str, Any] = {}
+        modules_state_path = os.path.join(config_dir, "agy_modules_state.json")
+        had_prev_modules = os.path.isfile(modules_state_path)
+        if had_prev_modules:
+            try:
+                with open(modules_state_path, "r", encoding="utf-8") as mf:
+                    parsed_mod = json.load(mf)
+                    if isinstance(parsed_mod, dict):
+                        prev_modules = parsed_mod
+            except Exception:
+                prev_modules = {}
+
+        legacy_upgrade = had_prev_modules and prev_sync_ver < 2
         extras_updates: Dict[str, Any] = {}
         extras_defaults: Dict[str, Any] = {}
-        if not bool(mods.get("media", True)):
-            extras_updates["showPlayer"] = False
-        else:
+        if bool(mods.get("media", True)):
+            if prev_modules.get("media") is False or legacy_upgrade:
+                extras_updates["showPlayer"] = True
             extras_defaults["showPlayer"] = True
-        if not bool(mods.get("context", True)):
-            extras_updates["showContextRing"] = False
-        else:
+        if bool(mods.get("context", True)):
+            if prev_modules.get("context") is False or legacy_upgrade:
+                extras_updates["showContextRing"] = True
             extras_defaults["showContextRing"] = True
-        if not bool(mods.get("i18n", True)):
-            extras_updates["lang"] = "en"
-        else:
+        if bool(mods.get("i18n", True)):
+            if prev_modules.get("i18n") is False:
+                extras_updates["lang"] = "ru"
             extras_defaults["lang"] = "ru"
         _merge_json_file(
             os.path.join(config_dir, "agy_extras_settings.json"),
@@ -766,17 +954,17 @@ class PatchEngine:
 
         appearance_updates: Dict[str, Any] = {}
         appearance_defaults: Dict[str, Any] = {}
-        if not bool(mods.get("i18n", True)):
-            appearance_updates["lang"] = "en"
-        else:
+        if bool(mods.get("i18n", True)):
+            if prev_modules.get("i18n") is False:
+                appearance_updates["lang"] = "ru"
             appearance_defaults["lang"] = "ru"
-        if not bool(mods.get("accounts", True)):
-            appearance_updates["showTopTabBar"] = False
-        else:
+        if bool(mods.get("accounts", True)):
+            if prev_modules.get("accounts") is False or legacy_upgrade:
+                appearance_updates["showTopTabBar"] = True
             appearance_defaults["showTopTabBar"] = True
-        if not wp_enabled:
-            appearance_updates["paused"] = True
-        else:
+        if wp_enabled:
+            if prev_modules.get("wallpaper") is False or legacy_upgrade:
+                appearance_updates["paused"] = False
             appearance_defaults["paused"] = False
         _merge_json_file(
             os.path.join(config_dir, "agy_appearance.json"),
@@ -784,20 +972,16 @@ class PatchEngine:
             defaults_if_missing=appearance_defaults,
         )
 
-        net_updates: Dict[str, Any] = {
-            "enabled": bool(mods.get("smartNetwork", True)),
-            "bypass400": bool(mods.get("bypass400", True)),
-            "loginUnlock": bool(mods.get("loginUnlock", True)),
-        }
-        net_defaults: Dict[str, Any] = {
-            "mode": "auto",
-            "dnsAiEnabled": False,
-            "dnsRotation": False,
+        modules_state_updates: Dict[str, Any] = {
+            "wallpaper": wp_enabled,
+            "media": bool(mods.get("media", True)),
+            "context": bool(mods.get("context", True)),
+            "i18n": bool(mods.get("i18n", True)),
+            "accounts": bool(mods.get("accounts", True)),
         }
         _merge_json_file(
-            os.path.join(config_dir, "agy_network.json"),
-            net_updates,
-            defaults_if_missing=net_defaults,
+            os.path.join(config_dir, "agy_modules_state.json"),
+            modules_state_updates,
             unix_mode=0o600,
         )
 
@@ -835,7 +1019,7 @@ class PatchEngine:
         with _PatchLock(self.resources_dir, writable=not needs_elevation):
             if progress_cb:
                 progress_cb("Остановка процессов Antigravity...", 0.2)
-            if not terminate_antigravity_processes():
+            if not terminate_antigravity_processes(ag_dir=self.antigravity_dir):
                 raise RuntimeError("Не удалось закрыть процессы Antigravity. Закройте их вручную.")
 
             if not wait_for_file_unlock(self.target_asar):
@@ -878,20 +1062,30 @@ class PatchEngine:
 
             entries, unpacked_dirs = archive.read_all_entries()
 
-            mod_dir = os.path.join(self.customization_root, "modules")
-            for m in AUTONOMOUS_MODULES:
-                with open(os.path.join(mod_dir, m), "rb") as mf:
-                    data = mf.read()
-                if m == "wallpaperEngine.js" and wallpaper_dir.strip():
-                    text = data.decode("utf-8")
-                    data = _replace_default_wallpaper_dir(text, wallpaper_dir.strip()).encode("utf-8")
-                entries[f"dist/{m}"] = {"kind": "packed", "data": data, "executable": False}
+            manifest_spec = _load_patch_manifest(self.customization_root)
+            hooks_spec = _load_host_hooks(self.customization_root, manifest_spec)
 
-            sys_dir = os.path.join(self.customization_root, "patched_system")
-            for s in PATCHED_SYSTEM_FILES:
-                with open(os.path.join(sys_dir, s), "rb") as sf:
-                    data = sf.read()
-                entries[f"dist/{s}"] = {"kind": "packed", "data": data, "executable": False}
+            # Remove any legacy autonomous module entries before deploying dist/agy/**
+            for m in LEGACY_AUTONOMOUS_MODULES:
+                entries.pop(f"dist/{m}", None)
+            for stale_key in [k for k in entries if k.startswith("dist/agy/")]:
+                entries.pop(stale_key, None)
+
+            hook_errors = apply_host_hooks_to_entries(entries, hooks_spec, validate_only=False)
+            if hook_errors:
+                raise RuntimeError("Host hook injection failed:\n" + "\n".join(hook_errors))
+
+            agy_dir = os.path.join(self.customization_root, str(manifest_spec.get("sourceRoot") or "agy"))
+            deploy_root = str(manifest_spec.get("deployRoot") or "dist/agy").strip("/")
+            for rel in manifest_spec.get("files", []):
+                norm_rel = str(rel).replace("\\", "/").lstrip("/")
+                with open(os.path.join(agy_dir, norm_rel.replace("/", os.sep)), "rb") as pf:
+                    data = pf.read()
+                entries[f"{deploy_root}/{norm_rel}"] = {
+                    "kind": "packed",
+                    "data": data,
+                    "executable": False,
+                }
 
             orig_sha = _sha256_file(source_asar)
             mods = enabled_modules or {
@@ -900,7 +1094,21 @@ class PatchEngine:
                 "context": True,
                 "i18n": True,
                 "accounts": True,
-                "smartNetwork": True,
+            }
+            embedded_manifest = {
+                "patcher": "Ave Maria Antigravity Patcher",
+                "schemaVersion": manifest_spec.get("schemaVersion", 2),
+                "version": PATCHER_VERSION,
+                "installed_at": datetime.now(timezone.utc).isoformat(),
+                "antigravity_dir": self.antigravity_dir,
+                "wallpaper_dir": wallpaper_dir,
+                "modules": mods,
+                "orig_sha256": orig_sha,
+            }
+            entries[AGY_IN_ASAR_MANIFEST] = {
+                "kind": "packed",
+                "data": json.dumps(embedded_manifest, indent=2).encode("utf-8"),
+                "executable": False,
             }
 
             if needs_elevation:
@@ -992,7 +1200,7 @@ class PatchEngine:
         with _PatchLock(self.resources_dir, writable=not needs_elevation):
             if progress_cb:
                 progress_cb("Остановка процессов Antigravity...", 0.2)
-            if not terminate_antigravity_processes():
+            if not terminate_antigravity_processes(ag_dir=self.antigravity_dir):
                 raise RuntimeError("Не удалось закрыть процессы Antigravity. Закройте их вручную.")
             if os.path.exists(self.target_asar) and not wait_for_file_unlock(self.target_asar):
                 raise RuntimeError("app.asar заблокирован другим процессом.")
@@ -1073,9 +1281,12 @@ class PatchEngine:
                     raise last_exc or FileNotFoundError("Не найден читаемый ASAR для отката.")
                 entries, unpacked_dirs = archive.read_all_entries()
 
-                for m in AUTONOMOUS_MODULES:
+                for m in LEGACY_AUTONOMOUS_MODULES:
                     entries.pop(f"dist/{m}", None)
-                for s in PATCHED_SYSTEM_FILES:
+                entries.pop(AGY_IN_ASAR_MANIFEST, None)
+                for agy_key in [k for k in entries if k.startswith("dist/agy/")]:
+                    entries.pop(agy_key, None)
+                for s in sorted(f for f in os.listdir(orig_sys_dir) if f.endswith(".js")):
                     with open(os.path.join(orig_sys_dir, s), "rb") as sf:
                         entries[f"dist/{s}"] = {"kind": "packed", "data": sf.read(), "executable": False}
 
