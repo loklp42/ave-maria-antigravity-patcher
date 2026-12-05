@@ -85,7 +85,7 @@ async function run() {
         ].map((rel) => fs.readFileSync(path.join(ROOT, rel), "utf8")).join("\n");
         const tok = wp.getLocalServerToken();
         const mkReq = (method, headers = {}) => ({ method, headers });
-        console.log("[1/23] Checking JS syntax of all agy/ files, patch-manifest & 11 host-hooks transformed files...");
+        console.log("[1/23] Checking JS syntax of all agy/ files, patch-manifest & 10 host-hooks transformed files...");
         {
             const agyDir = path.join(ROOT, "customization/agy");
             const agyJsFiles = [];
@@ -118,7 +118,7 @@ async function run() {
             assert.deepStrictEqual(agyAllFiles.slice().sort(), manifest.files.slice().sort(), "patch-manifest.json must match customization/agy files 1:1");
 
             const hooksManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "customization/hooks/host-hooks.json"), "utf8"));
-            assert.strictEqual(hooksManifest.files.length, 11, `Expected 11 host hook specs, got ${hooksManifest.files.length}`);
+            assert.strictEqual(hooksManifest.files.length, 10, `Expected 10 host hook specs, got ${hooksManifest.files.length}`);
             for (const entry of hooksManifest.files) {
                 const origPath = path.join(ROOT, "customization/original_system", path.basename(entry.target));
                 assert(fs.existsSync(origPath), `Missing stock fixture: ${origPath}`);
@@ -1068,6 +1068,20 @@ async function run() {
                     ph.initEnabledPlugins(bs);
                 }
             }
+        }
+
+        // Regression test: separated patcher version & target Antigravity compatibility in manifest & CHANGELOG
+        const patchManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "customization/patch-manifest.json"), "utf8"));
+        assert.ok(
+            typeof patchManifest.targetAntigravityVersion === "string" && patchManifest.targetAntigravityVersion.trim().length > 0,
+            "patch-manifest.json must declare targetAntigravityVersion"
+        );
+        const changelog = fs.readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
+        for (const tag of ["v2.38.0", "v2.37.0", "v2.35.0", "v2.34.0"]) {
+            assert.ok(
+                new RegExp(`^## ${tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(\\d{4}-\\d{2}-\\d{2}\\) — .+ · Antigravity `, "m").test(changelog),
+                `CHANGELOG.md must have unified header with title and Antigravity compatibility for ${tag}`
+            );
         }
     } finally {
         Module._load = origLoad;

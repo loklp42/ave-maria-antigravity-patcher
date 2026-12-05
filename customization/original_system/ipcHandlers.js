@@ -60,6 +60,8 @@ const utils_1 = require("./utils");
 const windowState_1 = require("./windowState");
 const hubZoom_1 = require("./hubZoom");
 const wcvBrowserRegistry_1 = require("./wcvBrowserRegistry");
+const chromeCookieImportIpc_1 = require("./chromeCookieImportIpc");
+const webviewCookieSites_1 = require("./webviewCookieSites");
 const wcvIpcHandlers_1 = require("./wcvIpcHandlers");
 const guestDialogController_1 = require("./guestDialogController");
 const guestFileChooserController_1 = require("./guestFileChooserController");
@@ -246,6 +248,10 @@ function registerIpcHandlers(storageManager, deps = {}) {
             return null;
         }
     });
+    // Built-in browser cookie and site data controls (Settings → Browser).
+    // Only the Hub renderer's own main frame: not guests, guest popups,
+    // auxiliary windows or SSH windows, and a missing senderFrame fails closed.
+    (0, webviewCookieSites_1.registerWebviewCookieSiteHandlers)(localOnly, wcvIpcHandlers_1.isAuthorizedHubMainFrameEvent);
     // Like 'dialog:open-workspace' but allows selecting multiple folders,
     // returning an array of paths (empty if cancelled).
     localOnly('dialog:open-workspaces', async () => {
@@ -478,12 +484,10 @@ function registerIpcHandlers(storageManager, deps = {}) {
         // The sender's own window: each window has its own overlay, and a theme
         // change reaches every window's renderer, focused or not.
         const win = windowForSender(event?.sender);
-        // Windows and Linux windows both get a native caption-button overlay
-        // (see createWindow in utils.ts), so keep them in sync; macOS has none.
-        // A window whose page draws its own buttons (Insiders by default, or
-        // --custom-window-controls) has no overlay to update (Electron would
-        // throw), so do nothing for it. Asked per window, not per app: SSH
-        // windows keep the native buttons (see createWindow), so update theirs.
+        // Only SSH windows on Windows and Linux have a native caption-button
+        // overlay to keep in sync (see createWindow in utils.ts). macOS has
+        // none, and a window whose page draws its own buttons (every local
+        // Windows and Linux window) has none to update (Electron would throw).
         if (win && !(0, utils_1.isMacOS)() && !(0, utils_1.hasCustomWindowControls)(win)) {
             // Omit a missing height: Electron keeps the fields it isn't given, so
             // a colors-only update must not reset a taller titlebar's buttons.
@@ -1118,6 +1122,9 @@ function registerIpcHandlers(storageManager, deps = {}) {
     });
     localOnly('script-jail:warm', async (event) => {
         return (0, scriptJail_1.warmScriptJail)(event?.sender, event?.senderFrame);
+    });
+    (0, chromeCookieImportIpc_1.registerChromeCookieImportIpcHandlers)(localOnly, {
+        isEnabled: deps.isChromeCookieImportEnabled,
     });
     (0, wcvIpcHandlers_1.registerWcvIpcHandlers)(undefined, undefined, storageManager);
     return {

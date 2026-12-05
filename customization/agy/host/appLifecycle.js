@@ -26,6 +26,7 @@ function applyEarlyCliProfileIsolation(app, pathsMod) {
 }
 
 let _activeStorageManager = null;
+let _storageSyncSub = null;
 const _pendingDeepLinksByAccount = new Map();
 
 function enqueuePendingDeepLink(accountId, entry) {
@@ -123,9 +124,9 @@ function handleSecondInstanceDeepLink(url, { app, protocol, isOAuthSuccessLink, 
     return true;
 }
 
-function resolveColdStartDeepLinkAccountId({ headless, devUrl, cliProfile }) {
-    if (headless || devUrl) return "";
-    if (cliProfile) return cliProfile;
+function resolveStartupAccountPlan() {
+    let initialAccountId = null;
+    let restoreSessionPlan = null;
     try {
         const wpCfg = mediaScanner.readAppearanceConfig();
         const startupMode = wpCfg.accountStartupMode || "picker";
@@ -133,19 +134,37 @@ function resolveColdStartDeepLinkAccountId({ headless, devUrl, cliProfile }) {
         if (startupMode === "primary") {
             const primaryId = String(wpCfg.primaryAccountId || "default").trim().toLowerCase();
             const target = accounts.find((a) => a.id === primaryId) || accounts.find((a) => a.id === "default") || accounts[0];
-            if (target?.id) return target.id;
+            if (target?.id) initialAccountId = target.id;
         } else if (startupMode === "last" && accounts.length > 0) {
             const sorted = [...accounts].sort((a, b) => (b.lastUsedAt || 0) - (a.lastUsedAt || 0));
-            if (sorted[0]?.id) return sorted[0].id;
+            if (sorted[0]?.id) initialAccountId = sorted[0].id;
         } else if (startupMode === "all_open" && accounts.length > 0) {
             const sess = accountsStore.readTabSessionState?.();
             const validIds = new Set(accounts.map((a) => a.id));
-            if (sess?.activeId && validIds.has(sess.activeId)) return sess.activeId;
-            const firstValid = (Array.isArray(sess?.openIds) ? sess.openIds : []).find((id) => validIds.has(id));
-            if (firstValid) return firstValid;
+            const seen = new Set();
+            const restoreIds = [];
+            for (const rawId of (Array.isArray(sess?.openIds) ? sess.openIds : [])) {
+                const normId = String(rawId || "").trim().toLowerCase();
+                if (normId && validIds.has(normId) && !seen.has(normId)) {
+                    seen.add(normId);
+                    restoreIds.push(normId);
+                }
+            }
+            if (restoreIds.length > 0) {
+                const activeNorm = String(sess?.activeId || "").trim().toLowerCase();
+                const targetActive = (activeNorm && restoreIds.includes(activeNorm)) ? activeNorm : restoreIds[0];
+                initialAccountId = targetActive;
+                restoreSessionPlan = { openIds: restoreIds, activeId: targetActive };
+            }
         }
     } catch {}
-    return "default";
+    return { initialAccountId, restoreSessionPlan };
+}
+
+function resolveColdStartDeepLinkAccountId({ headless, devUrl, cliProfile }) {
+    if (headless || devUrl) return "";
+    if (cliProfile) return cliProfile;
+    return resolveStartupAccountPlan().initialAccountId || "default";
 }
 
 function resolveDeepLinkGetStored(event, { getPendingDeepLink, setPendingDeepLink, isRemoteContents, isAuthorizedHubMainFrameEvent }) {
@@ -374,6 +393,21 @@ async function bootTabbedApplication(ctx) {
         }
     }));
 
+    _storageSyncSub?.dispose?.();
+    _storageSyncSub = storageManager.onDidChange?.((changes) => {
+        if (!changes || typeof changes !== "object") return;
+        for (const win of (hostDeps?.utils?.getHubWindows?.() || [])) {
+            const activeWc = hostDeps?.utils?.getHubWebContents?.(win) || null;
+            const scoped = typeof storageManager.scope === "function" ? storageManager.scope(win, changes) : changes;
+            if (!scoped || Object.keys(scoped).length === 0) continue;
+            for (const wc of windowRegistry.getAllHubWebContents(win)) {
+                if (wc !== activeWc && !wc.isDestroyed?.()) {
+                    try { wc.send?.("storage:changed", scoped); } catch {}
+                }
+            }
+        }
+    }) || null;
+
     if (computerUseOn) registerComputerUse?.();
     syncBrowserViewerRegistration(false);
 
@@ -442,37 +476,7 @@ async function bootTabbedApplication(ctx) {
     } else if (pendingDeepLink) {
         initialAccountId = (typeof pendingDeepLink === "object" && pendingDeepLink.accountId) ? pendingDeepLink.accountId : "default";
     } else {
-        try {
-            const wpCfg = mediaScanner.readAppearanceConfig();
-            const startupMode = wpCfg.accountStartupMode || "picker";
-            const accounts = accountsStore.loadAccounts();
-            if (startupMode === "primary") {
-                const primaryId = String(wpCfg.primaryAccountId || "default").trim().toLowerCase();
-                const target = accounts.find((a) => a.id === primaryId) || accounts.find((a) => a.id === "default") || accounts[0];
-                if (target) initialAccountId = target.id;
-            } else if (startupMode === "last" && accounts.length > 0) {
-                const sorted = [...accounts].sort((a, b) => (b.lastUsedAt || 0) - (a.lastUsedAt || 0));
-                if (sorted[0]?.id) initialAccountId = sorted[0].id;
-            } else if (startupMode === "all_open" && accounts.length > 0) {
-                const sess = accountsStore.readTabSessionState?.();
-                const validIds = new Set(accounts.map((a) => a.id));
-                const seen = new Set();
-                const restoreIds = [];
-                for (const rawId of (Array.isArray(sess?.openIds) ? sess.openIds : [])) {
-                    const normId = String(rawId || "").trim().toLowerCase();
-                    if (normId && validIds.has(normId) && !seen.has(normId)) {
-                        seen.add(normId);
-                        restoreIds.push(normId);
-                    }
-                }
-                if (restoreIds.length > 0) {
-                    const activeNorm = String(sess?.activeId || "").trim().toLowerCase();
-                    const targetActive = (activeNorm && restoreIds.includes(activeNorm)) ? activeNorm : restoreIds[0];
-                    initialAccountId = targetActive;
-                    restoreSessionPlan = { openIds: restoreIds, activeId: targetActive };
-                }
-            }
-        } catch {}
+        ({ initialAccountId, restoreSessionPlan } = resolveStartupAccountPlan());
     }
 
     await tabManager.createMainTabWindow(storageManager, { initialAccountId });
@@ -547,6 +551,8 @@ async function handleBeforeQuitCleanup({
     browserViewerHandler,
     browserViewerRegistered,
 }) {
+    _storageSyncSub?.dispose?.();
+    _storageSyncSub = null;
     captureWindow?.disposeCaptureWindow?.();
     try { windowState?.flushTrackedWindowState?.(utils?.getFocusedHubWindow?.()); } catch {}
     sshWindows?.freeze?.();

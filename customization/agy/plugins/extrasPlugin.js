@@ -203,12 +203,15 @@ function sanitizeExtrasConfig(raw, authCtx = {}) {
     if (raw.sfxProfile === "soft" || raw.sfxProfile === "glass" || raw.sfxProfile === "minimal") {
         out.sfxProfile = raw.sfxProfile;
     }
-    if (raw.playerOpenMode === "click" || raw.playerOpenMode === "hover") {
-        out.playerOpenMode = raw.playerOpenMode;
-        out.hoverOpenPlayer = raw.playerOpenMode === "hover";
-    } else if (typeof raw.hoverOpenPlayer === "boolean") {
-        out.hoverOpenPlayer = raw.hoverOpenPlayer;
-        out.playerOpenMode = raw.hoverOpenPlayer ? "hover" : "click";
+    const rawWidgetMode = (raw.widgetOpenMode === "click" || raw.widgetOpenMode === "hover")
+        ? raw.widgetOpenMode
+        : ((raw.playerOpenMode === "click" || raw.playerOpenMode === "hover")
+            ? raw.playerOpenMode
+            : (typeof raw.hoverOpenPlayer === "boolean" ? (raw.hoverOpenPlayer ? "hover" : "click") : null));
+    if (rawWidgetMode) {
+        out.widgetOpenMode = rawWidgetMode;
+        out.playerOpenMode = rawWidgetMode;
+        out.hoverOpenPlayer = rawWidgetMode === "hover";
     }
     const rawEqPos = raw.eqPosition === "player" ? "header" : (raw.eqPosition === "hidden" ? "off" : raw.eqPosition);
     if (rawEqPos === "composer" || rawEqPos === "header" || rawEqPos === "off") {

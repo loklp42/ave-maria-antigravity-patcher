@@ -530,7 +530,9 @@ function applyPanelTranslations() {
     setTxt("#btn-goto-topbar", ru ? "Открыть вкладки" : "Tab bar settings");
     setTxt("#t-w-hide-idle", ru ? "Скрывать при простое" : "Hide When Idle");
     setTxt("#t-w-hide-idle-sub", ru ? "Убирает плашку плеера, если в ОС нет активного воспроизведения" : "Hides the player pill when no media is playing in OS");
-    setTxt("#t-w-pop", ru ? "Открытие карточки плеера" : "Player Card Trigger");
+    setTxt("#t-cat-w-popovers", ru ? "Всплывающие виджеты" : "Widget Popovers");
+    setTxt("#t-w-pop", ru ? "Открытие всплывающих виджетов" : "Widget Popover Trigger");
+    setTxt("#t-w-pop-sub", ru ? "Единый режим для карточки плеера, окна контекста и панели аккаунтов" : "Unified strict trigger for player card, context window and accounts panel");
     setTxt("#lbl-w-pop-click", ru ? "По нажатию" : "On Click");
     setTxt("#lbl-w-pop-hover", ru ? "По наведению" : "On Hover");
     setTxt("#t-w-eq", ru ? "Визуализация бита" : "Beat Visualizer");
@@ -1520,8 +1522,9 @@ function syncWidgetsSection() {
     setHidden("#banner-ppos-topbar-hidden", !pposHiddenConflict);
 
     setSw("#sw-w-hide-idle", !!ex.hidePlayerWhenIdle);
+    const curPopMode = ex.widgetOpenMode || ex.playerOpenMode || (ex.hoverOpenPlayer ? "hover" : "click");
     for (const b of $$("#seg-w-pop button[data-pop]")) {
-        b.classList?.toggle("active", b.dataset.pop === (ex.playerOpenMode || "click"));
+        b.classList?.toggle("active", b.dataset.pop === curPopMode);
     }
 
     const rawEqPos = ex.eqPosition || "composer";
@@ -3184,7 +3187,10 @@ if ($("#sw-w-hide-idle")) {
     $("#sw-w-hide-idle").onclick = (e) => emitExtrasPref({ hidePlayerWhenIdle: !e.currentTarget.classList.contains("on") });
 }
 for (const b of $$("#seg-w-pop button[data-pop]")) {
-    b.onclick = () => emitExtrasPref({ playerOpenMode: b.dataset.pop || "click" });
+    b.onclick = () => {
+        const m = b.dataset.pop === "hover" ? "hover" : "click";
+        emitExtrasPref({ widgetOpenMode: m, playerOpenMode: m });
+    };
 }
 for (const b of $$("#seg-w-eq button[data-eqpos]")) {
     b.onclick = () => emitExtrasPref({ eqPosition: b.dataset.eqpos || "composer" });

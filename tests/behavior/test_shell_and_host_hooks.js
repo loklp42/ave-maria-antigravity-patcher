@@ -208,6 +208,7 @@ async function run() {
                 return { session: { defaultSession }, protocol: { registerSchemesAsPrivileged() {}, handle() {} } };
             }
             if (request === "./faviconStore") return { FAVICON_SCHEME: "agy-favicon", lookupFaviconToken: () => undefined };
+            if (request === "./mcpAppViews") return { MCP_APP_VIEW_SCHEME: "agy-mcp-app", isMcpAppViewSession: () => false, installMcpAppViewAttachPolicy() {}, configureMcpAppViewGuest() {}, registerMcpAppViewIpc() {} };
             if (request === "./redirects") return { fetchWithoutFollowing: async () => new Response(), pluginResponse: (r) => r };
             return prevCsLoad.apply(this, arguments);
         };
@@ -2537,6 +2538,41 @@ async function run() {
                 assert.strictEqual(uiQuitCalls, 1, "Clicking ready update button must invoke quitAndInstall()");
                 updSb.window.dispatchEvent({ type: "pagehide" });
             }
+        }
+
+        console.log("[24/23] Testing compact host-hooks exports, storage onDidChange fan-out & schemeAndIpc grant helpers...");
+        {
+            const windowRegistry = require(path.join(ROOT, "customization/agy/host/windowRegistry.js"));
+            const schemeAndIpc = require(path.join(ROOT, "customization/agy/host/schemeAndIpc.js"));
+            const lsPool = require(path.join(ROOT, "customization/agy/host/lsPool.js"));
+
+            for (const fnName of ["getActiveProfileName", "getGeminiDirForProfile", "isDefaultProfileIsolated", "resetPathsStateForTest"]) {
+                assert.strictEqual(typeof schemeAndIpc.pathsExports[fnName], "function", `pathsExports must expose ${fnName}`);
+            }
+            for (const fnName of ["isTabHostWindow", "registerTabHostWindow", "setActiveHubViewForWindow", "getAllHubWebContents"]) {
+                assert.strictEqual(typeof windowRegistry.utilsExports[fnName], "function", `utilsExports must expose ${fnName}`);
+            }
+            for (const fnName of ["ensureProfileServer", "startAndMonitorLanguageServer", "switchActiveProfileInPlace", "killLanguageServer"]) {
+                assert.strictEqual(typeof lsPool.lsExports[fnName], "function", `lsExports must expose ${fnName}`);
+            }
+
+            const csExports = schemeAndIpc.createCustomSchemeSessionExports({
+                defaultAuthoritiesMap: new Map(),
+                redirects: {},
+                faviconScheme: "agy-favicon",
+                handleFaviconProtocolRequest: () => new Response(null, { status: 404 }),
+            });
+            assert.strictEqual(typeof csExports.isAllowedSidecarAuthorityUrl, "function");
+            assert.strictEqual(typeof csExports.registerCustomSchemeHandlersForSession, "function");
+
+            // Grant folder helpers return picked paths safely even with missing/mocked tabManager
+            assert.strictEqual(await schemeAndIpc.handleOpenWorkspaceGrant(null, "D:\\proj", ""), "D:\\proj");
+            assert.deepStrictEqual(await schemeAndIpc.handleOpenWorkspacesGrant(null, ["D:\\p1", "D:\\p2"], ""), ["D:\\p1", "D:\\p2"]);
+
+            // Inactive-tab storage:changed fan-out via storageManager.onDidChange
+            const appLifecycleSrc = fs.readFileSync(path.join(ROOT, "customization/agy/host/appLifecycle.js"), "utf8");
+            assert(appLifecycleSrc.includes("_storageSyncSub = storageManager.onDidChange"), "appLifecycle.js must subscribe to storageManager.onDidChange for inactive tabs");
+            assert(!fs.readFileSync(path.join(ROOT, "customization/hooks/host-hooks.json"), "utf8").includes("dist/storage.js"), "host-hooks.json must not patch dist/storage.js");
         }
     } finally {
         Module._load = origLoad;

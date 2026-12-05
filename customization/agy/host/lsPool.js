@@ -173,19 +173,68 @@ function configureLanguageServerPool(options = {}) {
     }
 }
 
-function getProfileServerInfo(profileId) {
-    const key = normalizeProfileKey(profileId);
-    const entry = _profileServers.get(key);
-    if (!entry || !isServerEntryAlive(entry)) return null;
+function formatPoolEntryInfo(entry, extra = {}) {
     return {
-        profileKey: key,
+        profileKey: entry.profileKey,
         port: entry.port,
         csrf: entry.csrf,
         baseUrl: `https://127.0.0.1:${entry.port}`,
-        running: true,
         winUser: entry.winUser || "",
         geminiDir: entry.geminiDir || "",
+        ...extra,
     };
+}
+
+function getProfileServerInfo(profileId) {
+    const entry = _profileServers.get(normalizeProfileKey(profileId));
+    return entry && isServerEntryAlive(entry) ? formatPoolEntryInfo(entry, { running: true }) : null;
+}
+
+function activateEntryInLsHost(entry, authBootstrapOverride) {
+    const authBootstrap = authBootstrapOverride || _hostDeps.authBootstrap || bootstrap.getService("authBootstrap") || {};
+    _lsProcess = entry.process;
+    _lsStdinIsLiveness = entry.stdinIsLiveness;
+    authBootstrap.setActiveLanguageServerAuth?.({ port: entry.port, csrfToken: entry.csrf });
+}
+
+function buildPoolEntry(profileKey, generation, handle, csrf, opts = {}) {
+    return {
+        profileKey,
+        generation,
+        process: handle.process,
+        port: handle.port,
+        csrf,
+        exitPromise: handle.exitPromise,
+        stdinIsLiveness: handle.stdinIsLiveness,
+        intentionalStop: false,
+        winUser: handle.winUser || opts.winUser || "",
+        geminiDir: handle.geminiDir || opts.geminiDir || "",
+    };
+}
+
+function resolveProfileIsolationMeta(profileKey, options = {}) {
+    const pathsMod = _hostDeps.paths || schemeAndIpc;
+    let winUser = typeof options.winUser === "string" ? options.winUser.trim() : "";
+    let geminiDir = typeof options.geminiDir === "string" ? options.geminiDir.trim() : "";
+    let isolated = profileKey !== "default" || Boolean(options.isolated || winUser || geminiDir);
+    if (profileKey === "default" && !isolated && typeof pathsMod.isDefaultProfileIsolated === "function") {
+        isolated = Boolean(pathsMod.isDefaultProfileIsolated());
+    }
+    if ((isolated || profileKey !== "default") && (!winUser || !geminiDir)) {
+        try {
+            const acc = accountsStore.getRawAccountById?.(profileKey) ?? accountsStore.getAccountById(profileKey);
+            if (acc && (profileKey !== "default" || acc.isolated || (acc.isolationMode && acc.isolationMode !== "native"))) {
+                if (!winUser && typeof acc.winUser === "string") winUser = acc.winUser.trim();
+                if (!geminiDir && typeof acc.geminiDir === "string") geminiDir = acc.geminiDir.trim();
+            }
+        } catch {}
+    }
+    const profileArg = (profileKey !== "default" || isolated) ? profileKey : "";
+    const useWinIsolation = Boolean(process.platform === "win32" && profileArg && winUser);
+    const resolvedGeminiDir = profileArg
+        ? (geminiDir || (useWinIsolation ? winIsolation.getIsolatedGeminiDir(profileArg) : pathsMod.getGeminiDirForProfile(profileArg)))
+        : "";
+    return { winUser, geminiDir, isolated, profileArg, useWinIsolation, resolvedGeminiDir };
 }
 
 function setActiveProfileServer(profileId) {
@@ -194,9 +243,7 @@ function setActiveProfileServer(profileId) {
     const setProf = _hostDeps.paths?.setActiveProfileName || schemeAndIpc.setActiveProfileName;
     setProf(key === "default" ? "" : key, false);
     if (entry && isServerEntryAlive(entry)) {
-        _lsProcess = entry.process;
-        _lsStdinIsLiveness = entry.stdinIsLiveness;
-        _hostDeps.authBootstrap?.setActiveLanguageServerAuth?.({ port: entry.port, csrfToken: entry.csrf });
+        activateEntryInLsHost(entry);
         return { ok: true, port: entry.port, csrf: entry.csrf, profileKey: key };
     }
     return { ok: false, profileKey: key };
@@ -245,17 +292,15 @@ function extractCrashStackTrace(stderr) {
     return crashLines.length > 0 ? crashLines.join("\n") : undefined;
 }
 
-function setupNodeModules(env, modules) {
+function applyChromeDevtoolsMcpEnv(env) {
     const appRef = _hostDeps.electron?.app || electronApp;
-    for (const mod of modules) {
-        let entryPoint = "";
-        if (!appRef?.isPackaged) {
-            entryPoint = path.join(__dirname, "../../..", "node_modules", mod.name, ...mod.relativePath);
-        } else {
-            entryPoint = path.join(process.resourcesPath, "app.asar.unpacked", "node_modules", mod.name, ...mod.relativePath);
-        }
-        env[mod.envVar] = entryPoint;
-    }
+    const base = appRef?.isPackaged
+        ? path.join(process.resourcesPath, "app.asar.unpacked", "node_modules")
+        : path.join(__dirname, "../../..", "node_modules");
+    env["CHROME_DEVTOOLS_MCP_JS"] = path.join(base, "chrome-devtools-mcp", "build", "src", "bin", "chrome-devtools-mcp.js");
+    env["CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY"] = "1";
+    env["CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS"] = "1";
+    env["CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS"] = "1";
 }
 
 function setupLocalCertTrustForSession(targetSession) {
@@ -287,8 +332,14 @@ async function killSingleProcess(proc, stdinIsLiveness) {
         proc.once("exit", () => resolve());
     });
     if (stdinIsLiveness && proc.stdin && !proc.stdin.destroyed) {
-        proc.stdin.end();
-    } else if (process.platform === "win32" && pid !== undefined) {
+        try { proc.stdin.end(); } catch {}
+        const graceful = await Promise.race([
+            exitPromise.then(() => "exited"),
+            sleep(process.platform === "win32" ? 2000 : 5000).then(() => "timeout"),
+        ]);
+        if (graceful === "exited") return;
+    }
+    if (process.platform === "win32" && pid !== undefined) {
         await promisify(childProcess.execFile)("taskkill", ["/pid", String(pid), "/T", "/F"], {
             timeout: 5000,
             windowsHide: true,
@@ -310,31 +361,17 @@ async function killSingleProcess(proc, stdinIsLiveness) {
 
 async function startLanguageServer(port, csrf, options = {}) {
     const isWindows = process.platform === "win32";
-    const { headless, hostBridgeUrl, hostBridgeToken, wsl, profileId, winUser, geminiDir: explicitGeminiDir } = options;
+    const { headless, hostBridgeUrl, hostBridgeToken, wsl, profileId } = options;
     const pathsMod = _hostDeps.paths || schemeAndIpc;
     const authBootstrap = _hostDeps.authBootstrap || bootstrap.getService("authBootstrap") || {};
     const appRef = _hostDeps.electron?.app || electronApp;
     const profileKey = normalizeProfileKey(profileId !== undefined ? profileId : pathsMod.getActiveProfileName());
-    let resolvedWinUser = typeof winUser === "string" ? winUser.trim() : "";
-    let resolvedExplicitGeminiDir = typeof explicitGeminiDir === "string" ? explicitGeminiDir.trim() : "";
-    let isIsolatedProfile = profileKey !== "default" || Boolean(options.isolated || resolvedWinUser || resolvedExplicitGeminiDir);
-    if (profileKey === "default" && !isIsolatedProfile && typeof pathsMod.isDefaultProfileIsolated === "function") {
-        isIsolatedProfile = Boolean(pathsMod.isDefaultProfileIsolated());
-    }
-    if (isIsolatedProfile && (!resolvedWinUser || !resolvedExplicitGeminiDir)) {
-        try {
-            const acc = accountsStore.getRawAccountById?.(profileKey) ?? accountsStore.getAccountById(profileKey);
-            if (acc && (profileKey !== "default" || acc.isolated || (acc.isolationMode && acc.isolationMode !== "native"))) {
-                if (!resolvedWinUser && typeof acc.winUser === "string") resolvedWinUser = acc.winUser.trim();
-                if (!resolvedExplicitGeminiDir && typeof acc.geminiDir === "string") resolvedExplicitGeminiDir = acc.geminiDir.trim();
-            }
-        } catch {}
-    }
-    const profileArg = (profileKey !== "default" || isIsolatedProfile) ? profileKey : "";
-    const useWinIsolation = Boolean(isWindows && profileArg && resolvedWinUser);
-    const resolvedGeminiDir = profileArg
-        ? (resolvedExplicitGeminiDir || (useWinIsolation ? winIsolation.getIsolatedGeminiDir(profileArg) : pathsMod.getGeminiDirForProfile(profileArg)))
-        : "";
+    const {
+        winUser: resolvedWinUser,
+        profileArg,
+        useWinIsolation,
+        resolvedGeminiDir,
+    } = resolveProfileIsolationMeta(profileKey, options);
     const isForActive = profileKey === getActiveProfileKey();
 
     let launchProxy = null;
@@ -355,7 +392,20 @@ async function startLanguageServer(port, csrf, options = {}) {
                 _shellEnvPromise = null;
             });
     }
-    const loginShellEnv = _cachedShellEnv !== null ? _cachedShellEnv : await _shellEnvPromise;
+    const sesRef = _hostDeps.electron?.session || electronSession;
+    const [loginShellEnv, wslEnvExports] = await Promise.all([
+        _cachedShellEnv !== null ? Promise.resolve(_cachedShellEnv) : _shellEnvPromise,
+        wsl && !useWinIsolation && typeof _hostDeps.wsl?.resolveWslServerEnvironment === "function"
+            ? Promise.resolve(_hostDeps.wsl.resolveWslServerEnvironment({
+                distro: wsl.distro,
+                hostEnv: process.env,
+                loadDistroLoginEnv: _hostDeps.wsl.loadWslLoginShellEnv,
+                resolveSystemProxy: typeof sesRef?.defaultSession?.resolveProxy === "function"
+                    ? (url) => sesRef.defaultSession.resolveProxy(url)
+                    : undefined,
+            })).catch(() => "")
+            : Promise.resolve(""),
+    ]);
     if (_intentionalTermination) {
         throw new Error("Language server startup aborted during shutdown");
     }
@@ -402,12 +452,17 @@ async function startLanguageServer(port, csrf, options = {}) {
 
         let spawnCmd = lsBinary;
         let spawnArgs = args;
+        const wslExportsVar = _hostDeps.wsl?.WSL_ENV_EXPORTS_VAR || "";
         if (wsl && !useWinIsolation && _hostDeps.wsl) {
             args.push("--exit_on_stdin_close");
             spawnCmd = _hostDeps.wsl.WSL_EXE;
-            spawnArgs = _hostDeps.wsl.wslShellArgs(wsl.distro, `ANTIGRAVITY_VSCODE_HOST=1 exec "${wsl.binaryPath}" "$@"`, args);
+            const wslBootstrap = wslEnvExports && wslExportsVar
+                ? `eval "$${wslExportsVar}"; unset ${wslExportsVar}; ANTIGRAVITY_VSCODE_HOST=1 exec "${wsl.binaryPath}" "$@"`
+                : `ANTIGRAVITY_VSCODE_HOST=1 exec "${wsl.binaryPath}" "$@"`;
+            spawnArgs = _hostDeps.wsl.wslShellArgs(wsl.distro, wslBootstrap, args);
         }
         const env = { ...process.env, ...loginShellEnv };
+        if (wslExportsVar) delete env[wslExportsVar];
         if (!useWinIsolation && launchProxy) {
             proxyForwarding.applyProxyEnv(env, launchProxy);
         }
@@ -415,19 +470,19 @@ async function startLanguageServer(port, csrf, options = {}) {
         env["AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP"] = "1";
         if (!isWindows && profileArg && resolvedGeminiDir) {
             const xdgBase = path.join(resolvedGeminiDir, ".xdg");
-            const xdgConfig = path.join(xdgBase, "config");
-            const xdgData = path.join(xdgBase, "data");
-            const xdgCache = path.join(xdgBase, "cache");
-            const xdgState = path.join(xdgBase, "state");
-            for (const dir of [xdgBase, xdgConfig, xdgData, xdgCache, xdgState]) {
+            for (const [k, sub] of [["XDG_CONFIG_HOME", "config"], ["XDG_DATA_HOME", "data"], ["XDG_CACHE_HOME", "cache"], ["XDG_STATE_HOME", "state"]]) {
+                const dir = path.join(xdgBase, sub);
                 try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch {}
+                env[k] = dir;
             }
-            env["XDG_CONFIG_HOME"] = xdgConfig;
-            env["XDG_DATA_HOME"] = xdgData;
-            env["XDG_CACHE_HOME"] = xdgCache;
-            env["XDG_STATE_HOME"] = xdgState;
         }
-        if (wsl && !useWinIsolation) authBootstrap.appendWslAuthEnvForwarding?.(env);
+        if (wsl && !useWinIsolation) {
+            authBootstrap.appendWslAuthEnvForwarding?.(env);
+            if (wslEnvExports && wslExportsVar) {
+                env[wslExportsVar] = wslEnvExports;
+                authBootstrap.appendWslAuthEnvForwarding?.(env, `${wslExportsVar}/u`);
+            }
+        }
         if (appRef?.commandLine?.hasSwitch?.("remote-debugging-port")) {
             env["AGY_BROWSER_ACTIVE_PORT_FILE"] = pathsMod.getActivePortFilePath();
         } else {
@@ -435,17 +490,14 @@ async function startLanguageServer(port, csrf, options = {}) {
             delete env["AGY_BROWSER_WS_URL"];
         }
         if (!useWinIsolation) _hostDeps.utils?.setupNodeWrapper?.(env);
-        setupNodeModules(env, [{ name: "chrome-devtools-mcp", envVar: "CHROME_DEVTOOLS_MCP_JS", relativePath: ["build", "src", "bin", "chrome-devtools-mcp.js"] }]);
-        env["CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY"] = "1";
-        env["CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS"] = "1";
-        env["CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS"] = "1";
+        applyChromeDevtoolsMcpEnv(env);
 
         const stdinPayload = hasHostBridgeToken && hostBridgeToken ? `${hostBridgeToken}\n\n` : "";
-        let proc;
         const redactFn = authBootstrap.redactSensitiveArgsForLog || ((a) => a);
-        if (useWinIsolation) {
-            console.log(`Spawning [${profileKey}] isolated as Windows user "${resolvedWinUser}": ${lsBinary} ${redactFn(args).join(" ")}`);
-            try {
+        let proc;
+        try {
+            if (useWinIsolation) {
+                console.log(`Spawning [${profileKey}] isolated as Windows user "${resolvedWinUser}": ${lsBinary} ${redactFn(args).join(" ")}`);
                 proc = winIsolation.spawnIsolatedLanguageServer({
                     accountId: profileKey,
                     winUser: resolvedWinUser,
@@ -455,22 +507,16 @@ async function startLanguageServer(port, csrf, options = {}) {
                     proxy: launchProxy,
                     stdinPayload,
                 });
-            } catch (spawnErr) {
-                closeLogStream();
-                reject(spawnErr);
-                return;
-            }
-        } else {
-            console.log(`Spawning [${profileKey}]: ${spawnCmd} ${redactFn(spawnArgs).join(" ")}`);
-            try {
+            } else {
+                console.log(`Spawning [${profileKey}]: ${spawnCmd} ${redactFn(spawnArgs).join(" ")}`);
                 proc = childProcess.spawn(spawnCmd, spawnArgs, { stdio: ["pipe", "pipe", "pipe"], env });
-            } catch (spawnErr) {
-                closeLogStream();
-                reject(spawnErr);
-                return;
             }
+        } catch (spawnErr) {
+            closeLogStream();
+            reject(spawnErr);
+            return;
         }
-        const stdinIsLiveness = Boolean(wsl && !useWinIsolation);
+        const stdinIsLiveness = Boolean((wsl && !useWinIsolation) || useWinIsolation);
         _inFlightProcs.set(proc, stdinIsLiveness);
         if (isForActive) {
             _lsProcess = proc;
@@ -487,8 +533,6 @@ async function startLanguageServer(port, csrf, options = {}) {
             } else if (!headless && !wsl) {
                 proc.stdin?.end?.();
             }
-        } else {
-            proc.stdin?.end?.();
         }
         const combined = new stream.PassThrough();
         combined.on("error", () => {});
@@ -678,23 +722,10 @@ function monitorLsCrashInternal(entry, port, csrf, options) {
                     await killSingleProcess(newHandle.process, newHandle.stdinIsLiveness).catch(() => {});
                     return;
                 }
-                const newEntry = {
-                    profileKey,
-                    generation: myGen,
-                    process: newHandle.process,
-                    port: newHandle.port,
-                    csrf: nextCsrf,
-                    exitPromise: newHandle.exitPromise,
-                    stdinIsLiveness: newHandle.stdinIsLiveness,
-                    intentionalStop: false,
-                    winUser: spawnOpts.winUser,
-                    geminiDir: spawnOpts.geminiDir,
-                };
+                const newEntry = buildPoolEntry(profileKey, myGen, newHandle, nextCsrf, spawnOpts);
                 _profileServers.set(profileKey, newEntry);
                 if (profileKey === getActiveProfileKey()) {
-                    _lsProcess = newEntry.process;
-                    _lsStdinIsLiveness = newEntry.stdinIsLiveness;
-                    authBootstrap.setActiveLanguageServerAuth?.({ port: newEntry.port, csrfToken: nextCsrf });
+                    activateEntryInLsHost(newEntry, authBootstrap);
                     spawnOpts.onPortChanged?.(newEntry.port);
                 }
                 spawnOpts.onInstancePortChanged?.(profileKey, newEntry.port, nextCsrf);
@@ -725,24 +756,11 @@ async function startAndMonitorLanguageServer(port, csrf, options = {}) {
     const profileKey = normalizeProfileKey(options.profileId !== undefined ? options.profileId : pathsMod.getActiveProfileName());
     const gen = bumpProfileGeneration(profileKey);
     const handle = await startLanguageServer(port, csrf, { ...options, profileId: profileKey });
-    const entry = {
-        profileKey,
-        generation: gen,
-        process: handle.process,
-        port: handle.port,
-        csrf,
-        exitPromise: handle.exitPromise,
-        stdinIsLiveness: handle.stdinIsLiveness,
-        intentionalStop: false,
-        winUser: handle.winUser || options.winUser || "",
-        geminiDir: handle.geminiDir || options.geminiDir || "",
-    };
+    const entry = buildPoolEntry(profileKey, gen, handle, csrf, options);
     _profileServers.set(profileKey, entry);
     _restartCounters.set(profileKey, { count: 0, lastTime: 0 });
     if (profileKey === getActiveProfileKey()) {
-        _lsProcess = entry.process;
-        _lsStdinIsLiveness = entry.stdinIsLiveness;
-        authBootstrap.setActiveLanguageServerAuth?.({ port: entry.port, csrfToken: csrf });
+        activateEntryInLsHost(entry, authBootstrap);
         options.onPortChanged?.(entry.port);
     }
     monitorLsCrashInternal(entry, port, csrf, options);
@@ -774,40 +792,21 @@ async function switchActiveProfileInPlace(targetProfileId) {
         }
         if (isServerEntryAlive(existing)) {
             pathsMod.setActiveProfileName(targetKey === "default" ? "" : targetKey, true);
-            _lsProcess = existing.process;
-            _lsStdinIsLiveness = existing.stdinIsLiveness;
+            activateEntryInLsHost(existing, authBootstrap);
             _forceRootReload = true;
-            authBootstrap.setActiveLanguageServerAuth?.({ port: existing.port, csrfToken: existing.csrf });
             _lastStartParams.options?.onPortChanged?.(existing.port);
             return { ok: true, profile: targetKey, port: existing.port, reused: true };
         }
-        const profileArg = targetKey === "default" ? "" : targetKey;
-        let accWinUser = "";
-        let accGeminiDir = "";
-        let accIsolated = targetKey !== "default";
-        try {
-            const acc = accountsStore.getRawAccountById?.(targetKey) ?? accountsStore.getAccountById(targetKey);
-            if (acc) {
-                accWinUser = acc.winUser || "";
-                accGeminiDir = acc.geminiDir || "";
-                if (targetKey === "default") {
-                    accIsolated = Boolean(acc.isolated || (acc.isolationMode && acc.isolationMode !== "native"));
-                }
-            }
-        } catch {}
-        if (targetKey === "default" && !accIsolated && typeof pathsMod.isDefaultProfileIsolated === "function") {
-            accIsolated = Boolean(pathsMod.isDefaultProfileIsolated());
-        }
-        if (profileArg || accIsolated) {
-            const gDir = accGeminiDir || pathsMod.getGeminiDirForProfile(targetKey);
-            try { fs.mkdirSync(gDir, process.platform === "win32" ? { recursive: true } : { recursive: true, mode: 0o700 }); } catch {}
+        const meta = resolveProfileIsolationMeta(targetKey);
+        if (meta.profileArg && meta.resolvedGeminiDir) {
+            try { fs.mkdirSync(meta.resolvedGeminiDir, process.platform === "win32" ? { recursive: true } : { recursive: true, mode: 0o700 }); } catch {}
         }
         const spawnOptions = {
             ..._lastStartParams.options,
             profileId: targetKey,
-            winUser: accWinUser,
-            geminiDir: accGeminiDir,
-            isolated: accIsolated,
+            winUser: meta.winUser,
+            geminiDir: meta.geminiDir,
+            isolated: meta.isolated,
         };
         const freshCsrf = crypto.randomUUID();
         const handle = await startLanguageServer(0, freshCsrf, spawnOptions);
@@ -815,25 +814,12 @@ async function switchActiveProfileInPlace(targetProfileId) {
             await killSingleProcess(handle.process, handle.stdinIsLiveness).catch(() => {});
             throw new Error("Profile switch superseded");
         }
-        const entry = {
-            profileKey: targetKey,
-            generation: gen,
-            process: handle.process,
-            port: handle.port,
-            csrf: freshCsrf,
-            exitPromise: handle.exitPromise,
-            stdinIsLiveness: handle.stdinIsLiveness,
-            intentionalStop: false,
-            winUser: accWinUser,
-            geminiDir: accGeminiDir,
-        };
+        const entry = buildPoolEntry(targetKey, gen, handle, freshCsrf, spawnOptions);
         _profileServers.set(targetKey, entry);
-        pathsMod.setActiveProfileName(profileArg, true);
-        _lsProcess = entry.process;
-        _lsStdinIsLiveness = entry.stdinIsLiveness;
+        pathsMod.setActiveProfileName(meta.profileArg, true);
+        activateEntryInLsHost(entry, authBootstrap);
         _restartCounters.set(targetKey, { count: 0, lastTime: 0 });
         _forceRootReload = true;
-        authBootstrap.setActiveLanguageServerAuth?.({ port: entry.port, csrfToken: entry.csrf });
         monitorLsCrashInternal(entry, 0, entry.csrf, spawnOptions);
         spawnOptions.onPortChanged?.(entry.port);
         return { ok: true, profile: targetKey, port: entry.port, reused: false };
@@ -852,16 +838,7 @@ async function ensureProfileServer(profileId, extraOptions = {}) {
     const existing = _profileServers.get(profileKey);
     const authBootstrap = _hostDeps.authBootstrap || bootstrap.getService("authBootstrap") || {};
     if (!_profileQueues.has(profileKey) && isServerEntryAlive(existing)) {
-        return {
-            ok: true,
-            reused: true,
-            profileKey,
-            port: existing.port,
-            csrf: existing.csrf,
-            baseUrl: `https://127.0.0.1:${existing.port}`,
-            winUser: existing.winUser || "",
-            geminiDir: existing.geminiDir || "",
-        };
+        return formatPoolEntryInfo(existing, { ok: true, reused: true });
     }
     const pending = _startingPromises.get(profileKey);
     if (pending && pending._gen === getProfileGeneration(profileKey)) return pending;
@@ -869,16 +846,7 @@ async function ensureProfileServer(profileId, extraOptions = {}) {
     const startPromise = enqueueProfileOp(profileKey, async () => {
         const queuedExisting = _profileServers.get(profileKey);
         if (isServerEntryAlive(queuedExisting)) {
-            return {
-                ok: true,
-                reused: true,
-                profileKey,
-                port: queuedExisting.port,
-                csrf: queuedExisting.csrf,
-                baseUrl: `https://127.0.0.1:${queuedExisting.port}`,
-                winUser: queuedExisting.winUser || "",
-                geminiDir: queuedExisting.geminiDir || "",
-            };
+            return formatPoolEntryInfo(queuedExisting, { ok: true, reused: true });
         }
         if (_intentionalTermination || getProfileGeneration(profileKey) !== startGen) {
             throw new Error(`Language server startup superseded for [${profileKey}]`);
@@ -895,38 +863,16 @@ async function ensureProfileServer(profileId, extraOptions = {}) {
             await killSingleProcess(handle.process, handle.stdinIsLiveness).catch(() => {});
             throw new Error(`Language server startup superseded for [${profileKey}]`);
         }
-        const entry = {
-            profileKey,
-            generation: startGen,
-            process: handle.process,
-            port: handle.port,
-            csrf,
-            exitPromise: handle.exitPromise,
-            stdinIsLiveness: handle.stdinIsLiveness,
-            intentionalStop: false,
-            winUser: handle.winUser || mergedOptions.winUser || "",
-            geminiDir: handle.geminiDir || mergedOptions.geminiDir || "",
-        };
+        const entry = buildPoolEntry(profileKey, startGen, handle, csrf, mergedOptions);
         _profileServers.set(profileKey, entry);
         _restartCounters.set(profileKey, { count: 0, lastTime: 0 });
         if (profileKey === getActiveProfileKey()) {
-            _lsProcess = entry.process;
-            _lsStdinIsLiveness = entry.stdinIsLiveness;
-            authBootstrap.setActiveLanguageServerAuth?.({ port: entry.port, csrfToken: csrf });
+            activateEntryInLsHost(entry, authBootstrap);
         }
         setupLocalCertTrust();
         monitorLsCrashInternal(entry, 0, csrf, mergedOptions);
         mergedOptions.onInstancePortChanged?.(profileKey, entry.port, csrf);
-        return {
-            ok: true,
-            reused: false,
-            profileKey,
-            port: entry.port,
-            csrf,
-            baseUrl: `https://127.0.0.1:${entry.port}`,
-            winUser: entry.winUser,
-            geminiDir: entry.geminiDir,
-        };
+        return formatPoolEntryInfo(entry, { ok: true, reused: false });
     }).finally(() => {
         if (_startingPromises.get(profileKey) === startPromise) _startingPromises.delete(profileKey);
     });
@@ -994,30 +940,35 @@ function updateProfileServerWinUser(profileId, winUser) {
     if (entry) entry.winUser = String(winUser || "");
 }
 
-const lsPoolApi = {
-    bindLsHostDeps,
-    setShellEnvReader,
-    mintBootstrapTokenForInstance,
+const lsExports = {
     configureLanguageServerPool,
     ensureProfileServer,
     getProfileServerInfo,
-    updateProfileServerWinUser,
     setActiveProfileServer,
     switchActiveProfileInPlace,
     stopProfileServer,
     getRunningProfiles,
     consumeForceRootReload,
+    setupLocalCertTrustForSession,
+    mintBootstrapTokenForInstance,
     getLsProcess,
     clearLsProcess,
     setIntentionalTermination,
     startLanguageServer,
     startAndMonitorLanguageServer,
     killLanguageServer,
-    killSingleProcess,
-    setupLocalCertTrustForSession,
     setupLocalCertTrust,
+};
+
+const lsPoolApi = {
+    bindLsHostDeps,
+    setShellEnvReader,
+    updateProfileServerWinUser,
+    killSingleProcess,
     extractCrashStackTrace,
     extractOpenUrl,
+    ...lsExports,
+    lsExports,
 };
 
 bootstrap.registerService("lsPool", lsPoolApi);

@@ -7,6 +7,8 @@ export interface PatcherStatus {
   antigravityPath: string;
   customizationFound: boolean;
   version: string;
+  targetAntigravityVersion: string;
+  installedPatcherVersion?: string | null;
   state: "patched" | "original" | "corrupted" | "not_found";
   hasBackup: boolean;
   asarSize: number;

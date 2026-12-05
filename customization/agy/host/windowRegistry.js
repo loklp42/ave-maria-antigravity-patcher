@@ -62,7 +62,7 @@ function attachSingleWindowLoopbackHandler(ses) {
 function resolveSingleWindowUiScale(cfg = null) {
     let src = cfg;
     if (!src || typeof src !== "object") {
-        try { src = require("../services/mediaScanner").readAppearanceConfig(); } catch { src = {}; }
+        try { src = bootstrap.getService("readAppearanceConfig")?.() || {}; } catch { src = {}; }
     }
     const raw = Number(src?.fontSizePx);
     const f = Number.isFinite(raw) ? Math.max(12, Math.min(18, Math.round(raw))) : 14;
@@ -130,13 +130,30 @@ function broadcastHostFocusToWebContents(targets, focused) {
     }
 }
 
+function bindHostFocusEvents(win, getTargets) {
+    hostWindowFocusMap.set(win, typeof win.isFocused === "function" ? Boolean(win.isFocused()) : true);
+    const onFocus = () => {
+        hostWindowFocusMap.set(win, true);
+        broadcastHostFocusToWebContents(getTargets(), true);
+    };
+    const onBlur = () => {
+        hostWindowFocusMap.set(win, false);
+        broadcastHostFocusToWebContents(getTargets(), false);
+    };
+    win.on?.("focus", onFocus);
+    win.on?.("blur", onBlur);
+    return () => {
+        win.off?.("focus", onFocus);
+        win.off?.("blur", onBlur);
+    };
+}
+
 function registerTabHostWindow(win, opts = {}) {
     if (!win || typeof win !== "object") return;
     const st = _utilsState;
     st?.hubWindows?.add(win);
     tabHostWindows.add(win);
     accountTabWebContentsByWindow.set(win, new Set());
-    hostWindowFocusMap.set(win, typeof win.isFocused === "function" ? Boolean(win.isFocused()) : true);
     if (opts.initialView) st?.hubViewByWindow?.set(win, opts.initialView);
     if (opts.curtainView) st?.hubCurtainViewByWindow?.set(win, opts.curtainView);
     if (opts.curtainColor) st?.hubCurtainColorByWindow?.set(win, opts.curtainColor);
@@ -150,15 +167,9 @@ function registerTabHostWindow(win, opts = {}) {
         win.on?.("focus", st.notifyHubFocusChange);
         win.on?.("blur", st.notifyHubFocusChange);
     }
-    win.on?.("focus", () => {
-        hostWindowFocusMap.set(win, true);
-        broadcastHostFocusToWebContents(getAllHubWebContents(win), true);
-    });
-    win.on?.("blur", () => {
-        hostWindowFocusMap.set(win, false);
-        broadcastHostFocusToWebContents(getAllHubWebContents(win), false);
-    });
+    const unbindHostFocus = bindHostFocusEvents(win, () => getAllHubWebContents(win));
     win.once?.("closed", () => {
+        unbindHostFocus();
         try { st?.notifyHubFocusChange?.(); } catch {}
         st?.hubViewByWindow?.delete(win);
         st?.hubCurtainViewByWindow?.delete(win);
@@ -286,7 +297,6 @@ function windowHasHubOrAccountTabWebContents(win, contents, getHubWebContentsFn)
 function attachSingleWindowInjector(win, hubContents) {
     if (!win || !hubContents) return;
     let lastInjectedUrl = "";
-    hostWindowFocusMap.set(win, typeof win.isFocused === "function" ? Boolean(win.isFocused()) : true);
     singleWindowHubContentsSet.add(hubContents);
     attachSingleWindowLoopbackHandler(hubContents.session);
     _singleWindowUiScale = resolveSingleWindowUiScale();
@@ -299,16 +309,7 @@ function attachSingleWindowInjector(win, hubContents) {
         }
     };
     hubContents.on?.("zoom-changed", onHubZoomChanged);
-    const onWinFocus = () => {
-        hostWindowFocusMap.set(win, true);
-        broadcastHostFocusToWebContents([hubContents], true);
-    };
-    const onWinBlur = () => {
-        hostWindowFocusMap.set(win, false);
-        broadcastHostFocusToWebContents([hubContents], false);
-    };
-    win.on?.("focus", onWinFocus);
-    win.on?.("blur", onWinBlur);
+    const unbindHostFocus = bindHostFocusEvents(win, () => [hubContents]);
     const handleDidStartNav = (e) => {
         if (e && e.isMainFrame && !e.isSameDocument) {
             lastInjectedUrl = "";
@@ -335,8 +336,7 @@ function attachSingleWindowInjector(win, hubContents) {
     hubContents.on?.("did-finish-load", handleInject);
     win.on?.("closed", () => {
         singleWindowHubContentsSet.delete(hubContents);
-        win.off?.("focus", onWinFocus);
-        win.off?.("blur", onWinBlur);
+        unbindHostFocus();
         hubContents.off?.("zoom-changed", onHubZoomChanged);
         hubContents.off?.("did-start-navigation", handleDidStartNav);
         hubContents.off?.("dom-ready", handleInject);
@@ -367,24 +367,6 @@ function safeDisposeWindowState(win, handlers) {
     } catch {}
 }
 
-function broadcastStorageChangesToHubWindows(windows, changes, scopeFn, getHubWebContentsFn) {
-    for (const win of windows || []) {
-        const targets = _utilsState ? getAllHubWebContents(win) : [getHubWebContentsFn(win)];
-        for (const hubContents of targets) {
-            if (hubContents && !hubContents.isDestroyed?.()) {
-                try {
-                    const scoped = scopeFn(win, changes);
-                    if (scoped && Object.keys(scoped).length > 0) {
-                        hubContents.send("storage:changed", scoped);
-                    }
-                } catch (e) {
-                    console.error("Error sending storage changes to a window:", e);
-                }
-            }
-        }
-    }
-}
-
 function adjustWcvBoundsForTabBar(entry, bounds) {
     const round = (value) => (typeof value === "number" && Number.isFinite(value) ? Math.round(value) : 0);
     const tabBarOffsetY = getTabBarHeightForWindow(entry?.parentWindow);
@@ -413,8 +395,7 @@ function assertAuthorizedWcvSenderWindow(sender, resolveHubWindowFromWebContents
     return win;
 }
 
-const windowRegistryApi = {
-    bindUtilsState,
+const utilsExports = {
     isTabHostWindow,
     getTabBarHeightForWindow,
     setTabBarHeightForWindow,
@@ -424,6 +405,12 @@ const windowRegistryApi = {
     unregisterWindowWebContents,
     isRegisteredAccountTabWebContents,
     getAllHubWebContents,
+};
+
+const windowRegistryApi = {
+    bindUtilsState,
+    ...utilsExports,
+    utilsExports,
     registerWindowWebContentsWithStableId,
     isHubSurfaceTransparentForWindow,
     setHubSurfaceTransparentForWindow,
@@ -432,7 +419,6 @@ const windowRegistryApi = {
     applyUiScaleToSingleWindows,
     safeDetachKeybindings,
     safeDisposeWindowState,
-    broadcastStorageChangesToHubWindows,
     adjustWcvBoundsForTabBar,
     isAuthorizedWcvSender,
     assertAuthorizedWcvSenderWindow,

@@ -1581,7 +1581,8 @@ function computeConfigVisualSig(obj) {
         "weatherMode", "weatherCity", "weatherIntensity", "weatherSoundEnabled", "weatherVolume",
         "globalShortcutsEnabled", "globalShortcutTabs", "globalShortcutPrivacy", "globalShortcutSummon",
         "privacyMode", "privacyRevealMode", "privacyHideStyle", "privacyHidePaths",
-        "showTopTabBar", "lang", "currentId", "currentIndex", "paused", "muted", "wallpaperVolume",
+        "showTopTabBar", "stopServerOnTabClose", "accountStartupMode", "primaryAccountId",
+        "lang", "currentId", "currentIndex", "paused", "muted", "wallpaperVolume",
         "mediaFilter", "hideMature", "hideLowRes", "playMode", "timerMinutes",
     ];
     return keys.map((k) => {

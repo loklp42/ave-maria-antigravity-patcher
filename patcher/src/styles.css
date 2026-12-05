@@ -213,8 +213,20 @@ body,
 .target-title-wrap {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
   min-width: 0;
+}
+
+.target-compat-pill {
+  font-size: 11px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: var(--radius);
+  white-space: nowrap;
 }
 
 .target-title {

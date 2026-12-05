@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Declarative expectedCount=1 host anchors for 11 Antigravity dist/*.js files (9 required + 2 defensive teardown guards).",
+  "description": "Declarative expectedCount=1 host anchors for 10 Antigravity dist/*.js files (8 required + 2 defensive teardown guards).",
   "files": [
     {
       "target": "dist/paths.js",
@@ -11,7 +11,7 @@
           "mode": "insert_after",
           "anchor": "const constants_1 = require(\"./constants\");",
           "expectedCount": 1,
-          "code": "\nconst _agySchemeAndIpc = require('./agy/host/schemeAndIpc');\n_agySchemeAndIpc.bindPathsHost({ app: electron_1.app, constants: constants_1, getAppDataDirName });\nexports.getActiveProfileName = _agySchemeAndIpc.getActiveProfileName;\nexports.setActiveProfileName = _agySchemeAndIpc.setActiveProfileName;\nexports.invalidateDefaultIsolationCache = _agySchemeAndIpc.invalidateDefaultIsolationCache;\nexports.isDefaultProfileIsolated = _agySchemeAndIpc.isDefaultProfileIsolated;\nexports.setDefaultProfileIsolated = _agySchemeAndIpc.setDefaultProfileIsolated;\nexports.getDefaultProfileIsolationMode = _agySchemeAndIpc.getDefaultProfileIsolationMode;\nexports.getGeminiDirForProfile = _agySchemeAndIpc.getGeminiDirForProfile;\nexports.getAppDataDirForProfile = _agySchemeAndIpc.getAppDataDirForProfile;\nexports.getSharedConfigDir = _agySchemeAndIpc.getSharedConfigDir;\nexports.isGeminiProfileReady = _agySchemeAndIpc.isGeminiProfileReady;\nexports.getOverrideIdeName = _agySchemeAndIpc.getOverrideIdeName;\nexports.getGeminiDir = _agySchemeAndIpc.getGeminiDir;\nexports.resetPathsStateForTest = _agySchemeAndIpc.resetPathsStateForTest;"
+          "code": "\nconst _agySchemeAndIpc = require('./agy/host/schemeAndIpc');\n_agySchemeAndIpc.bindPathsHost({ app: electron_1.app, constants: constants_1, getAppDataDirName });\nObject.assign(exports, _agySchemeAndIpc.pathsExports);"
         },
         {
           "id": "paths-gemini-dir",
@@ -38,7 +38,7 @@
           "mode": "insert_after",
           "anchor": "const customWindowControls_1 = require(\"./customWindowControls\");",
           "expectedCount": 1,
-          "code": "\nconst _agyWindowRegistry = require('./agy/host/windowRegistry');\nexports.isTabHostWindow = _agyWindowRegistry.isTabHostWindow;\nexports.getTabBarHeightForWindow = _agyWindowRegistry.getTabBarHeightForWindow;\nexports.setTabBarHeightForWindow = _agyWindowRegistry.setTabBarHeightForWindow;\nexports.registerTabHostWindow = _agyWindowRegistry.registerTabHostWindow;\nexports.setActiveHubViewForWindow = _agyWindowRegistry.setActiveHubViewForWindow;\nexports.registerAccountTabWebContents = _agyWindowRegistry.registerAccountTabWebContents;\nexports.unregisterWindowWebContents = _agyWindowRegistry.unregisterWindowWebContents;\nexports.isRegisteredAccountTabWebContents = _agyWindowRegistry.isRegisteredAccountTabWebContents;\nexports.getAllHubWebContents = _agyWindowRegistry.getAllHubWebContents;"
+          "code": "\nconst _agyWindowRegistry = require('./agy/host/windowRegistry');\nObject.assign(exports, _agyWindowRegistry.utilsExports);"
         },
         {
           "id": "utils-bind-state",
@@ -86,7 +86,7 @@
           "mode": "insert_after",
           "anchor": "exports.extensionAuthorities = new Map();",
           "expectedCount": 1,
-          "code": "\nconst _agySchemeAndIpc = require('./agy/host/schemeAndIpc');\nexports.isAllowedSidecarAuthorityUrl = _agySchemeAndIpc.isAllowedSidecarAuthorityUrl;\nexports.getExtensionAuthoritiesForSession = (targetSession) =>\n    _agySchemeAndIpc.getExtensionAuthoritiesForSession(targetSession, exports.extensionAuthorities);\nexports.setExtensionAuthoritiesForSession = (targetSession, authorities) =>\n    _agySchemeAndIpc.setExtensionAuthoritiesForSession(targetSession, authorities, exports.extensionAuthorities);\nexports.handlePluginProtocolRequestForSession = (targetSession, request) =>\n    _agySchemeAndIpc.handlePluginProtocolRequestForSession(targetSession, request, {\n        defaultAuthoritiesMap: exports.extensionAuthorities,\n        redirects: redirects_1,\n    });\nexports.registerCustomSchemeHandlersForSession = (targetSession) =>\n    _agySchemeAndIpc.registerCustomSchemeHandlersForSession(targetSession, {\n        defaultAuthoritiesMap: exports.extensionAuthorities,\n        redirects: redirects_1,\n        faviconScheme: faviconStore_1.FAVICON_SCHEME,\n        handleFaviconProtocolRequest,\n    });"
+          "code": "\nconst _agySchemeAndIpc = require('./agy/host/schemeAndIpc');\nObject.assign(exports, _agySchemeAndIpc.createCustomSchemeSessionExports({\n    defaultAuthoritiesMap: exports.extensionAuthorities,\n    redirects: redirects_1,\n    faviconScheme: faviconStore_1.FAVICON_SCHEME,\n    handleFaviconProtocolRequest,\n}));"
         },
         {
           "id": "custom-scheme-register-wallpaper-protocol",
@@ -242,19 +242,6 @@
       ]
     },
     {
-      "target": "dist/storage.js",
-      "required": true,
-      "hooks": [
-        {
-          "id": "storage-broadcast-all-hubs",
-          "mode": "replace",
-          "anchor": "            for (const win of (0, utils_1.getHubWindows)()) {\n                const hubContents = (0, utils_1.getHubWebContents)(win);\n                if (hubContents && !hubContents.isDestroyed?.()) {\n                    // The update is saved: one window must not keep it from the others.\n                    try {\n                        const scoped = this.scope(win, changes);\n                        if (scoped && Object.keys(scoped).length > 0) {\n                            hubContents.send('storage:changed', scoped);\n                        }\n                    }\n                    catch (e) {\n                        console.error('Error sending storage changes to a window:', e);\n                    }\n                }\n            }",
-          "expectedCount": 1,
-          "code": "            require('./agy/host/windowRegistry').broadcastStorageChangesToHubWindows((0, utils_1.getHubWindows)(), changes, (win, ch) => this.scope(win, ch), utils_1.getHubWebContents);"
-        }
-      ]
-    },
-    {
       "target": "dist/languageServer.js",
       "required": true,
       "hooks": [
@@ -263,7 +250,7 @@
           "mode": "insert_after",
           "anchor": "const shellEnvReads = new loginShellEnvReads_1.LoginShellEnvReads(false);",
           "expectedCount": 1,
-          "code": "\nconst _agyLsPool = require('./agy/host/lsPool');\n_agyLsPool.bindLsHostDeps({\n    electron: electron_1,\n    authBootstrap: authBootstrap_1,\n    paths: paths_1,\n    utils: utils_1,\n    wsl: wsl_1,\n    lsDefaults: lsDefaults_1,\n    loginShellEnvReads: shellEnvReads,\n    externalUrl: require('./externalUrl'),\n    lsBinary: exports.LS_BINARY,\n});\nexports.configureLanguageServerPool = _agyLsPool.configureLanguageServerPool;\nexports.ensureProfileServer = _agyLsPool.ensureProfileServer;\nexports.getProfileServerInfo = _agyLsPool.getProfileServerInfo;\nexports.setActiveProfileServer = _agyLsPool.setActiveProfileServer;\nexports.switchActiveProfileInPlace = _agyLsPool.switchActiveProfileInPlace;\nexports.stopProfileServer = _agyLsPool.stopProfileServer;\nexports.getRunningProfiles = _agyLsPool.getRunningProfiles;\nexports.consumeForceRootReload = _agyLsPool.consumeForceRootReload;\nexports.setupLocalCertTrustForSession = _agyLsPool.setupLocalCertTrustForSession;\nexports.mintBootstrapTokenForInstance = _agyLsPool.mintBootstrapTokenForInstance;\nexports.getLsProcess = _agyLsPool.getLsProcess;\nexports.clearLsProcess = _agyLsPool.clearLsProcess;\nexports.setIntentionalTermination = _agyLsPool.setIntentionalTermination;\nexports.startLanguageServer = _agyLsPool.startLanguageServer;\nexports.startAndMonitorLanguageServer = _agyLsPool.startAndMonitorLanguageServer;\nexports.killLanguageServer = _agyLsPool.killLanguageServer;\nexports.setupLocalCertTrust = _agyLsPool.setupLocalCertTrust;"
+          "code": "\nconst _agyLsPool = require('./agy/host/lsPool');\n_agyLsPool.bindLsHostDeps({\n    electron: electron_1,\n    authBootstrap: authBootstrap_1,\n    paths: paths_1,\n    utils: utils_1,\n    wsl: wsl_1,\n    lsDefaults: lsDefaults_1,\n    loginShellEnvReads: shellEnvReads,\n    externalUrl: require('./externalUrl'),\n    lsBinary: exports.LS_BINARY,\n});\nObject.assign(exports, _agyLsPool.lsExports);"
         }
       ]
     },

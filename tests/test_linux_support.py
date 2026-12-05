@@ -207,7 +207,8 @@ class TestLinuxSupport(unittest.TestCase):
         self.assertEqual(cargo_ver_m.group(1), PATCHER_VERSION)
 
         readme = open(os.path.join(self.repo_root, "README.md"), "r", encoding="utf-8").read()
-        self.assertIn(f"version-{PATCHER_VERSION}-blue", readme)
+        self.assertIn(f"patcher-v{PATCHER_VERSION}-blue", readme)
+        self.assertIn("Antigravity-", readme)
         self.assertIn("1.82+", readme)
 
         gitignore = open(os.path.join(self.repo_root, ".gitignore"), "r", encoding="utf-8").read()

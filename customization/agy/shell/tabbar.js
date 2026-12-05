@@ -168,7 +168,8 @@ function hydrateTbPlayerPrefs(ex) {
     if (ex.playerPosition === "tabbar" || ex.playerPosition === "sidebar") tbPlayerPrefs.playerPosition = ex.playerPosition;
     if (ex.tabbarPriority === "player" || ex.tabbarPriority === "tabs") tbPlayerPrefs.tabbarPriority = ex.tabbarPriority;
     if (typeof ex.hidePlayerWhenIdle === "boolean") tbPlayerPrefs.hidePlayerWhenIdle = ex.hidePlayerWhenIdle;
-    if (ex.playerOpenMode === "hover" || ex.playerOpenMode === "click") tbPlayerPrefs.playerOpenMode = ex.playerOpenMode;
+    if (ex.widgetOpenMode === "hover" || ex.widgetOpenMode === "click") tbPlayerPrefs.playerOpenMode = ex.widgetOpenMode;
+    else if (ex.playerOpenMode === "hover" || ex.playerOpenMode === "click") tbPlayerPrefs.playerOpenMode = ex.playerOpenMode;
     else if (typeof ex.hoverOpenPlayer === "boolean") tbPlayerPrefs.playerOpenMode = ex.hoverOpenPlayer ? "hover" : "click";
     if (ex.lyricsBarMode === "player" || ex.lyricsBarMode === "composer" || ex.lyricsBarMode === "off") {
         tbPlayerPrefs.lyricsBarMode = ex.lyricsBarMode;
@@ -498,6 +499,12 @@ function ensureTbPlayerMounted() {
     if (infoBtn) {
         infoBtn.addEventListener("click", (e) => {
             e.stopPropagation();
+            if (tbPlayerPrefs.playerOpenMode === "hover") return;
+            sendTbMediaUi("toggle-card");
+        });
+        infoBtn.addEventListener("keydown", (e) => {
+            if (e.key !== "Enter" && e.key !== " ") return;
+            e.preventDefault();
             if (tbPlayerPrefs.playerOpenMode === "hover") return;
             sendTbMediaUi("toggle-card");
         });

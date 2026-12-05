@@ -27,7 +27,6 @@ EXPECTED_HOST_HOOK_TARGETS = [
     "dist/ipcHandlers.js",
     "dist/wcvBrowserRegistry.js",
     "dist/wcvIpcHandlers.js",
-    "dist/storage.js",
     "dist/languageServer.js",
     "dist/main.js",
     "dist/keybindings.js",
@@ -98,11 +97,11 @@ class TestPatchAnchors(unittest.TestCase):
         hooks_spec = json.loads(open(self.hooks_path, "r", encoding="utf-8").read())
         file_entries = hooks_spec.get("files") or []
         targets = [f.get("target") for f in file_entries]
-        self.assertEqual(sorted(targets), sorted(EXPECTED_HOST_HOOK_TARGETS), "host-hooks.json must cover exact 11 host files")
+        self.assertEqual(sorted(targets), sorted(EXPECTED_HOST_HOOK_TARGETS), "host-hooks.json must cover exact 10 host files")
 
         req_count = sum(1 for f in file_entries if f.get("required", True) is True)
         opt_count = sum(1 for f in file_entries if f.get("required", True) is False)
-        self.assertEqual(req_count, 9, "Expected 9 required host files")
+        self.assertEqual(req_count, 8, "Expected 8 required host files")
         self.assertEqual(opt_count, 2, "Expected 2 defensive optional host files (keybindings, windowState)")
 
         node_bin = shutil.which("node")
@@ -200,6 +199,35 @@ class TestPatchAnchors(unittest.TestCase):
                 self.assertTrue(extras_healed["showPlayer"], "Legacy upgrade without _syncV=2 must heal stuck showPlayer")
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_release_versioning_and_changelog_notes_separation(self):
+        import importlib.util
+
+        manifest = json.loads(open(self.manifest_path, "r", encoding="utf-8").read())
+        target_ag = manifest.get("targetAntigravityVersion")
+        self.assertTrue(target_ag, "patch-manifest.json must declare targetAntigravityVersion")
+        self.assertEqual(target_ag, py_engine.DEFAULT_TARGET_ANTIGRAVITY_VERSION)
+
+        eng = py_engine.PatchEngine("", self.cust_dir)
+        st = eng.get_status()
+        self.assertEqual(st.get("patcher_version"), py_engine.PATCHER_VERSION)
+        self.assertEqual(st.get("target_antigravity_version"), target_ag)
+
+        script_path = os.path.join(ROOT, ".github", "scripts", "prepare_release_notes.py")
+        self.assertTrue(os.path.isfile(script_path), "Missing .github/scripts/prepare_release_notes.py")
+        spec = importlib.util.spec_from_file_location("prepare_release_notes", script_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        changelog = open(os.path.join(ROOT, "CHANGELOG.md"), "r", encoding="utf-8").read()
+        for tag in ("v2.38.0", "v2.37.0", "v2.35.0", "v2.34.0"):
+            parsed = mod.parse_changelog_entry(changelog, tag)
+            self.assertIsNotNone(parsed, f"CHANGELOG.md missing uniform entry for {tag}")
+            title, body = parsed
+            self.assertTrue(title.startswith(f"{tag} (AG "))
+            self.assertLessEqual(len(title), 32, f"Release title too long for sidebar: {title}")
+            self.assertTrue(body.startswith("### "), f"Release body must start with headline for {tag}")
+            self.assertTrue(len(body.strip()) > 30, f"CHANGELOG.md entry body too short for {tag}")
 
 
 if __name__ == "__main__":

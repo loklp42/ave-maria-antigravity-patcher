@@ -3271,6 +3271,298 @@ async function run() {
             assert(privSrcDiff.includes(".monaco-diff-editor") && privSrcDiff.includes("[data-diff-type]") && privSrcDiff.includes("NodeFilter.FILTER_REJECT"), "privacySpoiler must skip & FILTER_REJECT diff/monaco code subtrees");
             assert(ctxSrcDiff.includes("DIFF_VIEWER_ROOT_SEL") && ctxSrcDiff.includes("[data-diff-type]"), "contextAndSidebar domMountObserver must fast-ignore diff viewer code rows");
         }
+        {
+            console.log("[27/27] Testing Antigravity 2.38.0 adaptation: native context indicator hide, unified strict click/hover popover engine, 2.38.0 RU i18n & WSL parity...");
+            // 1. Native 2.38.0 context-usage-indicator hidden via CSS
+            const ideCss27 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/ideSurfaces.css"), "utf8");
+            assert(/\[data-testid="context-usage-indicator"\][\s\S]*?display:\s*none\s*!important/.test(ideCss27), "ideSurfaces.css must hide native 2.38.0 [data-testid=\"context-usage-indicator\"]");
+
+            // 2. Unified widgetOpenMode setting placement (outside player collapsible) & extrasPlugin normalization
+            const modalHtml27 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/views/settingsModal.html"), "utf8");
+            const idxPop27 = modalHtml27.indexOf('id="seg-w-pop"');
+            const idxPlayerChildren27 = modalHtml27.indexOf('id="sec-w-player-children"');
+            assert(idxPop27 > 0 && idxPlayerChildren27 > 0 && idxPop27 < idxPlayerChildren27, "Unified #seg-w-pop must live outside #sec-w-player-children so it works even when player is disabled");
+
+            // 3. 2.38.0 RU translations via real i18n bundle
+            const checkI18n27 = (input) => {
+                const span = {
+                    nodeType: 1, tagName: "SPAN", className: "", children: [], childNodes: [],
+                    attributes: [], getAttribute: () => null, hasAttribute: () => false,
+                    closest: () => null, matches: () => false, querySelectorAll: () => [],
+                    get textContent() { return this.childNodes[0]?.nodeValue || ""; },
+                };
+                const tn = { nodeType: 3, nodeValue: input, parentElement: span };
+                span.childNodes.push(tn);
+                const ctx = {
+                    window: { addEventListener() {}, dispatchEvent() {} },
+                    document: {
+                        documentElement: null,
+                        body: span,
+                        createTreeWalker() {
+                            let done = false;
+                            return { nextNode: () => (done ? null : ((done = true), tn)) };
+                        },
+                    },
+                    localStorage: { getItem: () => JSON.stringify({ lang: "ru" }), setItem() {} },
+                    MutationObserver: function () { return { observe() {}, disconnect() {} }; },
+                    NodeFilter: { SHOW_TEXT: 4 },
+                    CustomEvent: function (t, o) { this.type = t; this.detail = o && o.detail; },
+                    Object, Set, Map, Array, String, Number, Boolean, Math, RegExp, JSON,
+                };
+                ctx.globalThis = ctx;
+                vm.runInNewContext(buildI18nClientJs(), ctx, { filename: "agyI18n.238.test.js" });
+                return tn.nodeValue;
+            };
+            assert.strictEqual(checkI18n27("Instructions and tools"), "Инструкции и инструменты");
+            assert.strictEqual(checkI18n27("Documents"), "Документы");
+            assert.strictEqual(checkI18n27("No documents"), "Нет документов");
+            assert.strictEqual(checkI18n27("Hide whitespace"), "Скрыть пробелы");
+            assert.strictEqual(checkI18n27("9% used"), "9% использовано");
+            assert.strictEqual(checkI18n27("47K of 512K tokens"), "47K из 512K токенов");
+            assert.strictEqual(checkI18n27("72% left"), "72% осталось");
+            assert.strictEqual(checkI18n27("Import cookies from Chrome (Default)"), "Импортировать cookie из Chrome (Default)");
+            assert.strictEqual(checkI18n27("Site data cleared for example.com."), "Данные сайта example.com очищены.");
+
+            // 4. Real VM runtime verification of strict unified click/hover trigger contract on #agy-ctx-ring & #agy-accounts-side-btn
+            const exJs27 = extrasMod.buildExtrasClientJs("default", 55998, "tok27", { mediaEnabled: false, accountsEnabled: true, contextEnabled: true });
+            const timers27 = new Map();
+            let nextTid27 = 1;
+            const runAllTimers27 = () => {
+                const pending = [...timers27.entries()];
+                timers27.clear();
+                for (const [, fn] of pending) fn();
+            };
+            const mkEl27 = (tag, opts = {}) => {
+                const attrs = new Map(Object.entries(opts.attrs || {}));
+                const styleMap = new Map();
+                const listeners = new Map();
+                const el = {
+                    nodeType: 1, tagName: String(tag).toUpperCase(),
+                    id: opts.id || attrs.get("id") || "",
+                    className: opts.className || "",
+                    parentElement: null, get parentNode() { return this.parentElement; },
+                    children: [], get childNodes() { return this.children; },
+                    dataset: {}, isConnected: true, _hovered: false,
+                    _text: opts.text || "",
+                    get textContent() { return this._text || this.children.map((c) => c.textContent || "").join(""); },
+                    set textContent(v) { this._text = String(v ?? ""); this.children = []; },
+                    _innerHTML: "", get innerHTML() { return this._innerHTML; }, set innerHTML(v) { this._innerHTML = String(v ?? ""); },
+                    getBoundingClientRect: () => ({ width: 140, height: 34, top: 100, left: 10, right: 150, bottom: 134 }),
+                    getAttribute(k) { return k === "id" ? (this.id || null) : (attrs.has(k) ? attrs.get(k) : null); },
+                    setAttribute(k, v) { attrs.set(k, String(v)); if (k === "id") this.id = String(v); },
+                    removeAttribute(k) { attrs.delete(k); },
+                    hasAttribute(k) { return attrs.has(k); },
+                    appendChild(c) { c.parentElement = this; c.isConnected = true; this.children.push(c); return c; },
+                    append(...cs) { cs.forEach((c) => this.appendChild(c)); },
+                    insertBefore(c, ref) {
+                        c.parentElement = this; c.isConnected = true;
+                        const i = this.children.indexOf(ref);
+                        if (i >= 0) this.children.splice(i, 0, c); else this.children.push(c);
+                        return c;
+                    },
+                    remove() {
+                        if (this.parentElement) {
+                            const i = this.parentElement.children.indexOf(this);
+                            if (i >= 0) this.parentElement.children.splice(i, 1);
+                            this.parentElement = null;
+                        }
+                        this.isConnected = false;
+                    },
+                    contains(t) { for (let c = t; c; c = c.parentElement) if (c === this) return true; return false; },
+                    addEventListener(t, fn) { if (!listeners.has(t)) listeners.set(t, []); listeners.get(t).push(fn); },
+                    removeEventListener() {},
+                    fire(t, ev = {}) {
+                        const e = Object.assign({ type: t, target: this, stopPropagation() {}, preventDefault() {} }, ev);
+                        if (typeof this["on" + t] === "function") this["on" + t](e);
+                        for (const fn of listeners.get(t) || []) fn(e);
+                    },
+                    closest(sel) { let cur = this; while (cur) { if (cur.matches(sel)) return cur; cur = cur.parentElement; } return null; },
+                    matches(sel) {
+                        for (const p of String(sel || "").split(",").map((s) => s.trim())) {
+                            if (p === ":hover") return Boolean(this._hovered);
+                            if (p.startsWith("#") && this.id === p.slice(1)) return true;
+                            if (p.startsWith(".") && this.className.split(/\s+/).includes(p.slice(1))) return true;
+                            if (p === '[aria-label="Sidebar"]' && attrs.get("aria-label") === "Sidebar") return true;
+                            if (p === 'button[data-testid="send-button"]' && this.tagName === "BUTTON" && attrs.get("data-testid") === "send-button") return true;
+                            if (p.toUpperCase() === this.tagName) return true;
+                        }
+                        return false;
+                    },
+                    querySelectorAll(sel) {
+                        const out = [];
+                        const walk = (n) => {
+                            for (const ch of n.children || []) {
+                                if (sel.includes(" ")) {
+                                    const [anc, desc] = sel.split(/\s+/, 2);
+                                    if (ch.matches(desc) && ch.parentElement?.closest(anc)) out.push(ch);
+                                } else if (ch.matches(sel)) {
+                                    out.push(ch);
+                                }
+                                walk(ch);
+                            }
+                        };
+                        walk(this);
+                        return out;
+                    },
+                    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+                    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+                    style: new Proxy({}, {
+                        get(_t, prop) {
+                            if (prop === "setProperty") return (k, v) => styleMap.set(k, String(v));
+                            if (prop === "getPropertyValue") return (k) => styleMap.get(k) || "";
+                            return styleMap.get(String(prop)) || "";
+                        },
+                        set(_t, prop, val) {
+                            styleMap.set(String(prop), String(val));
+                            if (prop === "cssText") {
+                                for (const decl of String(val || "").split(";")) {
+                                    const idx = decl.indexOf(":");
+                                    if (idx > 0) {
+                                        const k = decl.slice(0, idx).trim();
+                                        const v = decl.slice(idx + 1).trim();
+                                        styleMap.set(k, v);
+                                        styleMap.set(k.replace(/-([a-z])/g, (_, c) => c.toUpperCase()), v);
+                                    }
+                                }
+                            }
+                            return true;
+                        },
+                    }),
+                    attachShadow() {
+                        const sr = mkEl27("shadow-root");
+                        const byId = new Map();
+                        sr.getElementById = (id) => byId.get(id) || mkEl27("div", { id });
+                        sr.querySelector = (sel) => (sel.startsWith("#") ? (byId.get(sel.slice(1)) || mkEl27("div", { id: sel.slice(1) })) : null);
+                        sr.querySelectorAll = () => [];
+                        sr.appendChild = (c) => {
+                            if (c && typeof c._innerHTML === "string") {
+                                for (const m of c._innerHTML.matchAll(/id="([^"]+)"/g)) {
+                                    if (!byId.has(m[1])) byId.set(m[1], mkEl27("div", { id: m[1] }));
+                                }
+                            }
+                            return c;
+                        };
+                        this.shadowRoot = sr;
+                        return sr;
+                    },
+                };
+                return el;
+            };
+            const root27 = mkEl27("html");
+            const body27 = mkEl27("body");
+            root27.appendChild(body27);
+            const sidebar27 = mkEl27("aside", { attrs: { "aria-label": "Sidebar" } });
+            const sw27 = mkEl27("div");
+            sw27.appendChild(mkEl27("button", { text: "Настройки" }));
+            sidebar27.appendChild(sw27);
+            const comp27 = mkEl27("div", { className: "surface-composer" });
+            comp27.appendChild(mkEl27("button", { attrs: { "data-testid": "send-button" } }));
+            body27.append(sidebar27, comp27);
+
+            const winL27 = new Map();
+            const docL27 = new Map();
+            const sb27 = vm.createContext({
+                window: {
+                    __agyShowTopTabBar: false,
+                    addEventListener(t, fn) { if (!winL27.has(t)) winL27.set(t, []); winL27.get(t).push(fn); },
+                    dispatchEvent(ev) { for (const fn of winL27.get(ev?.type) || []) fn(ev); },
+                    innerWidth: 1280, innerHeight: 800,
+                    matchMedia: () => ({ matches: false, addEventListener() {} }),
+                },
+                document: {
+                    documentElement: root27, body: body27, hidden: false, visibilityState: "visible",
+                    createElement: (t) => mkEl27(t),
+                    getElementById: (id) => body27.querySelector("#" + id) || root27.querySelector("#" + id),
+                    querySelector: (s) => root27.querySelector(s),
+                    querySelectorAll: (s) => s.split(",").flatMap((p) => root27.querySelectorAll(p.trim())),
+                    addEventListener(t, fn) { if (!docL27.has(t)) docL27.set(t, []); docL27.get(t).push(fn); },
+                    removeEventListener() {},
+                    createTreeWalker: () => ({ nextNode: () => null }),
+                },
+                getComputedStyle: () => ({ getPropertyValue: () => "", columnGap: "6px", gap: "6px", marginLeft: "0px", marginRight: "0px" }),
+                localStorage: { getItem: () => null, setItem() {} },
+                fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({ accounts: [] }) }),
+                EventSource: function () { return { addEventListener() {}, close() {} }; },
+                MutationObserver: function () { return { observe() {}, disconnect() {} }; },
+                NodeFilter: { SHOW_TEXT: 4 },
+                CustomEvent: function (t, o) { this.type = t; this.detail = o && o.detail; },
+                setTimeout: (fn) => { const id = nextTid27++; timers27.set(id, fn); return id; },
+                clearTimeout: (id) => { timers27.delete(id); },
+                setInterval: () => 1, clearInterval() {},
+                requestAnimationFrame: (fn) => { fn(); return 1; }, cancelAnimationFrame() {},
+                Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, Promise, RegExp, encodeURIComponent, parseInt, parseFloat,
+            });
+            sb27.window.document = sb27.document;
+            sb27.self = sb27.window;
+            vm.runInContext(exJs27, sb27);
+            timers27.clear();
+
+            const ring27 = sb27.document.getElementById("agy-ctx-ring");
+            const pop27 = sb27.document.getElementById("agy-ctx-pop");
+            const accBtn27 = sb27.document.getElementById("agy-accounts-side-btn");
+            assert(ring27 && pop27 && accBtn27, "#agy-ctx-ring, #agy-ctx-pop and #agy-accounts-side-btn must be mounted");
+
+            // A) Default "click" mode: hover MUST NOT open; click toggles open/close
+            ring27._hovered = true;
+            ring27.fire("mouseenter");
+            runAllTimers27();
+            assert.strictEqual(pop27.style.display, "none", "In click mode, hovering #agy-ctx-ring MUST NOT open #agy-ctx-pop");
+            ring27.fire("click");
+            assert.strictEqual(pop27.style.display, "block", "In click mode, clicking #agy-ctx-ring must open #agy-ctx-pop");
+            ring27._hovered = false;
+            ring27.fire("mouseleave");
+            runAllTimers27();
+            assert.strictEqual(pop27.style.display, "block", "In click mode, mouseleave MUST NOT close #agy-ctx-pop");
+            ring27.fire("click");
+            assert.strictEqual(pop27.style.display, "none", "In click mode, second click must close #agy-ctx-pop");
+
+            // Accounts button in click mode: hover must NOT open, click toggles
+            accBtn27._hovered = true;
+            accBtn27.fire("mouseenter");
+            runAllTimers27();
+            assert.strictEqual(sb27.document.getElementById("agy-acc-side-popover"), null, "In click mode, hovering #agy-accounts-side-btn MUST NOT open accounts popover");
+            accBtn27.fire("click");
+            assert(sb27.document.getElementById("agy-acc-side-popover"), "In click mode, clicking #agy-accounts-side-btn must open accounts popover");
+            accBtn27.fire("click");
+            assert.strictEqual(sb27.document.getElementById("agy-acc-side-popover"), null, "In click mode, second click must close accounts popover");
+
+            // B) Switch live to unified "hover" mode: hover opens, click is a STRICT NO-OP (no pin, no close, no toggle!)
+            sb27.window.dispatchEvent(new sb27.CustomEvent("agy-extras-pref", { detail: { widgetOpenMode: "hover" } }));
+            ring27._hovered = true;
+            ring27.fire("mouseenter");
+            runAllTimers27();
+            assert.strictEqual(pop27.style.display, "block", "In hover mode, hovering #agy-ctx-ring must open #agy-ctx-pop");
+            ring27.fire("click");
+            assert.strictEqual(pop27.style.display, "block", "In hover mode, clicking #agy-ctx-ring MUST NOT close/toggle #agy-ctx-pop");
+            ring27._hovered = false;
+            ring27.fire("mouseleave");
+            runAllTimers27();
+            assert.strictEqual(pop27.style.display, "none", "In hover mode, clicking MUST NOT have pinned #agy-ctx-pop — mouseleave must still close it");
+
+            // Accounts button in hover mode: hover opens, click is strict no-op, mouseleave closes
+            accBtn27._hovered = true;
+            accBtn27.fire("mouseenter");
+            runAllTimers27();
+            assert(sb27.document.getElementById("agy-acc-side-popover"), "In hover mode, hovering #agy-accounts-side-btn must open accounts popover");
+            accBtn27.fire("click");
+            assert(sb27.document.getElementById("agy-acc-side-popover"), "In hover mode, clicking #agy-accounts-side-btn MUST NOT close/pin popover");
+            accBtn27._hovered = false;
+            accBtn27.fire("mouseleave");
+            runAllTimers27();
+            assert.strictEqual(sb27.document.getElementById("agy-acc-side-popover"), null, "In hover mode, mouseleave must close accounts popover even after click");
+
+            // C) Live switch from hover -> click closes hover-open popover cleanly
+            ring27._hovered = true;
+            ring27.fire("mouseenter");
+            runAllTimers27();
+            assert.strictEqual(pop27.style.display, "block");
+            sb27.window.dispatchEvent(new sb27.CustomEvent("agy-extras-pref", { detail: { widgetOpenMode: "click" } }));
+            assert.strictEqual(pop27.style.display, "none", "Switching hover -> click must close unpinned hover-open popover");
+
+            // 5. WSL 2.38.0 resolveWslServerEnvironment parity in lsPool.js
+            const lsPoolSrc27 = fs.readFileSync(path.join(ROOT, "customization/agy/host/lsPool.js"), "utf8");
+            assert(lsPoolSrc27.includes("resolveWslServerEnvironment") && lsPoolSrc27.includes("WSL_ENV_EXPORTS_VAR"), "lsPool.js must mirror Antigravity 2.38.0 WSL environment forwarding");
+        }
         }
     } finally {
         Module._load = origLoad;

@@ -104,7 +104,7 @@ function sanitizeReadableAccentRgb(raw: string | null | undefined): string | nul
 }
 
 export default function App() {
-  const [appVersion, setAppVersion] = useState("2.35.0");
+  const [appVersion, setAppVersion] = useState("2.38.0");
   const [lang, setLang] = useState<UiLang>(() => {
     const saved = localStorage.getItem("patcher_lang");
     return saved === "en" ? "en" : "ru";
@@ -130,6 +130,8 @@ export default function App() {
     antigravityPath: "",
     customizationFound: true,
     version: "—",
+    targetAntigravityVersion: "2.38.x",
+    installedPatcherVersion: null,
     state: "not_found",
     hasBackup: false,
     asarSize: 0,
@@ -675,6 +677,14 @@ export default function App() {
                 <span className={`status-pill ${status.state}`}>
                   {statusLabel}
                 </span>
+                <span className="target-compat-pill">
+                  {t.targetAgPrefix} {status.targetAntigravityVersion}
+                </span>
+                {status.state === "patched" && status.installedPatcherVersion && (
+                  <span className="target-compat-pill">
+                    {t.installedPatchPrefix}{status.installedPatcherVersion}
+                  </span>
+                )}
               </div>
 
               <button
@@ -936,7 +946,9 @@ export default function App() {
           </div>
 
           <div className="settings-group">
-            <span className="settings-label">{t.updatesLabel}</span>
+            <span className="settings-label">
+              {t.updatesLabel} · v{appVersion} ({t.targetAgPrefix} {status.targetAntigravityVersion})
+            </span>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
               <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
                 {checkingUpdate

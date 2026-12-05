@@ -119,8 +119,9 @@ def main(argv=None) -> int:
     if args.action == "status":
         st = engine.get_status()
         ws = find_wallpaper_engine_workshop()
+        print(f"Patcher:       v{st.get('patcher_version', 'unknown')} (target AG {st.get('target_antigravity_version', 'unknown')})")
         print(f"Antigravity:   {ag_dir}")
-        print(f"Version:       {st.get('version', 'unknown')}")
+        print(f"AG Version:    {st.get('version', 'unknown')}")
         print(f"Status:        {st.get('status', 'unknown')}")
         print(f"Backup:        {'yes' if st.get('has_backup') else 'no'}")
         print(f"Write access:  {'direct' if st.get('write_permission') else ('pkexec' if st.get('can_elevate') else 'denied')}")

@@ -1885,6 +1885,32 @@ async function run() {
             assert(checkGrpPs.includes("Get-GroupNamesSafe") && checkGrpPs.includes("WinNT://"), "Group check script must have ADSI fallback for orphaned SIDs");
             const runnerPs = wi38.buildRunnerScriptContent();
             assert(runnerPs.includes("ProfileList") && runnerPs.includes("ProfileImagePath"), "LS runner PS script must resolve user profile path dynamically from registry");
+            assert(runnerPs.includes("[Console]::In.ReadLineAsync()") && runnerPs.includes("__AGY_STOP__"), "LS runner PS script must watch stdin EOF / __AGY_STOP__ to call Stop-ChildTree cleanly");
+
+            const themeSrc38 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8");
+            const sigMatch38 = /function computeConfigVisualSig[\s\S]*?\n\}/.exec(themeSrc38);
+            assert(sigMatch38 && sigMatch38[0].includes('"stopServerOnTabClose"') && sigMatch38[0].includes('"accountStartupMode"'), "computeConfigVisualSig must include stopServerOnTabClose so background tabs do not keep stale setting");
+
+            // Verify lsPool.killSingleProcess ends stdin first for stdinIsLiveness processes and skips hard kill if exited
+            const lsPoolMod38 = require(path.join(ROOT, "customization/agy/host/lsPool.js"));
+            const { EventEmitter: EE38 } = require("events");
+            const fakeProc38 = new EE38();
+            fakeProc38.pid = 99999991;
+            fakeProc38.exitCode = null;
+            fakeProc38.signalCode = null;
+            let stdinEnded38 = false;
+            fakeProc38.stdin = {
+                destroyed: false,
+                end() {
+                    stdinEnded38 = true;
+                    setImmediate(() => {
+                        fakeProc38.exitCode = 0;
+                        fakeProc38.emit("exit", 0, null);
+                    });
+                },
+            };
+            await lsPoolMod38.killSingleProcess(fakeProc38, true);
+            assert.strictEqual(stdinEnded38, true, "killSingleProcess must end stdin for stdinIsLiveness/isolated runner processes");
 
             const prevProgData = process.env.PROGRAMDATA;
             const customPd = fs.mkdtempSync(path.join(os.tmpdir(), "agy-pd-"));
@@ -3076,7 +3102,15 @@ async function run() {
                 try {
                     const acc102 = require(accPath102);
                     acc102.invalidateAccountsCache();
+                    const defGem102 = path.join(tmpP102, "default_gemini");
+                    fs.mkdirSync(defGem102, { recursive: true });
                     acc102.setDeps({
+                        paths: {
+                            getSharedConfigDir: () => appDataP102,
+                            getActiveProfileName: () => "default",
+                            getGeminiDirForProfile: (id) => (id === "acc_p102" ? path.join(profDef102, "gemini") : defGem102),
+                            isDefaultProfileIsolated: () => false,
+                        },
                         storage: {
                             getAllAccounts: () => [{ id: "acc_p102", userDataDir: profDef102, geminiDir: path.join(profDef102, "gemini") }],
                         },
@@ -3631,6 +3665,15 @@ async function run() {
                 assert(bsSrc46.includes("isWebContentsVisible(hubContents)"), "bootstrap.js must query tabManager.isWebContentsVisible for initialTabVisible");
                 assert(wpSrc46.includes("initialTabVisible: opts?.initialTabVisible !== false"), "wallpaperPlugin.js must include initialTabVisible in __AGY_WP_BOOT__");
                 assert(exSrc46.includes("initialTabVisible: opts.initialTabVisible !== false"), "extrasPlugin.js must include initialTabVisible in __AGY_EXTRAS_BOOT__");
+            }
+            {
+                console.log("[47/47] Testing winIsolation.js non-blocking stdin liveness (no SyncTextReader.ReadLineAsync deadlock)...");
+                const wiSrc47 = fs.readFileSync(path.join(ROOT, "customization/agy/services/winIsolation.js"), "utf8");
+                assert(!/^\s*[^#\r\n]*\[Console\]::In\.ReadLineAsync/m.test(wiSrc47), "winIsolation.js must NEVER call [Console]::In.ReadLineAsync() — it blocks synchronously on SyncTextReader in PS 5.1 and deadlocks LS port reporting for 60s");
+                assert(wiSrc47.includes("[Console]::OpenStandardInput()"), "winIsolation.js runner must open raw standard input stream for truly async liveness checks");
+                assert(wiSrc47.includes("$inStream.ReadAsync($inBuf, 0, $inBuf.Length)"), "winIsolation.js runner must poll stdin via Stream.ReadAsync");
+                assert(wiSrc47.includes('if ($inPending.Contains("__AGY_STOP__"))'), "winIsolation.js runner must still honor __AGY_STOP__ control signal");
+                assert(wiSrc47.includes("if ($bytesRead -le 0)"), "winIsolation.js runner must terminate child tree on stdin EOF");
             }
         }
     } finally {

@@ -2,15 +2,17 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.37.0-blue?style=flat-square)
+![Patcher](https://img.shields.io/badge/patcher-v2.38.0-blue?style=flat-square)
+![Antigravity](https://img.shields.io/badge/Antigravity-2.38.x-cyan?style=flat-square)
 ![Tauri](https://img.shields.io/badge/Tauri_v2-Rust_%2B_React-orange?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows_%7C_Linux-blueviolet?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
 
 **Портативный нативный патчер для Google Antigravity на базе Tauri v2 (Rust + React).**  
-Кастомизация в один клик: живые обои, медиаплеер с караоке, мультиаккаунты, русификация и режим приватности.
+Кастомизация в один клик: живые обои, медиаплеер с караоке, мультиаккаунты, русификация и режим приватности.  
+*Версия патчера развивается независимо от Antigravity; совместимость указана отдельно в бейдже и [CHANGELOG.md](CHANGELOG.md).*
 
-[Скачать релиз](https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases) • [Возможности](#-возможности) • [Установка](#-установка-и-быстрый-старт) • [Разработка](#-разработка-и-сборка)
+[Скачать релиз](https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases) • [История релизов](CHANGELOG.md) • [Возможности](#-возможности) • [Установка](#-установка-и-быстрый-старт) • [Разработка](#-разработка-и-сборка)
 
 </div>
 

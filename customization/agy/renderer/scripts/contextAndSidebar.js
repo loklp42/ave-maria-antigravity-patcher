@@ -49,7 +49,8 @@ const EX_DEFAULTS = {
     playerPosition: "tabbar", // "tabbar" | "sidebar"
     tabbarPriority: "player", // "player" | "tabs"
     hidePlayerWhenIdle: false,
-    playerOpenMode: "click", // "click" | "hover"
+    widgetOpenMode: "click", // "click" | "hover" (unified across player, context ring & sidebar accounts)
+    playerOpenMode: "click", // legacy alias kept in sync with widgetOpenMode
     hoverOpenPlayer: false,
     lyricsBarMode: "player", // "player" | "composer" | "off"
     showLyricsInBar: true,
@@ -90,8 +91,214 @@ const exState = {
     onboardingDismissedProfiles: {},
 };
 
+function getWidgetOpenMode() {
+    const raw = exState.widgetOpenMode || exState.playerOpenMode;
+    if (raw === "hover" || raw === "click") return raw;
+    return exState.hoverOpenPlayer ? "hover" : "click";
+}
 function isHoverOpenMode() {
-    return (exState.playerOpenMode || (exState.hoverOpenPlayer ? "hover" : "click")) === "hover";
+    return getWidgetOpenMode() === "hover";
+}
+
+const _popoverControllers = new Set();
+
+function syncAllPopoverOpenModes() {
+    for (const ctrl of _popoverControllers) {
+        try { ctrl.syncMode(); } catch {}
+    }
+    if (typeof syncCardModeOnPrefChange === "function") {
+        try { syncCardModeOnPrefChange(); } catch {}
+    }
+}
+
+/**
+ * Unified strict trigger controller for floating widget popovers:
+ * - "click" mode: ONLY click / keyboard (Enter/Space) toggles open; hover NEVER opens or closes.
+ * - "hover" mode: ONLY hover enter/leave opens & closes; trigger clicks / Enter / Space NEVER pin, toggle, or close.
+ * - Live mode switch immediately clears stale pinned/hover state.
+ */
+function createPopoverTriggerController(opts) {
+    const {
+        getTrigger,
+        getPopover,
+        onOpen,
+        onClose,
+        isOpen,
+        canCloseOnHoverLeave,
+        openDelayMs = 45,
+        closeDelayMs = 190,
+        onStateChange,
+    } = opts || {};
+    let pinned = false;
+    let hoverOpen = false;
+    let openTimer = null;
+    let closeTimer = null;
+
+    const clearTimers = () => {
+        if (openTimer) { clearTimeout(openTimer); openTimer = null; }
+        if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+    };
+    const isHovered = () => {
+        const t = typeof getTrigger === "function" ? getTrigger() : null;
+        const p = typeof getPopover === "function" ? getPopover() : null;
+        try {
+            if (t && t.isConnected && typeof t.matches === "function" && t.matches(":hover")) return true;
+            if (p && p.isConnected && typeof p.matches === "function" && p.matches(":hover")) return true;
+        } catch {}
+        return false;
+    };
+    const emitState = () => {
+        if (typeof onStateChange === "function") {
+            try { onStateChange({ pinned, hoverOpen, open: Boolean(isOpen?.()) }); } catch {}
+        }
+    };
+    const openNow = (asPinned) => {
+        clearTimers();
+        if (isHoverOpenMode()) {
+            pinned = false;
+            hoverOpen = true;
+        } else {
+            pinned = Boolean(asPinned);
+            hoverOpen = !pinned;
+        }
+        try { onOpen?.({ pinned, hoverOpen }); } catch {}
+        emitState();
+    };
+    const closeNow = (force = false) => {
+        clearTimers();
+        if (!force && !isHoverOpenMode() && pinned) return;
+        pinned = false;
+        hoverOpen = false;
+        try { onClose?.(); } catch {}
+        emitState();
+    };
+
+    const ctrl = {
+        isPinned: () => pinned,
+        isHoverOpen: () => hoverOpen,
+        clearTimers,
+        handleTriggerClick(e) {
+            if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+            if (isHoverOpenMode()) return false;
+            if (pinned || Boolean(isOpen?.())) closeNow(true);
+            else openNow(true);
+            return true;
+        },
+        handleTriggerKeydown(e) {
+            if (!e || (e.key !== "Enter" && e.key !== " ")) return false;
+            e.preventDefault();
+            if (isHoverOpenMode()) return false;
+            return ctrl.handleTriggerClick(e);
+        },
+        handleTriggerEnter() {
+            if (!isHoverOpenMode()) return false;
+            if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+            if (Boolean(isOpen?.())) {
+                hoverOpen = true;
+                pinned = false;
+                return true;
+            }
+            if (openTimer) clearTimeout(openTimer);
+            const delay = Math.max(0, Number(openDelayMs) || 0);
+            if (delay === 0) {
+                openNow(false);
+            } else {
+                openTimer = setTimeout(() => {
+                    openTimer = null;
+                    if (!isHoverOpenMode()) return;
+                    openNow(false);
+                }, delay);
+            }
+            return true;
+        },
+        handleTriggerLeave() {
+            if (!isHoverOpenMode()) return false;
+            if (openTimer) { clearTimeout(openTimer); openTimer = null; }
+            if (closeTimer) clearTimeout(closeTimer);
+            closeTimer = setTimeout(() => {
+                closeTimer = null;
+                if (!isHoverOpenMode()) return;
+                if (typeof canCloseOnHoverLeave === "function" && !canCloseOnHoverLeave()) return;
+                if (isHovered()) return;
+                closeNow(true);
+            }, Math.max(0, Number(closeDelayMs) || 0));
+            return true;
+        },
+        handlePopoverEnter() {
+            if (!isHoverOpenMode()) return false;
+            if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+            return true;
+        },
+        handlePopoverLeave() {
+            if (!isHoverOpenMode()) return false;
+            return ctrl.handleTriggerLeave();
+        },
+        handleOutsideMousedown(target) {
+            if (!Boolean(isOpen?.())) return false;
+            const t = typeof getTrigger === "function" ? getTrigger() : null;
+            const p = typeof getPopover === "function" ? getPopover() : null;
+            if ((t && t.contains && t.contains(target)) || (p && p.contains && p.contains(target))) return false;
+            closeNow(true);
+            return true;
+        },
+        handleEscape() {
+            if (!Boolean(isOpen?.())) return false;
+            closeNow(true);
+            return true;
+        },
+        close(force = true) {
+            closeNow(force);
+        },
+        syncMode() {
+            clearTimers();
+            if (isHoverOpenMode()) {
+                if (pinned) {
+                    pinned = false;
+                    if (Boolean(isOpen?.()) && !isHovered()) {
+                        closeNow(true);
+                    } else if (Boolean(isOpen?.())) {
+                        hoverOpen = true;
+                        emitState();
+                    }
+                }
+            } else {
+                if (hoverOpen && !pinned && Boolean(isOpen?.())) {
+                    closeNow(true);
+                } else {
+                    hoverOpen = false;
+                    emitState();
+                }
+            }
+        },
+        destroy() {
+            clearTimers();
+            _popoverControllers.delete(ctrl);
+        },
+    };
+    _popoverControllers.add(ctrl);
+    return ctrl;
+}
+
+function applyWidgetOpenModeFromSource(src) {
+    if (!src || typeof src !== "object") return false;
+    let mode = null;
+    if (src.widgetOpenMode === "click" || src.widgetOpenMode === "hover") mode = src.widgetOpenMode;
+    else if (src.playerOpenMode === "click" || src.playerOpenMode === "hover") mode = src.playerOpenMode;
+    else if (typeof src.hoverOpenPlayer === "boolean") mode = src.hoverOpenPlayer ? "hover" : "click";
+    if (!mode) return false;
+    exState.widgetOpenMode = mode;
+    exState.playerOpenMode = mode;
+    exState.hoverOpenPlayer = mode === "hover";
+    return true;
+}
+
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape") return;
+        for (const ctrl of _popoverControllers) {
+            try { ctrl.handleEscape(); } catch {}
+        }
+    });
 }
 
 function applySavedObject(src) {
@@ -101,13 +308,7 @@ function applySavedObject(src) {
     if (src.playerPosition === "tabbar" || src.playerPosition === "sidebar") exState.playerPosition = src.playerPosition;
     if (src.tabbarPriority === "player" || src.tabbarPriority === "tabs") exState.tabbarPriority = src.tabbarPriority;
     if (typeof src.hidePlayerWhenIdle === "boolean") exState.hidePlayerWhenIdle = src.hidePlayerWhenIdle;
-    if (src.playerOpenMode === "click" || src.playerOpenMode === "hover") {
-        exState.playerOpenMode = src.playerOpenMode;
-        exState.hoverOpenPlayer = src.playerOpenMode === "hover";
-    } else if (typeof src.hoverOpenPlayer === "boolean") {
-        exState.hoverOpenPlayer = src.hoverOpenPlayer;
-        exState.playerOpenMode = src.hoverOpenPlayer ? "hover" : "click";
-    }
+    applyWidgetOpenModeFromSource(src);
     const srcLm = src.lyricsBarMode === "hidden" ? "off" : src.lyricsBarMode;
     if (srcLm === "player" || srcLm === "composer" || srcLm === "off") {
         exState.lyricsBarMode = srcLm;
@@ -189,7 +390,7 @@ function computeExtrasSig(st) {
         st.playerPosition || "tabbar",
         st.tabbarPriority || "player",
         st.hidePlayerWhenIdle ? 1 : 0,
-        st.playerOpenMode || (st.hoverOpenPlayer ? "hover" : "click"),
+        st.widgetOpenMode || st.playerOpenMode || (st.hoverOpenPlayer ? "hover" : "click"),
         st.lyricsBarMode || (st.showLyricsInBar === false ? "off" : "player"),
         st.showLyricsInBar ? 1 : 0,
         st.eqPosition || "composer",
@@ -264,14 +465,9 @@ window.addEventListener("agy-extras-pref", (e) => {
     if (d.playerPosition === "tabbar" || d.playerPosition === "sidebar") exState.playerPosition = d.playerPosition;
     if (d.tabbarPriority === "player" || d.tabbarPriority === "tabs") exState.tabbarPriority = d.tabbarPriority;
     if (typeof d.hidePlayerWhenIdle === "boolean") exState.hidePlayerWhenIdle = d.hidePlayerWhenIdle;
-    if (d.playerOpenMode === "click" || d.playerOpenMode === "hover") {
-        exState.playerOpenMode = d.playerOpenMode;
-        exState.hoverOpenPlayer = d.playerOpenMode === "hover";
-    } else if (typeof d.hoverOpenPlayer === "boolean") {
-        exState.hoverOpenPlayer = d.hoverOpenPlayer;
-        exState.playerOpenMode = d.hoverOpenPlayer ? "hover" : "click";
+    if (applyWidgetOpenModeFromSource(d)) {
+        syncAllPopoverOpenModes();
     }
-    if (typeof syncCardModeOnPrefChange === "function") syncCardModeOnPrefChange();
     const lmVal = d.lyricsBarMode === "hidden" ? "off" : d.lyricsBarMode;
     if (lmVal === "player" || lmVal === "composer" || lmVal === "off") {
         exState.lyricsBarMode = lmVal;
@@ -325,7 +521,7 @@ window.addEventListener("agy-extras-reset", (ev) => {
     Object.assign(exState, EX_DEFAULTS);
     if (keepLang) exState.lang = keepLang;
     if (window.__agyI18n) window.__agyI18n.setLang(exState.lang);
-    if (typeof syncCardModeOnPrefChange === "function") syncCardModeOnPrefChange();
+    syncAllPopoverOpenModes();
     if (typeof applyLyricsPrefs === "function") applyLyricsPrefs();
     saveEx({ _reset: true });
     applyExtrasVisibility();
@@ -1498,9 +1694,7 @@ function applyExtrasVisibility() {
     if (ring) {
         ring.style.display = (EXT_CONTEXT_ENABLED && exState.showContextRing) ? "inline-flex" : "none";
         if (!EXT_CONTEXT_ENABLED || !exState.showContextRing) {
-            ctxPinned = false;
-            const pop = document.getElementById("agy-ctx-pop");
-            if (pop) pop.style.display = "none";
+            ctxPopCtrl.close(true);
         }
     }
     if (typeof syncMediaTimers === "function") syncMediaTimers();
@@ -2742,6 +2936,57 @@ function renderIdeVaultModal() {
 let ctxPinned = false;
 let ctxHoverTimer = null;
 
+const ctxPopCtrl = createPopoverTriggerController({
+    getTrigger: () => document.getElementById("agy-ctx-ring"),
+    getPopover: () => document.getElementById("agy-ctx-pop"),
+    isOpen: () => {
+        const pop = document.getElementById("agy-ctx-pop");
+        return Boolean(pop && pop.style.display === "block");
+    },
+    onOpen: () => {
+        const ring = document.getElementById("agy-ctx-ring");
+        const pop = ensureContextPopover(ring);
+        if (pop) pop.style.display = "block";
+        updateContextRingUi();
+    },
+    onClose: () => {
+        const pop = document.getElementById("agy-ctx-pop");
+        if (pop) pop.style.display = "none";
+    },
+    onStateChange: ({ pinned, open }) => {
+        ctxPinned = Boolean(pinned);
+        const ring = document.getElementById("agy-ctx-ring");
+        if (ring) ring.setAttribute("aria-expanded", open ? "true" : "false");
+    },
+    openDelayMs: 40,
+    closeDelayMs: 185,
+});
+
+const accSidePopCtrl = createPopoverTriggerController({
+    getTrigger: () => document.getElementById("agy-accounts-side-btn"),
+    getPopover: () => document.getElementById("agy-acc-side-popover"),
+    isOpen: () => Boolean(document.getElementById("agy-acc-side-popover")),
+    onOpen: () => {
+        const btn = document.getElementById("agy-accounts-side-btn");
+        if (btn && !document.getElementById("agy-acc-side-popover")) {
+            openSidebarAccountsPopover(btn);
+        }
+    },
+    onClose: () => {
+        const existing = document.getElementById("agy-acc-side-popover");
+        if (existing) {
+            if (typeof existing.__agyClose === "function") existing.__agyClose();
+            else existing.remove();
+        }
+    },
+    onStateChange: ({ open }) => {
+        const btn = document.getElementById("agy-accounts-side-btn");
+        if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+    },
+    openDelayMs: 55,
+    closeDelayMs: 210,
+});
+
 function isElementLayoutVisible(el) {
     if (!el || el.nodeType !== 1) return false;
     let cur = el;
@@ -2889,12 +3134,8 @@ function ensureContextPopover(ring) {
         const hc = document.documentElement?.getAttribute("data-agy-contrast") === "high";
         pop.style.cssText = "display:none;position:fixed;width:min(410px, 24.5em);padding:13px 15px;border-radius:var(--agy-radius, 10px);background:var(--agy-extras-surface-popover, rgba(var(--agy-tint-rgb,14,17,24),0.96));backdrop-filter:" + (noBlur ? "none" : "blur(var(--agy-extras-panel-blur, 20px))") + ";-webkit-backdrop-filter:" + (noBlur ? "none" : "blur(var(--agy-extras-panel-blur, 20px))") + ";border:1px solid " + (hc ? "var(--agy-extras-border-strong,rgba(255,255,255,0.28))" : "var(--agy-extras-border,rgba(255,255,255,0.14))") + ";box-shadow:var(--agy-extras-shadow-panel, 0 18px 46px rgba(0,0,0,0.56));color:var(--agy-extras-text-primary,#f1f5f9);font-family:var(--agy-ui-font, 'Segoe UI Variable', system-ui, sans-serif);font-size:var(--agy-base-font-size, 14px);line-height:1.45;z-index:2147483646;pointer-events:auto;animation:ctxGlideIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;transition:opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1), transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);";
         document.body.appendChild(pop);
-        pop.addEventListener("mouseenter", () => { clearTimeout(ctxHoverTimer); });
-        pop.addEventListener("mouseleave", () => {
-            if (ctxPinned) return;
-            clearTimeout(ctxHoverTimer);
-            ctxHoverTimer = setTimeout(() => { if (!ctxPinned) pop.style.display = "none"; }, 180);
-        });
+        pop.addEventListener("mouseenter", () => { ctxPopCtrl.handlePopoverEnter(); });
+        pop.addEventListener("mouseleave", () => { ctxPopCtrl.handlePopoverLeave(); });
     }
     if (ring && ring.isConnected) {
         const rect = ring.getBoundingClientRect();
@@ -2922,48 +3163,33 @@ function createContextRingElement() {
         <span id="agy-ctx-mini" style="display:none;position:absolute;font-size:8.5px;font-weight:700;line-height:1;color:var(--agy-extras-text-primary,#f1f5f9);font-variant-numeric:tabular-nums;pointer-events:none;"></span>
     `);
     ensureContextPopover(ring);
-    const showPop = () => { clearTimeout(ctxHoverTimer); const pop = ensureContextPopover(ring); if (pop) pop.style.display = "block"; };
-    const hidePopDelayed = () => {
-        if (ctxPinned) return;
-        clearTimeout(ctxHoverTimer);
-        ctxHoverTimer = setTimeout(() => { const pop = document.getElementById("agy-ctx-pop"); if (pop && !ctxPinned) pop.style.display = "none"; }, 180);
-    };
-    ring.addEventListener("mouseenter", () => { ring.style.background = "var(--agy-hover-bg, rgba(255,255,255,0.09))"; ring.style.transform = "scale(1.06)"; showPop(); updateContextRingUi(); });
-    ring.addEventListener("mouseleave", () => { ring.style.background = "transparent"; ring.style.transform = "scale(1)"; hidePopDelayed(); });
+    ring.addEventListener("mouseenter", () => {
+        ring.style.background = "var(--agy-hover-bg, rgba(255,255,255,0.09))";
+        ring.style.transform = "scale(1.06)";
+        ctxPopCtrl.handleTriggerEnter();
+    });
+    ring.addEventListener("mouseleave", () => {
+        ring.style.background = "transparent";
+        ring.style.transform = "scale(1)";
+        ctxPopCtrl.handleTriggerLeave();
+    });
     ring.addEventListener("click", (e) => {
-        e.stopPropagation();
-        ctxPinned = !ctxPinned;
-        const pop = ensureContextPopover(ring);
-        if (pop) {
-            pop.style.display = ctxPinned ? "block" : "none";
-            if (ctxPinned) updateContextRingUi();
-        }
+        ctxPopCtrl.handleTriggerClick(e);
     });
     ring.addEventListener("keydown", (e) => {
-        if (e.key !== "Enter" && e.key !== " ") return;
-        e.preventDefault();
-        ring.click();
+        ctxPopCtrl.handleTriggerKeydown(e);
     });
     return ring;
 }
 
 document.addEventListener("mousedown", (e) => {
-    if (!ctxPinned) return;
-    const ring = document.getElementById("agy-ctx-ring");
-    const pop = document.getElementById("agy-ctx-pop");
-    if ((!ring || !ring.contains(e.target)) && (!pop || !pop.contains(e.target))) {
-        ctxPinned = false;
-        if (pop) pop.style.display = "none";
-    }
+    ctxPopCtrl.handleOutsideMousedown(e.target);
+    accSidePopCtrl.handleOutsideMousedown(e.target);
 });
 
-function toggleSidebarAccountsPopover(anchorBtn) {
+function openSidebarAccountsPopover(anchorBtn) {
     const existing = document.getElementById("agy-acc-side-popover");
-    if (existing) {
-        if (typeof existing.__agyClose === "function") existing.__agyClose();
-        else existing.remove();
-        return;
-    }
+    if (existing) return;
     const ru = isRu();
     const rect = anchorBtn.getBoundingClientRect();
     const pop = document.createElement("div");
@@ -2986,18 +3212,14 @@ function toggleSidebarAccountsPopover(anchorBtn) {
     sep.style.cssText = "height:1px;background:var(--agy-extras-divider, rgba(255,255,255,0.10));margin:4px 0;";
     const footer = document.createElement("div");
     footer.style.cssText = "display:flex;gap:4px;";
-    let outsideTimer = null;
-    const closeOnOutside = (e) => {
-        if (!pop.contains(e.target) && e.target !== anchorBtn && !anchorBtn.contains(e.target)) {
-            closePopover();
-        }
-    };
     const closePopover = () => {
-        if (outsideTimer) { clearTimeout(outsideTimer); outsideTimer = null; }
-        document.removeEventListener("mousedown", closeOnOutside, true);
         pop.remove();
+        const btn = document.getElementById("agy-accounts-side-btn");
+        if (btn) btn.setAttribute("aria-expanded", "false");
     };
     pop.__agyClose = closePopover;
+    pop.addEventListener("mouseenter", () => { accSidePopCtrl.handlePopoverEnter(); });
+    pop.addEventListener("mouseleave", () => { accSidePopCtrl.handlePopoverLeave(); });
     const mkAction = (label, onClick) => {
         const b = document.createElement("button");
         b.type = "button";
@@ -3007,7 +3229,7 @@ function toggleSidebarAccountsPopover(anchorBtn) {
             "background:var(--agy-extras-subtle, rgba(255,255,255,0.05));color:var(--agy-extras-text-primary, #f1f5f9);font-size:0.82em;font-weight:500;cursor:pointer;white-space:nowrap;";
         b.onmouseenter = () => { b.style.background = "rgba(var(--agy-accent-rgb,96,165,250),0.22)"; b.style.color = "var(--agy-extras-on-tinted-accent, #ffffff)"; };
         b.onmouseleave = () => { b.style.background = "var(--agy-extras-subtle, rgba(255,255,255,0.05))"; b.style.color = "var(--agy-extras-text-primary, #f1f5f9)"; };
-        b.onclick = (e) => { e.stopPropagation(); closePopover(); onClick(); };
+        b.onclick = (e) => { e.stopPropagation(); accSidePopCtrl.close(true); onClick(); };
         return b;
     };
     footer.append(
@@ -3016,11 +3238,6 @@ function toggleSidebarAccountsPopover(anchorBtn) {
     );
     pop.append(listWrap, sep, footer);
     document.body.appendChild(pop);
-
-    outsideTimer = setTimeout(() => {
-        outsideTimer = null;
-        if (pop.isConnected) document.addEventListener("mousedown", closeOnOutside, true);
-    }, 0);
 
     const popSeq = (toggleSidebarAccountsPopover._seq = (toggleSidebarAccountsPopover._seq || 0) + 1);
     const renderAccountsPopoverList = (snap) => {
@@ -3077,7 +3294,7 @@ function toggleSidebarAccountsPopover(anchorBtn) {
             row.appendChild(textWrap);
             row.onclick = (e) => {
                 e.stopPropagation();
-                closePopover();
+                accSidePopCtrl.close(true);
                 apiFetch("/tabs/open", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -3104,6 +3321,12 @@ function toggleSidebarAccountsPopover(anchorBtn) {
             renderAccountsPopoverList(snap);
         })
         .catch(() => {});
+}
+
+function toggleSidebarAccountsPopover(anchorBtn) {
+    if (isHoverOpenMode()) return;
+    if (document.getElementById("agy-acc-side-popover")) accSidePopCtrl.close(true);
+    else openSidebarAccountsPopover(anchorBtn);
 }
 
 let lastSidebarMetricsSig = "";
@@ -3349,11 +3572,22 @@ function injectSidebarAndContextWidgets() {
                         '<span id="agy-accounts-side-btn-lbl" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + (isRu() ? "Аккаунты" : "Accounts") + "</span>"
                     );
                     accBtn.style.cssText = "display:none;" + baseBtnCss;
-                    accBtn.onmouseenter = () => { accBtn.style.background = "var(--agy-hover-bg, rgba(255,255,255,0.08))"; accBtn.style.opacity = "1"; };
-                    accBtn.onmouseleave = () => { accBtn.style.background = "transparent"; accBtn.style.opacity = "0.86"; };
+                    accBtn.setAttribute("aria-expanded", "false");
+                    accBtn.onmouseenter = () => {
+                        accBtn.style.background = "var(--agy-hover-bg, rgba(255,255,255,0.08))";
+                        accBtn.style.opacity = "1";
+                        accSidePopCtrl.handleTriggerEnter();
+                    };
+                    accBtn.onmouseleave = () => {
+                        accBtn.style.background = "transparent";
+                        accBtn.style.opacity = "0.86";
+                        accSidePopCtrl.handleTriggerLeave();
+                    };
                     accBtn.onclick = (e) => {
-                        e.stopPropagation();
-                        toggleSidebarAccountsPopover(accBtn);
+                        accSidePopCtrl.handleTriggerClick(e);
+                    };
+                    accBtn.onkeydown = (e) => {
+                        accSidePopCtrl.handleTriggerKeydown(e);
                     };
                     if (window.__agyShowTopTabBar === false) accBtn.style.display = "flex";
                     parent.insertBefore(accBtn, settingsBtn);
@@ -4902,7 +5136,7 @@ function bootExtrasRuntime() {
             if (typeof disk.showContextPercent === "boolean") exState.showContextPercent = disk.showContextPercent;
             applySavedObject(disk);
             if (window.__agyI18n) window.__agyI18n.setLang(exState.lang);
-            if (typeof syncCardModeOnPrefChange === "function") syncCardModeOnPrefChange();
+            syncAllPopoverOpenModes();
             if (typeof applyLyricsPrefs === "function") applyLyricsPrefs();
             applyExtrasVisibility();
             if (EXT_CONTEXT_ENABLED) updateContextRingUi();
@@ -4930,7 +5164,7 @@ function bootExtrasRuntime() {
                 lastAppliedExtrasSig = nextSig;
                 try { localStorage.setItem(EX_KEY, JSON.stringify(exState)); } catch {}
                 if (window.__agyI18n) window.__agyI18n.setLang(exState.lang);
-                if (typeof syncCardModeOnPrefChange === "function") syncCardModeOnPrefChange();
+                syncAllPopoverOpenModes();
                 if (typeof applyLyricsPrefs === "function") applyLyricsPrefs();
                 applyExtrasVisibility();
                 if (EXT_CONTEXT_ENABLED) updateContextRingUi();

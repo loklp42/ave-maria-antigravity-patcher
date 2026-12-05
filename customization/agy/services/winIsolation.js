@@ -736,9 +736,24 @@ try {
     $proc.StandardInput.Close()
 } catch {}
 
-# Relay stdout and stderr asynchronously without throttling ready lines
+# Relay stdout and stderr asynchronously without throttling ready lines, and watch stdin EOF/stop signal
+# NOTE: Never use [Console]::In.ReadLineAsync() in PowerShell 5.1 (.NET Framework 4.x):
+# [Console]::In is SyncTextReader whose ReadLineAsync() blocks synchronously until EOF/newline.
 $outTask = $proc.StandardOutput.ReadLineAsync()
 $errTask = $proc.StandardError.ReadLineAsync()
+$inStream = $null
+$inBuf = New-Object byte[] 256
+$inPending = ""
+$inTask = $null
+try {
+    $inStream = [Console]::OpenStandardInput()
+    if ($null -ne $inStream) {
+        $inTask = $inStream.ReadAsync($inBuf, 0, $inBuf.Length)
+    }
+} catch {
+    $inStream = $null
+    $inTask = $null
+}
 
 $outOpen = $true
 $errOpen = $true
@@ -782,6 +797,27 @@ try {
         }
         if ($drainedErr) { [Console]::Error.Flush() }
 
+        if ($null -ne $inTask -and $inTask.IsCompleted) {
+            $bytesRead = 0
+            try { $bytesRead = [int]$inTask.Result } catch { $bytesRead = 0 }
+            if ($bytesRead -le 0) {
+                Stop-ChildTree $proc
+                break
+            }
+            try {
+                $chunk = [System.Text.Encoding]::UTF8.GetString($inBuf, 0, $bytesRead)
+                $inPending += $chunk
+                if ($inPending.Contains("__AGY_STOP__")) {
+                    Stop-ChildTree $proc
+                    break
+                }
+                if ($inPending.Length -gt 64) {
+                    $inPending = $inPending.Substring($inPending.Length - 32)
+                }
+            } catch {}
+            try { $inTask = $inStream.ReadAsync($inBuf, 0, $inBuf.Length) } catch { $inTask = $null }
+        }
+
         # Watch parent Electron PID (+ StartTime to defend against PID reuse) so we cleanly terminate child LS if parent disappears
         if ($parentPid -gt 0 -and -not $proc.HasExited) {
             $parentAlive = $true
@@ -811,6 +847,7 @@ try {
         $waitList = New-Object System.Collections.Generic.List[System.Threading.Tasks.Task]
         if ($outOpen) { [void]$waitList.Add($outTask) }
         if ($errOpen) { [void]$waitList.Add($errTask) }
+        if ($null -ne $inTask) { [void]$waitList.Add($inTask) }
         if ($waitList.Count -gt 0) {
             [void][System.Threading.Tasks.Task]::WaitAny($waitList.ToArray(), 250)
         } else {

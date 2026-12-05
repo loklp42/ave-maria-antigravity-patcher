@@ -129,15 +129,31 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist_artifacts
           merge-multiple: true
 
+      - name: Prepare release title & notes from CHANGELOG.md
+        id: notes
+        run: |
+          python3 .github/scripts/prepare_release_notes.py \
+            --tag "${GITHUB_REF_NAME}" \
+            --out-body dist_artifacts/release_notes.md \
+            --github-output "$GITHUB_OUTPUT"
+
       - name: Attach to GitHub Release (on tag push)
         uses: softprops/action-gh-release@v2
         with:
+          name: ${{ steps.notes.outputs.release_title }}
+          body_path: dist_artifacts/release_notes.md
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |

@@ -1018,3 +1018,8 @@ html:not([data-agy-reduce-motion="1"]) .agy-card-audio-pulse[data-agy-audio-puls
     border-color: rgba(var(--agy-accent-rgb, 96, 165, 250), min(0.45, var(--agy-audio-border-alpha, 0.14))) !important;
     box-shadow: 0 0 calc(5px + var(--agy-audio-bass, 0) * 8px) rgba(var(--agy-accent-rgb, 96, 165, 250), min(0.22, calc(var(--agy-audio-border-alpha, 0) * 0.48))) !important;
 }
+
+/* Antigravity 2.38.0 built-in Context Window ring — hidden in favor of our customizable #agy-ctx-ring */
+[data-testid="context-usage-indicator"] {
+    display: none !important;
+}

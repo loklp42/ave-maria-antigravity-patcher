@@ -1676,6 +1676,12 @@ function createSidebarPlayerElement() {
             if (isHoverOpenMode()) return;
             togglePlayerCardAtSidebar(el);
         });
+        infoBtn.addEventListener("keydown", (e) => {
+            if (e.key !== "Enter" && e.key !== " ") return;
+            e.preventDefault();
+            if (isHoverOpenMode()) return;
+            togglePlayerCardAtSidebar(el);
+        });
         infoBtn.addEventListener("mouseenter", () => {
             if (isHoverOpenMode()) scheduleCardHoverOpen("sidebar", el);
         });
@@ -2689,6 +2695,7 @@ function closePlayerCard(forceAll) {
 }
 
 function togglePlayerCardAtSidebar(sideEl) {
+    if (isHoverOpenMode()) return;
     clearCardTimers();
     if (cardPinned || playerCardEl.classList.contains("open")) {
         closePlayerCard(true);
@@ -2802,6 +2809,7 @@ function onMediaUiSseEvent(msg) {
 }
 
 playerCardEl.addEventListener("mouseenter", () => {
+    if (!isHoverOpenMode()) return;
     clearTimeout(hoverCloseTimer); hoverCloseTimer = null;
 });
 playerCardEl.addEventListener("mouseleave", () => {

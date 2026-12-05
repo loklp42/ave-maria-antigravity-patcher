@@ -21,7 +21,23 @@ try:
 except ImportError:
     pwd = None
 
-PATCHER_VERSION = "2.37.0"
+PATCHER_VERSION = "2.38.0"
+DEFAULT_TARGET_ANTIGRAVITY_VERSION = "2.38.x"
+
+
+def _resolve_target_antigravity_version(customization_root: str) -> str:
+    """Reads target Antigravity compatibility version from patch-manifest.json with fallback."""
+    if customization_root:
+        manifest_path = os.path.join(customization_root, "patch-manifest.json")
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            val = str(data.get("targetAntigravityVersion") or "").strip()
+            if val:
+                return val
+        except Exception:
+            pass
+    return DEFAULT_TARGET_ANTIGRAVITY_VERSION
 
 from .asar_engine import (
     AsarArchive,
@@ -679,10 +695,13 @@ class PatchEngine:
     def get_status(self) -> Dict[str, Any]:
         """Returns the current patch status of the Antigravity installation."""
         can_elevate = sys.platform.startswith("linux") and shutil.which("pkexec") is not None
+        target_ag_version = _resolve_target_antigravity_version(self.customization_root)
         if not self.antigravity_dir:
             return {
                 "status": "not_found",
                 "version": "unknown",
+                "patcher_version": PATCHER_VERSION,
+                "target_antigravity_version": target_ag_version,
                 "has_backup": False,
                 "manifest": None,
                 "asar_size": 0,
@@ -704,6 +723,8 @@ class PatchEngine:
             return {
                 "status": "not_found",
                 "version": "unknown",
+                "patcher_version": PATCHER_VERSION,
+                "target_antigravity_version": target_ag_version,
                 "has_backup": has_backup,
                 "manifest": manifest,
                 "asar_size": 0,
@@ -734,6 +755,8 @@ class PatchEngine:
         return {
             "status": status_str,
             "version": version,
+            "patcher_version": PATCHER_VERSION,
+            "target_antigravity_version": target_ag_version,
             "has_backup": has_backup,
             "manifest": manifest,
             "asar_size": os.path.getsize(self.target_asar),
@@ -1095,10 +1118,12 @@ class PatchEngine:
                 "i18n": True,
                 "accounts": True,
             }
+            target_ag_version = _resolve_target_antigravity_version(self.customization_root)
             embedded_manifest = {
                 "patcher": "Ave Maria Antigravity Patcher",
                 "schemaVersion": manifest_spec.get("schemaVersion", 2),
                 "version": PATCHER_VERSION,
+                "target_antigravity_version": target_ag_version,
                 "installed_at": datetime.now(timezone.utc).isoformat(),
                 "antigravity_dir": self.antigravity_dir,
                 "wallpaper_dir": wallpaper_dir,
@@ -1123,6 +1148,7 @@ class PatchEngine:
                     manifest = {
                         "patcher": "Ave Maria Antigravity Patcher",
                         "version": PATCHER_VERSION,
+                        "target_antigravity_version": target_ag_version,
                         "installed_at": datetime.now(timezone.utc).isoformat(),
                         "antigravity_dir": self.antigravity_dir,
                         "wallpaper_dir": wallpaper_dir,
@@ -1164,6 +1190,7 @@ class PatchEngine:
                 manifest = {
                     "patcher": "Ave Maria Antigravity Patcher",
                     "version": PATCHER_VERSION,
+                    "target_antigravity_version": target_ag_version,
                     "installed_at": datetime.now(timezone.utc).isoformat(),
                     "antigravity_dir": self.antigravity_dir,
                     "wallpaper_dir": wallpaper_dir,

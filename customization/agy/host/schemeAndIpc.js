@@ -65,40 +65,20 @@ function parseDefaultIsolationFromList(list) {
 function readDefaultProfileIsolationState() {
     const file = getSharedAccountsFilePath();
     if (!file) return { isolated: false, mode: "native" };
-    try {
-        if (!fs.existsSync(file)) {
-            const bakFile = `${file}.bak`;
-            if (fs.existsSync(bakFile)) {
-                const stBak = fs.statSync(bakFile);
-                if (_defaultIsoCache.file === bakFile && _defaultIsoCache.mtimeMs === stBak.mtimeMs && _defaultIsoCache.size === stBak.size) {
-                    return { isolated: _defaultIsoCache.isolated, mode: _defaultIsoCache.mode };
-                }
-                const parsedBak = parseDefaultIsolationFromList(JSON.parse(fs.readFileSync(bakFile, "utf8")));
-                _defaultIsoCache = { file: bakFile, mtimeMs: stBak.mtimeMs, size: stBak.size, ...parsedBak };
-                return parsedBak;
-            }
-            _defaultIsoCache = { file: "", mtimeMs: -1, size: -1, isolated: false, mode: "native" };
-            return { isolated: false, mode: "native" };
-        }
-        const st = fs.statSync(file);
-        if (_defaultIsoCache.file === file && _defaultIsoCache.mtimeMs === st.mtimeMs && _defaultIsoCache.size === st.size) {
-            return { isolated: _defaultIsoCache.isolated, mode: _defaultIsoCache.mode };
-        }
-        let list = null;
+    for (const candidate of [file, `${file}.bak`]) {
         try {
-            list = JSON.parse(fs.readFileSync(file, "utf8"));
-        } catch {
-            const bakFile = `${file}.bak`;
-            if (fs.existsSync(bakFile)) {
-                list = JSON.parse(fs.readFileSync(bakFile, "utf8"));
+            if (!fs.existsSync(candidate)) continue;
+            const st = fs.statSync(candidate);
+            if (_defaultIsoCache.file === candidate && _defaultIsoCache.mtimeMs === st.mtimeMs && _defaultIsoCache.size === st.size) {
+                return { isolated: _defaultIsoCache.isolated, mode: _defaultIsoCache.mode };
             }
-        }
-        const parsed = parseDefaultIsolationFromList(list);
-        _defaultIsoCache = { file, mtimeMs: st.mtimeMs, size: st.size, ...parsed };
-        return parsed;
-    } catch {
-        return { isolated: false, mode: "native" };
+            const parsed = parseDefaultIsolationFromList(JSON.parse(fs.readFileSync(candidate, "utf8")));
+            _defaultIsoCache = { file: candidate, mtimeMs: st.mtimeMs, size: st.size, ...parsed };
+            return parsed;
+        } catch {}
     }
+    _defaultIsoCache = { file: "", mtimeMs: -1, size: -1, isolated: false, mode: "native" };
+    return { isolated: false, mode: "native" };
 }
 
 function invalidateDefaultIsolationCache() {
@@ -377,38 +357,48 @@ function registerCustomSchemeHandlersForSession(targetSession, { defaultAuthorit
     } catch {}
 }
 
-function registerWallpaperScheme() {}
+function createCustomSchemeSessionExports({ defaultAuthoritiesMap, redirects, faviconScheme, handleFaviconProtocolRequest }) {
+    return {
+        isAllowedSidecarAuthorityUrl,
+        getExtensionAuthoritiesForSession: (targetSession) =>
+            getExtensionAuthoritiesForSession(targetSession, defaultAuthoritiesMap),
+        setExtensionAuthoritiesForSession: (targetSession, authorities) =>
+            setExtensionAuthoritiesForSession(targetSession, authorities, defaultAuthoritiesMap),
+        handlePluginProtocolRequestForSession: (targetSession, request) =>
+            handlePluginProtocolRequestForSession(targetSession, request, { defaultAuthoritiesMap, redirects }),
+        registerCustomSchemeHandlersForSession: (targetSession) =>
+            registerCustomSchemeHandlersForSession(targetSession, {
+                defaultAuthoritiesMap,
+                redirects,
+                faviconScheme,
+                handleFaviconProtocolRequest,
+            }),
+    };
+}
 
 function registerWallpaperProtocol() {
     bootstrap.registerWallpaperProtocol();
 }
 
 // ===== Authorized IPC Helpers (dialog grants, tray/notifications, uploads scope) =====
+async function grantFoldersWithTimeout(sender, dirs, activeWslDistro) {
+    const accId = bootstrap.getService("tabManager")?.getAccountIdForWebContents?.(sender);
+    if (!accId || activeWslDistro || !Array.isArray(dirs) || dirs.length === 0) return;
+    try {
+        await Promise.race([
+            Promise.all(dirs.map((dir) => accountsStore.grantFolderAccessForAccount(accId, dir).catch(() => {}))),
+            new Promise((r) => setTimeout(r, 3000)),
+        ]);
+    } catch {}
+}
+
 async function handleOpenWorkspaceGrant(sender, picked, activeWslDistro) {
-    const tm = bootstrap.getService("tabManager");
-    const accId = tm?.getAccountIdForWebContents?.(sender);
-    if (picked && accId && !activeWslDistro) {
-        try {
-            await Promise.race([
-                accountsStore.grantFolderAccessForAccount(accId, picked),
-                new Promise((r) => setTimeout(r, 3000)),
-            ]);
-        } catch {}
-    }
+    if (picked) await grantFoldersWithTimeout(sender, [picked], activeWslDistro);
     return picked;
 }
 
 async function handleOpenWorkspacesGrant(sender, pickedList, activeWslDistro) {
-    const tm = bootstrap.getService("tabManager");
-    const accId = tm?.getAccountIdForWebContents?.(sender);
-    if (accId && !activeWslDistro && Array.isArray(pickedList) && pickedList.length > 0) {
-        try {
-            await Promise.race([
-                Promise.all(pickedList.map((dir) => accountsStore.grantFolderAccessForAccount(accId, dir).catch(() => {}))),
-                new Promise((r) => setTimeout(r, 3000)),
-            ]);
-        } catch {}
-    }
+    await grantFoldersWithTimeout(sender, pickedList, activeWslDistro);
     return pickedList;
 }
 
@@ -448,9 +438,7 @@ function resolveProfileUploadsAppDataDir(sender, fallbackGetAppDataDir) {
     return accId ? getAppDataDirForProfile(accId, acc?.geminiDir) : fallbackGetAppDataDir();
 }
 
-const schemeAndIpcApi = {
-    bindPathsHost,
-    resetPathsStateForTest,
+const pathsExports = {
     getActiveProfileName,
     setActiveProfileName,
     invalidateDefaultIsolationCache,
@@ -463,13 +451,20 @@ const schemeAndIpcApi = {
     isGeminiProfileReady,
     getOverrideIdeName,
     getGeminiDir,
+    resetPathsStateForTest,
+};
+
+const schemeAndIpcApi = {
+    bindPathsHost,
+    pathsExports,
+    ...pathsExports,
     getLsLogPath,
     isAllowedSidecarAuthorityUrl,
     getExtensionAuthoritiesForSession,
     setExtensionAuthoritiesForSession,
     handlePluginProtocolRequestForSession,
     registerCustomSchemeHandlersForSession,
-    registerWallpaperScheme,
+    createCustomSchemeSessionExports,
     registerWallpaperProtocol,
     handleOpenWorkspaceGrant,
     handleOpenWorkspacesGrant,

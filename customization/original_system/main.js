@@ -68,6 +68,7 @@ const scriptJail_1 = require("./scriptJail");
 const webauthn_1 = require("./webauthn");
 const guestPromptController_1 = require("./guestPromptController");
 const webviewBrowser_1 = require("./webviewBrowser");
+const mcpAppViews_1 = require("./mcpAppViews");
 const windowState_1 = require("./windowState");
 const browserEngine_1 = require("./browserEngine/browserEngine");
 const remoteWindowSecurity_1 = require("./remote/remoteWindowSecurity");
@@ -156,10 +157,11 @@ electron_1.app.commandLine.appendSwitch('disable-features', 'FedCm');
 const disabledFeatures = electron_1.app.commandLine.getSwitchValue('disable-features');
 electron_1.app.commandLine.appendSwitch('disable-features', [disabledFeatures, 'CalculateNativeWinOcclusion'].filter(Boolean).join(','));
 electron_1.app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
-// Computer use (macOS 14+): the `enable-agy-hub-cua-macos` override, else that
-// Mendel flag as cached by mendelFlagSync last run, or AGY_ENABLE_CUA=1 in an
-// unpackaged build (src/computer/gate.ts). Off, the Hub sets no loopback WebRTC
-// switch, registers no actuator and starts no helper.
+// Computer use (macOS 14+; Windows 10+ once a helper .exe ships): the running
+// OS's flag (`enable-agy-hub-cua-macos` / `enable-agy-hub-cua-windows`) as an
+// override, else that Mendel flag as cached by mendelFlagSync last run, or
+// AGY_ENABLE_CUA=1 in an unpackaged build (src/computer/gate.ts). Off, the Hub
+// sets no loopback WebRTC switch, registers no actuator and starts no helper.
 const computerUseOn = (0, computer_1.computerUseEnabledAtStartup)();
 if (computerUseOn) {
     // The computer pane's loopback-only WebRTC preview (P3-1); before ready.
@@ -332,13 +334,24 @@ electron_1.app.on('open-url', (event, url) => {
 });
 electron_1.app.on('session-created', (targetSession) => {
     if ((0, scriptJail_1.isScriptJailSession)(targetSession) ||
-        (0, captureWindow_1.isBrowserStreamSession)(targetSession)) {
+        (0, captureWindow_1.isBrowserStreamSession)(targetSession) ||
+        (0, mcpAppViews_1.isMcpAppViewSession)(targetSession)) {
         return;
     }
     (0, webauthn_1.configureSessionWebAuthn)(targetSession);
     (0, guestPromptController_1.configureSessionPromptPreload)(targetSession);
 });
 electron_1.app.on('web-contents-created', (_event, contents) => {
+    // MCP App views (mcpAppViews.ts) are not browser tabs: none of the browser
+    // guest setup below (prompt preload, WebAuthn, device chooser, tab
+    // tracking) applies, only their own lockdown and the proxy.
+    if ((0, mcpAppViews_1.isMcpAppViewSession)(contents.session)) {
+        if (contents.getType() === 'webview') {
+            (0, mcpAppViews_1.configureMcpAppViewGuest)(contents);
+            void (0, beyondcorpPac_1.configureWebviewSessionProxy)(contents.session);
+        }
+        return;
+    }
     // Not SSH or capture sessions: the setup below would undo their hardening
     // (e.g. re-add the session preloads it removed).
     if ((0, scriptJail_1.isScriptJailSession)(contents.session) ||
@@ -350,6 +363,10 @@ electron_1.app.on('web-contents-created', (_event, contents) => {
     (0, webauthn_1.configureSessionWebAuthn)(contents.session);
     (0, guestPromptController_1.configureSessionPromptPreload)(contents.session);
     if (contents.getType() !== 'webview') {
+        // Any page that can attach a <webview> may only attach MCP App views it
+        // created, and only with their lockdown. (The sessions skipped above
+        // block <webview> attaches altogether.)
+        (0, mcpAppViews_1.installMcpAppViewAttachPolicy)(contents);
         return;
     }
     (0, webauthn_1.attachWebviewWebAuthnUserActivationTracking)(contents);
@@ -411,11 +428,16 @@ electron_1.app
         resolveStorage: (sender) => hostStores.forSender(sender),
         sidecarRoutesFor: (sender) => remoteManager?.sidecarRoutesFor(sender),
         openFromRemote: (sender, url) => remoteManager?.openUrlFrom(sender, url),
+        isChromeCookieImportEnabled: () => (mendelFlagSync?.isChromeCookieImportEnabled() ?? false) ||
+            (electron_1.app.isPackaged === false &&
+                process.env.AGY_ENABLE_CHROME_COOKIE_IMPORT === '1'),
     });
     // No menu the page popped up stays over a host question as it shows.
     remoteManager.hostQuestions.onBeforeAsk((win) => ipc.closeContextMenu(win));
-    if (computerUseOn) {
-        // The Agents pane's live preview signaling (P3-1), local Hub UI only.
+    if (computerUseOn && process.platform !== 'win32') {
+        // The Agents pane's live preview signaling (P3-1), local Hub UI only,
+        // and the macOS permission (TCC) onboarding card. Neither exists on
+        // Windows, and the card reads macOS-only Electron APIs.
         (0, previewIpc_1.registerComputerPreviewIpc)();
     }
     // The Agents pane's Stop all / Stop agent; no-ops with computer use off.
@@ -430,6 +452,7 @@ electron_1.app
     });
     // Handle requests coming from custom schemes
     (0, customScheme_1.registerCustomSchemeHandlers)();
+    (0, mcpAppViews_1.registerMcpAppViewIpc)();
     // Set About panel options with LS CL. Not awaited: `--stamp` runs the LS
     // binary, which would otherwise delay the real LS spawn.
     electron_1.app.setAboutPanelOptions({ applicationVersion: electron_1.app.getVersion() });
@@ -501,7 +524,7 @@ electron_1.app
         // provisioning actually has work to do (first launch per version).
         let splash;
         try {
-            const binaryPath = await (0, wsl_1.ensureServerInstalled)(WSL_DISTRO, electron_1.app.getVersion(), IS_INSIDERS, (status) => {
+            const binaryPath = await (0, wsl_1.ensureServerInstalled)(WSL_DISTRO, (0, wsl_1.resolveWslServerVersion)(electron_1.app.getVersion()), IS_INSIDERS, (status) => {
                 if (!HEADLESS) {
                     splash ?? (splash = (0, provisionSplash_1.createProvisionSplash)(WSL_DISTRO));
                     splash.setStatus(status);

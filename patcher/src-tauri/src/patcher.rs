@@ -31,6 +31,7 @@ pub const AGY_IN_ASAR_MANIFEST: &str = "dist/agy_patch_manifest.json";
 pub const LEGACY_MARKER: &str = "dist/wallpaperEngine.js";
 pub const PATCH_MANIFEST_FILENAME: &str = "patch-manifest.json";
 pub const HOST_HOOKS_RELPATH: &str = "hooks/host-hooks.json";
+pub const DEFAULT_TARGET_ANTIGRAVITY_VERSION: &str = "2.38.x";
 
 fn default_schema_v2() -> u32 {
     2
@@ -40,11 +41,17 @@ fn default_expected_count() -> usize {
     1
 }
 
+fn default_target_antigravity_version() -> String {
+    DEFAULT_TARGET_ANTIGRAVITY_VERSION.to_string()
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PatchManifestSpec {
     #[serde(default = "default_schema_v2")]
     schema_version: u32,
+    #[serde(default = "default_target_antigravity_version")]
+    target_antigravity_version: String,
     #[serde(default)]
     hooks_file: Option<String>,
     #[serde(default)]
@@ -116,6 +123,8 @@ pub struct PatcherStatus {
     pub antigravity_path: String,
     pub customization_found: bool,
     pub version: String,
+    pub target_antigravity_version: String,
+    pub installed_patcher_version: Option<String>,
     pub state: String, // "patched" | "original" | "not_found" | "corrupted"
     pub has_backup: bool,
     pub asar_size: u64,
@@ -304,9 +313,23 @@ pub fn locate_customization_dir() -> Option<PathBuf> {
     None
 }
 
+pub fn resolve_target_antigravity_version(cust_dir: Option<&Path>) -> String {
+    if let Some(dir) = cust_dir {
+        if let Ok(spec) = load_patch_manifest(dir) {
+            let trimmed = spec.target_antigravity_version.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    DEFAULT_TARGET_ANTIGRAVITY_VERSION.to_string()
+}
+
 pub fn get_status(ag_dir: &str) -> PatcherStatus {
     let ag_dir = ag_dir.trim();
-    let customization_found = locate_customization_dir().is_some();
+    let cust_dir = locate_customization_dir();
+    let customization_found = cust_dir.is_some();
+    let target_antigravity_version = resolve_target_antigravity_version(cust_dir.as_deref());
     let running_processes = system::get_running_processes_for_dir(ag_dir);
     let (wallpaper_path, wallpaper_count) = system::find_wallpaper_workshop();
 
@@ -315,6 +338,8 @@ pub fn get_status(ag_dir: &str) -> PatcherStatus {
             antigravity_path: String::new(),
             customization_found,
             version: "—".to_string(),
+            target_antigravity_version,
+            installed_patcher_version: None,
             state: "not_found".to_string(),
             has_backup: false,
             asar_size: 0,
@@ -339,21 +364,29 @@ pub fn get_status(ag_dir: &str) -> PatcherStatus {
     let has_backup = orig_path.exists();
     let asar_size = fs::metadata(&asar_path).map(|m| m.len()).unwrap_or(0);
 
-    let installed_at = fs::read_to_string(&manifest_path)
+    let parsed_manifest = fs::read_to_string(&manifest_path)
         .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| {
-            v.get("installed_at")
-                .or_else(|| v.get("date"))
-                .and_then(|d| d.as_str())
-                .map(|s| s.to_string())
-        });
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+    let installed_at = parsed_manifest.as_ref().and_then(|v| {
+        v.get("installed_at")
+            .or_else(|| v.get("date"))
+            .and_then(|d| d.as_str())
+            .map(|s| s.to_string())
+    });
+    let installed_patcher_version = parsed_manifest.as_ref().and_then(|v| {
+        v.get("version")
+            .and_then(|ver| ver.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    });
 
     if !asar_path.exists() {
         return PatcherStatus {
             antigravity_path: ag_dir.to_string(),
             customization_found,
             version: "—".to_string(),
+            target_antigravity_version,
+            installed_patcher_version,
             state: "not_found".to_string(),
             has_backup,
             asar_size,
@@ -403,6 +436,8 @@ pub fn get_status(ag_dir: &str) -> PatcherStatus {
         antigravity_path: ag_dir.to_string(),
         customization_found,
         version,
+        target_antigravity_version,
+        installed_patcher_version,
         state,
         has_backup,
         asar_size,
@@ -938,10 +973,12 @@ where
     }
 
     let orig_sha = asar::sha256_file(source_asar)?;
+    let target_ag_version = resolve_target_antigravity_version(Some(&cust_dir));
     let embedded_manifest = json!({
         "patcher": "Ave Maria Antigravity Patcher",
         "schemaVersion": manifest_spec.schema_version,
         "version": env!("CARGO_PKG_VERSION"),
+        "target_antigravity_version": target_ag_version,
         "installed_at": Utc::now().to_rfc3339(),
         "antigravity_dir": ag_dir,
         "wallpaper_dir": opts.wallpaper_dir,
@@ -975,7 +1012,7 @@ where
             asar::write_asar_with_unpacked_dirs(&staged_asar, &entries, &unpacked_dirs)?;
 
             let target_sha = asar::sha256_file(&staged_asar)?;
-            let manifest = build_manifest_json(ag_dir, opts, &orig_sha, &target_sha);
+            let manifest = build_manifest_json(ag_dir, opts, &orig_sha, &target_sha, &target_ag_version);
             let manifest_bytes = serde_json::to_vec_pretty(&manifest)
                 .map_err(|e| format!("Ошибка сериализации манифеста: {e}"))?;
             asar::atomic_write_bytes(&staged_manifest, &manifest_bytes)?;
@@ -1007,7 +1044,7 @@ where
         set_readable_mode(&asar_path);
 
         let target_sha = asar::sha256_file(&asar_path)?;
-        let manifest = build_manifest_json(ag_dir, opts, &orig_sha, &target_sha);
+        let manifest = build_manifest_json(ag_dir, opts, &orig_sha, &target_sha, &target_ag_version);
         let manifest_bytes = serde_json::to_vec_pretty(&manifest)
             .map_err(|e| format!("Ошибка сериализации манифеста: {e}"))?;
         asar::atomic_write_bytes(&manifest_path, &manifest_bytes)?;
@@ -1027,10 +1064,12 @@ fn build_manifest_json(
     opts: &ModuleOptions,
     orig_sha: &str,
     target_sha: &str,
+    target_ag_version: &str,
 ) -> serde_json::Value {
     json!({
         "patcher": "Ave Maria Antigravity Patcher",
         "version": env!("CARGO_PKG_VERSION"),
+        "target_antigravity_version": target_ag_version,
         "installed_at": Utc::now().to_rfc3339(),
         "antigravity_dir": ag_dir,
         "wallpaper_dir": opts.wallpaper_dir,
@@ -3049,5 +3088,23 @@ mod tests {
         assert!(!diag_poisoned.dry_run_passed, "dry_run must fail when live is patched and .orig is corrupt");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn target_antigravity_version_is_separated_from_patcher_version() {
+        let cust_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("customization");
+        if cust_dir.join(PATCH_MANIFEST_FILENAME).is_file() {
+            let resolved = resolve_target_antigravity_version(Some(&cust_dir));
+            assert!(!resolved.is_empty());
+            assert_eq!(resolved, DEFAULT_TARGET_ANTIGRAVITY_VERSION);
+        }
+        assert_eq!(resolve_target_antigravity_version(None), DEFAULT_TARGET_ANTIGRAVITY_VERSION);
+
+        let manifest = build_manifest_json("C:\\Antigravity", &ModuleOptions::default(), "orig", "target", "2.38.x");
+        assert_eq!(manifest.get("version").and_then(|v| v.as_str()), Some(env!("CARGO_PKG_VERSION")));
+        assert_eq!(manifest.get("target_antigravity_version").and_then(|v| v.as_str()), Some("2.38.x"));
     }
 }

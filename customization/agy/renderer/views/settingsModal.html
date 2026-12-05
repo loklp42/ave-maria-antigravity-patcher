@@ -581,6 +581,22 @@
             <div class="info-banner-text" id="t-w-hint">Модуль плеера и виджетов отключён в сборке этого окна или не загружен.</div>
           </div>
 
+          <div id="sec-w-popovers" class="pane-stack">
+            <div class="cat-title" id="t-cat-w-popovers">Всплывающие виджеты</div>
+            <div class="card-box">
+              <div class="row-top">
+                <div class="row-text">
+                  <div class="row-lbl" id="t-w-pop">Открытие всплывающих виджетов</div>
+                  <div class="row-sub" id="t-w-pop-sub">Единый режим для карточки плеера, окна контекста и панели аккаунтов</div>
+                </div>
+              </div>
+              <div class="segmented cols-2" id="seg-w-pop">
+                <button class="active" type="button" data-pop="click" id="lbl-w-pop-click">По нажатию</button>
+                <button type="button" data-pop="hover" id="lbl-w-pop-hover">По наведению</button>
+              </div>
+            </div>
+          </div>
+
           <div id="sec-w-player" class="pane-stack">
             <div class="cat-title" id="t-cat-w-player">Музыкальный плеер</div>
             <div class="card-box">
@@ -610,12 +626,6 @@
                       <div class="row-sub" id="t-w-hide-idle-sub">Убирает плашку плеера, если в ОС нет активного воспроизведения</div>
                     </div>
                     <button class="switch" id="sw-w-hide-idle" type="button" role="switch" aria-checked="false" aria-label="Скрывать при простое"></button>
-                  </div>
-
-                  <div class="row-top"><div class="row-lbl" id="t-w-pop">Открытие карточки плеера</div></div>
-                  <div class="segmented cols-2" id="seg-w-pop">
-                    <button class="active" type="button" data-pop="click" id="lbl-w-pop-click">По нажатию</button>
-                    <button type="button" data-pop="hover" id="lbl-w-pop-hover">По наведению</button>
                   </div>
 
                   <div class="row-top">
