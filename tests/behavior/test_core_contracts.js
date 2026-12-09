@@ -1077,7 +1077,7 @@ async function run() {
             "patch-manifest.json must declare targetAntigravityVersion"
         );
         const changelog = fs.readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
-        for (const tag of ["v2.38.0", "v2.37.0", "v2.35.0", "v2.34.0"]) {
+        for (const tag of ["v2.2.0", "v2.1.0", "v2.0.0", "v1.1.0", "v1.0.0"]) {
             assert.ok(
                 new RegExp(`^## ${tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(\\d{4}-\\d{2}-\\d{2}\\) — .+ · Antigravity `, "m").test(changelog),
                 `CHANGELOG.md must have unified header with title and Antigravity compatibility for ${tag}`

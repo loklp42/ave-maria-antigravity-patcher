@@ -5,6 +5,13 @@
     --agy-base-font-size: 14px;
     --agy-radius: 10px;
     --agy-radius-sm: 7px;
+    --agy-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    --agy-ease-in: cubic-bezier(0.4, 0, 1, 1);
+    --agy-ease-swap: cubic-bezier(0.22, 1, 0.36, 1);
+    --agy-dur-fast: 130ms;
+    --agy-dur-ui: 170ms;
+    --agy-dur-modal: 220ms;
+    --agy-dur-enter: 260ms;
     --agy-surface-sidebar: rgba(12, 14, 20, 0.85);
     --agy-panel-alpha: 0.68;
     --agy-surface-card-alpha: 0.698;
@@ -80,10 +87,11 @@ body.agy-tabbar {
     align-items: center;
     height: 100%;
     width: 100%;
-    padding: 0 var(--agy-tb-right-pad, 164px) 0 8px;
+    padding: 2px var(--agy-tb-right-pad, 164px) 2px 8px;
     gap: 6px;
     background: var(--agy-surface-sidebar);
-    border-bottom: 1px solid var(--agy-divider);
+    border-bottom: 1px solid var(--agy-border);
+    box-shadow: inset 0 -1px 0 var(--agy-divider);
     -webkit-app-region: drag;
 }
 .picker-btn {
@@ -91,7 +99,7 @@ body.agy-tabbar {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: calc(100% - 8px);
+    height: calc(100% - 2px);
     padding: 0 10px;
     border-radius: var(--agy-radius-sm);
     border: 1px solid transparent;
@@ -130,7 +138,7 @@ body.agy-tabbar {
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    height: calc(100% - 8px);
+    height: calc(100% - 2px);
     min-width: 148px;
     max-width: 280px;
     padding: 0 7px 0 8px;
@@ -155,7 +163,7 @@ html[data-agy-contrast="high"] :is(.tab, .picker-btn, .tab-add-btn, .tab-close):
 .tab:hover:not(.active) {
     background: var(--agy-hover-bg);
     color: var(--agy-fg);
-    transform: translateY(-1px);
+    transform: translate3d(0, -1px, 0);
 }
 .tab.active {
     background: rgba(var(--agy-accent-rgb), 0.19);
@@ -329,7 +337,7 @@ html[data-agy-privacy="1"][data-agy-privacy-style="mask"] .tab-private {
 .add-btn {
     -webkit-app-region: no-drag;
     width: 28px;
-    height: calc(100% - 8px);
+    height: calc(100% - 2px);
     border-radius: var(--agy-radius-sm);
     border: 1px solid transparent;
     background: transparent;
@@ -364,9 +372,7 @@ html[data-agy-privacy="1"][data-agy-privacy-style="mask"] .tab-private {
     width: 100%;
     height: 100%;
     object-fit: cover;
-    transform: perspective(1200px) translate3d(var(--agy-parallax-x, 0px), var(--agy-parallax-y, 0px), 0) rotateX(var(--agy-parallax-rx, 0deg)) rotateY(var(--agy-parallax-ry, 0deg)) scale(var(--agy-media-scale, 1));
-    transition: transform 0.14s ease-out;
-    will-change: transform;
+    transform: translate3d(var(--agy-parallax-x, 0px), var(--agy-parallax-y, 0px), 0) scale(var(--agy-media-scale, 1));
     display: none;
 }
 html[data-agy-bg-mode="shader"] .bg-layer #bg-shader {
@@ -404,6 +410,10 @@ html[data-agy-plain-bg="1"] .bg-dim {
     display: flex;
     flex-direction: column;
     align-items: center;
+    background-color: var(--agy-surface-base);
+}
+html[data-agy-plain-bg="1"] .page {
+    background-color: transparent;
 }
 .page::-webkit-scrollbar { width: 6px; height: 6px; }
 .page::-webkit-scrollbar-track { background: transparent; }
@@ -493,16 +503,16 @@ html[data-agy-plain-bg="1"] .bg-dim {
     align-items: center;
     gap: 7px;
     white-space: nowrap;
-    transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), background 0.18s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease;
+    transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), background 0.18s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.18s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .btn:hover:not(:disabled) {
-    transform: translateY(-1px);
+    transform: translate3d(0, -1px, 0);
     background: var(--agy-hover-bg);
     border-color: var(--agy-border-strong);
     box-shadow: var(--agy-shadow-card);
 }
 .btn:active:not(:disabled) {
-    transform: translateY(0) scale(0.97);
+    transform: translate3d(0, 0, 0) scale3d(0.97, 0.97, 1);
 }
 .btn:disabled {
     opacity: 0.55;
@@ -529,8 +539,12 @@ html[data-agy-plain-bg="1"] .bg-dim {
     cursor: not-allowed;
 }
 .banner {
-    position: relative;
-    z-index: 15;
+    position: fixed;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(640px, calc(100% - 48px));
+    z-index: 30;
     display: none;
     padding: 12px 15px;
     border-radius: var(--agy-radius-sm);
@@ -538,11 +552,19 @@ html[data-agy-plain-bg="1"] .bg-dim {
     backdrop-filter: blur(var(--agy-panel-blur, 20px));
     -webkit-backdrop-filter: blur(var(--agy-panel-blur, 20px));
     border: 1px solid rgba(var(--agy-accent-rgb), 0.55);
+    box-shadow: var(--agy-shadow-panel);
     font-size: 0.88em;
     line-height: 1.4;
     color: var(--agy-fg);
 }
 .banner.show { display: flex; flex-direction: column; gap: 8px; }
+.banner.closing {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+    animation: agyShellToastOut 180ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
 .banner.error { border-color: rgba(239, 68, 68, 0.65); color: var(--agy-danger-fg); }
 .banner-bar {
     display: none;
@@ -583,15 +605,43 @@ html[data-agy-plain-bg="1"] .bg-dim {
     backdrop-filter: blur(var(--agy-panel-blur, 20px));
     border: 1px solid var(--agy-border);
     box-shadow: var(--agy-shadow-card);
+    contain: layout style;
     transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.22s ease;
 }
 .card:hover { z-index: 5; }
 .card:has(.shell-cselect.open) { z-index: 180; }
 html[data-agy-no-blur="1"] .header,
 html[data-agy-no-blur="1"] .card,
-html[data-agy-no-blur="1"] .banner {
+html[data-agy-no-blur="1"] .banner,
+html[data-agy-no-blur="1"] .stats-drawer {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
+}
+html:not([data-agy-plain-bg="1"]):not([data-agy-no-blur="1"]) .header,
+html:not([data-agy-plain-bg="1"]):not([data-agy-no-blur="1"]) .card,
+html:not([data-agy-plain-bg="1"]):not([data-agy-no-blur="1"]) .banner,
+html:not([data-agy-plain-bg="1"]):not([data-agy-no-blur="1"]) .stats-drawer,
+html:not([data-agy-plain-bg="1"]):not([data-agy-no-blur="1"]) .iso-modal-card {
+    backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 10px));
+    -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 10px));
+}
+/* 2-CU iGPU Picker budget: cap static+parallax card blur to 6px; skip card blur over live video & during entrance reveal */
+html:is([data-agy-live-video="1"], [data-agy-parallax="1"]):not([data-agy-no-blur="1"]) .card {
+    backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 6px)) !important;
+    -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 6px)) !important;
+}
+html[data-agy-live-video="1"]:not([data-agy-no-blur="1"]) .card {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]):not([data-agy-no-blur="1"]) .page .card {
+    backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 6px)) !important;
+    -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 6px)) !important;
+}
+html:is([data-agy-live-video="1"], [data-agy-parallax="1"]):not([data-agy-no-blur="1"]) .header,
+html:is([data-agy-live-video="1"], [data-agy-parallax="1"]):not([data-agy-no-blur="1"]) .banner {
+    backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 8px)) !important;
+    -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 8px)) !important;
 }
 html[data-agy-contrast="high"] .header,
 html[data-agy-contrast="high"] .card,
@@ -606,9 +656,9 @@ html[data-agy-contrast="high"] :is(.inp, .btn, .icon-btn, .card):focus-visible {
     outline: 2px solid rgba(var(--agy-accent-rgb), 0.9);
     outline-offset: 1px;
 }
-html[data-agy-reduce-motion="1"] * { transition-duration: 0.001ms !important; animation-duration: 0.001ms !important; }
+html[data-agy-reduce-motion="1"] * { transition: none !important; animation: none !important; }
 .card:hover {
-    transform: translateY(-2px);
+    transform: translate3d(0, -2px, 0);
     border-color: rgba(var(--agy-accent-rgb), 0.52);
     box-shadow: var(--agy-shadow-panel);
 }
@@ -731,8 +781,11 @@ html[data-agy-privacy="1"][data-agy-privacy-style="mask"] .ident-name.is-private
 }
 .st-sq.working, .st-sq.ready {
     box-shadow: 0 0 6px rgba(var(--agy-accent-rgb), 0.44);
-    will-change: transform, opacity;
     animation: agyPulseGlow 2.2s ease-in-out infinite;
+}
+html:not([data-agy-tab-hidden="1"]):not([data-agy-reduce-motion="1"]) .st-sq.working,
+html:not([data-agy-tab-hidden="1"]):not([data-agy-reduce-motion="1"]) .st-sq.ready {
+    will-change: transform, opacity;
 }
 .quotas-box {
     display: flex;
@@ -789,7 +842,8 @@ html[data-agy-privacy="1"][data-agy-privacy-style="mask"] .ident-name.is-private
 .q-fill {
     height: 100%;
     border-radius: 2px;
-    transition: width 0.45s cubic-bezier(0.16, 1, 0.3, 1), background 0.25s ease;
+    transform-origin: left center;
+    transition: transform 0.45s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.25s ease;
 }
 .q-empty {
     font-size: 0.80em;
@@ -879,6 +933,14 @@ html[data-agy-privacy="1"][data-agy-privacy-style="mask"] .ident-name.is-private
 }
 .stats-drawer.open {
     display: flex;
+}
+.stats-drawer.open > * {
+    animation: agyShellRiseIn 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.stats-drawer.closing {
+    display: flex;
+    pointer-events: none;
+    animation: agyShellRiseOut 175ms cubic-bezier(0.4, 0, 1, 1) forwards;
 }
 .stats-head {
     display: flex;
@@ -1070,6 +1132,8 @@ html[data-agy-privacy="1"][data-agy-privacy-style="mask"] .ident-name.is-private
     height: 100%;
     border-radius: 2px;
     background: rgb(var(--agy-accent-rgb));
+    transform-origin: left center;
+    transition: transform 0.45s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .stats-empty {
     padding: 16px;
@@ -1081,8 +1145,22 @@ html[data-agy-privacy="1"][data-agy-privacy-style="mask"] .ident-name.is-private
     line-height: 1.45;
     text-align: center;
 }
-.iso-modal-backdrop[hidden] {
+.iso-modal-backdrop[hidden]:not([data-agy-closing="1"]) {
     display: none !important;
+}
+.iso-modal-backdrop[hidden][data-agy-closing="1"] {
+    display: flex !important;
+    pointer-events: none !important;
+    animation: agyShellBackdropOut 175ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+.iso-modal-backdrop[hidden][data-agy-closing="1"] .iso-modal-card > * {
+    animation: agyShellRiseOut 165ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+.iso-modal-backdrop:not([hidden]) {
+    animation: agyShellBackdropIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.iso-modal-backdrop:not([hidden]) .iso-modal-card > * {
+    animation: agyShellModalContentIn 210ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .iso-modal-backdrop {
     position: fixed;
@@ -1496,7 +1574,7 @@ html[data-agy-contrast="high"] :is(.stats-drawer, .iso-modal-card) {
     right: 0;
     top: calc(100% + 5px);
     z-index: 300;
-    isolation: isolate;
+    isolation: auto;
     border-radius: var(--agy-radius-sm);
     background: var(--agy-surface-dropdown, rgba(15, 18, 28, 0.97));
     backdrop-filter: none;
@@ -1510,6 +1588,15 @@ html[data-agy-contrast="high"] :is(.stats-drawer, .iso-modal-card) {
     max-height: 230px;
     overflow-y: auto;
     scrollbar-width: auto;
+}
+.shell-cselect-menu.open {
+    display: flex;
+    animation: agyShellMenuIn 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.shell-cselect-menu.closing {
+    display: flex;
+    pointer-events: none;
+    animation: agyShellMenuOut 135ms cubic-bezier(0.4, 0, 1, 1) forwards;
 }
 .shell-cselect-menu.flip-up {
     top: auto;
@@ -1633,7 +1720,8 @@ html[data-agy-blur-skip="1"] .shell-cselect-menu {
     height: 100%;
     border-radius: 99px;
     background: var(--agy-ok-fg, #22c55e);
-    transition: width 0.14s ease, background-color 0.14s ease;
+    transform-origin: left center;
+    transition: transform 0.14s ease, background-color 0.14s ease;
 }
 .vault-meter-fill.warn { background: var(--agy-warn-fg, #f59e0b); }
 .vault-meter-fill.over { background: var(--agy-danger-fg, #ef4444); }
@@ -1896,7 +1984,7 @@ html[data-agy-surface="light"] .vault-ed {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    height: calc(100% - 8px);
+    height: calc(100% - 2px);
     padding: 0 5px;
     border-radius: var(--agy-radius-sm);
     border: 1px solid var(--agy-border);
@@ -1996,7 +2084,6 @@ html[data-agy-surface="light"] .vault-ed {
     background: rgb(var(--agy-accent-rgb));
     transform-origin: bottom center;
     transform: scaleY(0.18);
-    will-change: transform;
 }
 .tb-pl-eq.playing span:nth-child(1) { animation: tbEqA 0.62s ease-in-out infinite alternate; }
 .tb-pl-eq.playing span:nth-child(2) { animation: tbEqB 0.48s ease-in-out infinite alternate; }
@@ -2069,9 +2156,18 @@ html[data-agy-surface="light"] .vault-ed {
     display: flex;
     animation: tbVolPopDown 0.14s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
+.tb-vol-pop.closing {
+    display: flex;
+    pointer-events: none;
+    animation: tbVolPopOut 0.13s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
 @keyframes tbVolPopDown {
-    from { opacity: 0; transform: translateY(-6px) scale(0.95); }
-    to { opacity: 1; transform: translateY(0) scale(1); }
+    from { opacity: 0; transform: translate3d(0, -6px, 0) scale3d(0.95, 0.95, 1); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes tbVolPopOut {
+    from { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+    to { opacity: 0; transform: translate3d(0, -6px, 0) scale3d(0.95, 0.95, 1); }
 }
 .tb-vol-vtrack {
     position: relative;
@@ -2090,11 +2186,11 @@ html[data-agy-surface="light"] .vault-ed {
     border-radius: calc(var(--agy-radius-sm, 7px) * 0.6);
     background: var(--agy-subtle-bg-strong, rgba(255, 255, 255, 0.20));
     overflow: hidden;
-    transition: width 0.12s ease;
+    transition: transform 0.12s ease;
 }
 .tb-vol-vtrack:hover .tb-vol-vrail,
 .tb-vol-vtrack.dragging .tb-vol-vrail {
-    width: 7px;
+    transform: scaleX(1.18);
 }
 .tb-vol-vfill {
     position: absolute;
@@ -2104,7 +2200,8 @@ html[data-agy-surface="light"] .vault-ed {
     height: 100%;
     border-radius: calc(var(--agy-radius-sm, 7px) * 0.6);
     background: var(--agy-fg, #f8fafc);
-    transition: height 0.06s linear;
+    transform-origin: bottom center;
+    transition: transform 0.06s linear;
 }
 .tb-vol-vtrack.dragging .tb-vol-vfill {
     transition: none;
@@ -2136,7 +2233,256 @@ html[data-agy-contrast="high"] :is(.tb-pl-info, .tb-pl-btn):focus-visible {
 
 html[data-agy-tab-hidden="1"] *,
 html[data-agy-tab-hidden="1"] *::before,
-html[data-agy-tab-hidden="1"] *::after {
+html[data-agy-tab-hidden="1"] *::after,
+html[data-agy-window-blurred="1"] *,
+html[data-agy-window-blurred="1"] *::before,
+html[data-agy-window-blurred="1"] *::after {
     animation-play-state: paused !important;
+}
+html[data-agy-window-blurred="1"]:not([data-agy-tab-hidden="1"]):not([data-agy-reduce-motion="1"]) :is(.bar .tab.agy-tab-enter, .bar .tab.agy-tab-exit, .bar .tb-player, .page .card.agy-card-enter, .page .card.agy-card-exit, .modal-backdrop.open, .modal-backdrop.open *, .page .banner.show, .agy-shell-swap) {
+    animation-play-state: running !important;
+}
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) *,
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) *::before,
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) *::after {
+    animation-play-state: running !important;
+}
+html[data-agy-tab-hidden="1"] *,
+html[data-agy-tab-hidden="1"] *::before,
+html[data-agy-tab-hidden="1"] *::after {
     transition: none !important;
+}
+
+/* ===== Shell First-Frame Paint Gate & Seamless Wallpaper + Per-Element Compositor-Only Reveal ===== */
+/* Keep .bg-layer seamlessly visible at opacity: 1 from frame 0 (zero black/white flash before wallpapers!) */
+html[data-agy-boot="pending"] .page,
+html[data-agy-boot="pending"] .bar :is(.picker-btn, .tab, .tab-add-btn, .hint, .tb-player) {
+    opacity: 0 !important;
+    transition: none !important;
+}
+html[data-agy-boot="pending"] .bar {
+    opacity: 0 !important;
+    transition: none !important;
+}
+html[data-agy-boot="pending"] .bg-layer video,
+html[data-agy-boot="pending"] .bg-layer img,
+html[data-agy-boot="pending"] .bg-layer #bg-shader {
+    transition: none !important;
+}
+@keyframes agyShellBarEnter {
+    from { opacity: 0; transform: translate3d(0, 0, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes agyShellPickerBtnEnter {
+    from { opacity: 0; transform: translate3d(-10px, 0, 0) scale3d(0.95, 0.95, 1); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes agyShellTabEnter {
+    from { opacity: 0; transform: translate3d(-10px, 0, 0) scale3d(0.95, 0.95, 1); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes agyShellTabExit {
+    from { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+    to { opacity: 0; transform: translate3d(-6px, 0, 0) scale3d(0.88, 0.88, 1); }
+}
+@keyframes agyShellAddBtnEnter {
+    from { opacity: 0; transform: scale3d(0.82, 0.82, 1); }
+    to { opacity: 1; transform: scale3d(1, 1, 1); }
+}
+@keyframes agyShellPlayerEnter {
+    from { opacity: 0; transform: translate3d(14px, 0, 0) scale3d(0.97, 0.97, 1); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes agyShellPlayerExit {
+    from { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+    to { opacity: 0; transform: translate3d(12px, 0, 0) scale3d(0.95, 0.95, 1); }
+}
+@keyframes agyShellMediaSwap {
+    from { opacity: 0.18; transform: translate3d(0, 4px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes agyShellRiseIn {
+    from { opacity: 0; transform: translate3d(0, 10px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes agyShellRiseOut {
+    from { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+    to { opacity: 0; transform: translate3d(0, -6px, 0) scale3d(0.985, 0.985, 1); }
+}
+@keyframes agyShellCardEnter {
+    from { opacity: 0; transform: translate3d(0, 14px, 0) scale3d(0.972, 0.972, 1); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes agyShellCardExit {
+    from { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+    to { opacity: 0; transform: translate3d(0, 8px, 0) scale3d(0.94, 0.94, 1); }
+}
+@keyframes agyShellBackdropIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+@keyframes agyShellBackdropOut {
+    from { opacity: 1; }
+    to { opacity: 0; }
+}
+@keyframes agyShellModalContentIn {
+    from { opacity: 0; transform: translate3d(0, 6px, 0) scale3d(0.988, 0.988, 1); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes agyShellMenuIn {
+    from { opacity: 0; transform: translate3d(0, -5px, 0) scale3d(0.97, 0.97, 1); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes agyShellMenuOut {
+    from { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+    to { opacity: 0; transform: translate3d(0, -4px, 0) scale3d(0.97, 0.97, 1); }
+}
+
+/* TabBar Per-Element Choreography: 1. bar (0px Y) -> 2. Accounts button -> 3. staggered tabs L->R -> 4. + button -> 5. player */
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) .bar {
+    animation: agyShellBarEnter 230ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) .bar .picker-btn {
+    will-change: opacity, transform;
+    animation: agyShellPickerBtnEnter 280ms cubic-bezier(0.16, 1, 0.3, 1) 45ms both;
+}
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) .bar .tab {
+    will-change: opacity, transform;
+    animation: agyShellTabEnter 280ms cubic-bezier(0.16, 1, 0.3, 1) calc(85ms + var(--agy-stagger, 0) * 38ms) both;
+}
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) .bar .hint {
+    will-change: opacity, transform;
+    animation: agyShellPickerBtnEnter 280ms cubic-bezier(0.16, 1, 0.3, 1) 85ms both;
+}
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) .bar .tab-add-btn {
+    will-change: opacity, transform;
+    animation: agyShellAddBtnEnter 260ms cubic-bezier(0.16, 1, 0.3, 1) calc(95ms + var(--agy-tab-count, 1) * 38ms) both;
+}
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) .bar .tb-player {
+    will-change: opacity, transform;
+    animation: agyShellPlayerEnter 280ms cubic-bezier(0.16, 1, 0.3, 1) calc(130ms + var(--agy-tab-count, 1) * 38ms) both;
+}
+/* Picker Per-Element Choreography: header children -> staggered cards */
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) .page .header > * {
+    will-change: opacity, transform;
+    animation: agyShellRiseIn 280ms cubic-bezier(0.16, 1, 0.3, 1) 25ms both;
+}
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) .page .card {
+    animation: agyShellCardEnter 280ms cubic-bezier(0.16, 1, 0.3, 1) calc(45ms + var(--agy-stagger, 0) * 32ms) both;
+}
+/* Smooth entrance / exit for dynamic TabBar tabs, cards, mini-player & swaps */
+html:not([data-agy-reduce-motion="1"]):not([data-agy-boot="pending"]) .bar .tab.agy-tab-enter {
+    animation: agyShellTabEnter 250ms cubic-bezier(0.16, 1, 0.3, 1) calc(var(--agy-stagger, 0) * 28ms) both;
+}
+html:not([data-agy-reduce-motion="1"]) .bar .tab.agy-tab-exit {
+    pointer-events: none !important;
+    animation: agyShellTabExit 145ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+html:not([data-agy-reduce-motion="1"]) .bar .tb-player.tb-pl-enter {
+    animation: agyShellPlayerEnter 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+html:not([data-agy-reduce-motion="1"]) .bar .tb-player[data-agy-closing="1"] {
+    display: inline-flex !important;
+    pointer-events: none !important;
+    animation: agyShellPlayerExit 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+html:not([data-agy-reduce-motion="1"]) .tb-media-swap {
+    animation: agyShellMediaSwap 155ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+html:not([data-agy-reduce-motion="1"]) .page .card.agy-card-enter {
+    animation: agyShellCardEnter 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+html:not([data-agy-reduce-motion="1"]) .page .card.agy-card-exit {
+    pointer-events: none !important;
+    animation: agyShellCardExit 160ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+html:not([data-agy-reduce-motion="1"]) .agy-shell-swap {
+    animation: agyShellModalContentIn 175ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+html:not([data-agy-reduce-motion="1"]) :is(.vault-copy-box, .vault-rename-bar, .vault-hist-preview) {
+    animation: agyShellModalContentIn 170ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes agyShellSoftSettle {
+    from { opacity: 0.86; transform: translate3d(0, 7px, 0) scale3d(0.992, 0.992, 1); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes agyShellModalIn {
+    from { opacity: 0; transform: translate3d(0, 8px, 0) scale3d(0.98, 0.98, 1); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes agyShellToastIn {
+    from { opacity: 0; transform: translate3d(-50%, 10px, 0) scale3d(0.97, 0.97, 1); }
+    to { opacity: 1; transform: translate3d(-50%, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes agyShellToastOut {
+    from { opacity: 1; transform: translate3d(-50%, 0, 0) scale3d(1, 1, 1); }
+    to { opacity: 0; transform: translate3d(-50%, 10px, 0) scale3d(0.97, 0.97, 1); }
+}
+html:not([data-agy-reduce-motion="1"]):not([data-agy-boot="pending"]) .page .card {
+    transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), border-color 120ms ease, background-color 120ms ease;
+}
+html:not([data-agy-reduce-motion="1"]):not([data-agy-boot="pending"]) .page .card:hover {
+    transform: translate3d(0, -2px, 0);
+}
+html:not([data-agy-reduce-motion="1"]):not([data-agy-boot="pending"]) .page .banner.show {
+    animation: agyShellToastIn 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+/* Keep .stats-drawer, .iso-modal-card, .shell-cselect-menu, .page .header, and .page .card free of permanent transform Backdrop Roots so backdrop-filter works reliably */
+html[data-agy-tab-enter="1"]:not([data-agy-reduce-motion="1"]) .page .header > *,
+html[data-agy-tab-enter="1"]:not([data-agy-reduce-motion="1"]) .page .card > :not(.shell-cselect) {
+    animation: agyShellSoftSettle 190ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+html:not([data-agy-reduce-motion="1"]) :is(.picker-btn, .add-btn, .tab-add-btn, .page button, .tb-pl-btn, .shell-cselect-btn, .stats-seg-btn) {
+    transition: transform 80ms cubic-bezier(0.16, 1, 0.3, 1), background-color 90ms ease, border-color 90ms ease, color 90ms ease, opacity 90ms ease;
+}
+html:not([data-agy-reduce-motion="1"]) :is(.tab, .picker-btn, .add-btn, .tab-add-btn, .page button, .tb-pl-btn, .shell-cselect-btn, .stats-seg-btn):active {
+    transform: scale3d(0.96, 0.96, 1);
+}
+
+/* Picker cards render immediately without hidden 120ms+ stagger delay (prevents blank card flash on first open) */
+html[data-agy-boot="ready"] :is(.bg-layer, .bar, .bar .picker-btn, .bar .tab, .bar .tab-add-btn, .bar .hint, .bar .tb-player, .page, .page .header-left, .page .header-actions, .page .card, .stats-drawer, .iso-modal-card) {
+    will-change: auto;
+}
+html[data-agy-reduce-motion="1"] :is(.bg-layer, .bar, .bar .picker-btn, .bar .tab, .bar .tab-add-btn, .bar .hint, .bar .tb-player, .page, .page .header > *, .page .header-left, .page .header-actions, .page .card, .stats-drawer, .iso-modal-backdrop, .iso-modal-card, .banner, .st-sq, .tb-vol-pop, .shell-cselect-menu, .btn, .q-fill, .stats-dist-fill, .vault-meter-fill, .tb-vol-vfill, .tb-media-swap, .agy-shell-swap) {
+    animation: none !important;
+    transition: none !important;
+    will-change: auto !important;
+}
+@media (prefers-reduced-motion: reduce) {
+    html[data-agy-boot="revealing"] :is(.bg-layer, .bar, .bar .picker-btn, .bar .tab, .bar .tab-add-btn, .bar .hint, .bar .tb-player, .page, .page .header > *, .page .header-left, .page .header-actions, .page .card),
+    .bar .tab.agy-tab-enter,
+    .bar .tab.agy-tab-exit,
+    .bar .tb-player.tb-pl-enter,
+    .bar .tb-player[data-agy-closing="1"],
+    .tb-media-swap,
+    .agy-shell-swap,
+    .page .card,
+    .page .card.agy-card-enter,
+    .page .card.agy-card-exit,
+    .page .banner.show,
+    .page .banner.closing,
+    .stats-drawer.open,
+    .stats-drawer.closing,
+    .iso-modal-backdrop:not([hidden]),
+    .iso-modal-backdrop[hidden][data-agy-closing="1"],
+    .iso-modal-card > *,
+    .shell-cselect-menu.open,
+    .shell-cselect-menu.closing,
+    .st-sq.working,
+    .st-sq.ready,
+    .tb-vol-pop.open,
+    .tb-vol-pop.closing,
+    .q-fill,
+    .stats-dist-fill,
+    .vault-meter-fill,
+    .tb-vol-vfill,
+    .btn,
+    .picker-btn,
+    .add-btn,
+    .tab-add-btn,
+    .tb-pl-btn {
+        animation: none !important;
+        transition: none !important;
+        will-change: auto !important;
+    }
 }

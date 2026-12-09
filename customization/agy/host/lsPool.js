@@ -197,6 +197,13 @@ function activateEntryInLsHost(entry, authBootstrapOverride) {
     authBootstrap.setActiveLanguageServerAuth?.({ port: entry.port, csrfToken: entry.csrf });
 }
 
+function computeProxySig(proxy) {
+    if (!proxy || typeof proxy !== "object") return "";
+    const proto = String(proxy.protocol || "http").toLowerCase();
+    const hp = String(proxy.hostPort || (proxy.host && proxy.port ? `${proxy.host}:${proxy.port}` : "") || "");
+    return hp ? `${proto}://${hp}` : String(proxy.url || "");
+}
+
 function buildPoolEntry(profileKey, generation, handle, csrf, opts = {}) {
     return {
         profileKey,
@@ -209,6 +216,11 @@ function buildPoolEntry(profileKey, generation, handle, csrf, opts = {}) {
         intentionalStop: false,
         winUser: handle.winUser || opts.winUser || "",
         geminiDir: handle.geminiDir || opts.geminiDir || "",
+        launchProxySig: typeof handle.launchProxySig === "string"
+            ? handle.launchProxySig
+            : computeProxySig(opts.resolvedProxy || null),
+        startedAt: Date.now(),
+        proxyRecovered: Boolean(opts.proxyRecovered),
     };
 }
 
@@ -375,11 +387,14 @@ async function startLanguageServer(port, csrf, options = {}) {
     const isForActive = profileKey === getActiveProfileKey();
 
     let launchProxy = null;
-    if (useWinIsolation || isWindows) {
+    if (options.resolvedProxy !== undefined) {
+        launchProxy = options.resolvedProxy || null;
+    } else if (useWinIsolation || isWindows) {
         try {
-            launchProxy = await proxyForwarding.resolveExternalProxy({ force: true });
+            launchProxy = await proxyForwarding.resolveExternalProxy({ force: false });
         } catch {}
     }
+    const launchProxySig = computeProxySig(launchProxy);
 
     const shellReader = getShellEnvReader();
     if (_cachedShellEnv === null && !_shellEnvPromise) {
@@ -583,6 +598,7 @@ async function startLanguageServer(port, csrf, options = {}) {
                         stdinIsLiveness,
                         winUser: resolvedWinUser,
                         geminiDir: resolvedGeminiDir,
+                        launchProxySig,
                     });
                 }
             }
@@ -934,6 +950,80 @@ async function killLanguageServer() {
     return _killLsPromise;
 }
 
+async function syncProfileProxyIfNeeded(profileId, resolvedProxy = null, opts = {}) {
+    const profileKey = normalizeProfileKey(profileId);
+    let proxyObj = resolvedProxy;
+    if (!proxyObj) {
+        try {
+            proxyObj = await proxyForwarding.resolveExternalProxy({ force: Boolean(opts.force) });
+        } catch {}
+    }
+    const nextSig = computeProxySig(proxyObj);
+    if (!nextSig) return { ok: false, reason: "no_proxy" };
+
+    const curEntry = _profileServers.get(profileKey);
+    if (!isServerEntryAlive(curEntry)) return { ok: false, reason: "not_running" };
+    if (curEntry.launchProxySig === nextSig) return { ok: true, unchanged: true };
+
+    let acc = null;
+    try {
+        acc = accountsStore.getAccountById?.(profileKey) || null;
+        if ((acc?.activeAgentCount || 0) > 0) return { ok: false, reason: "agent_busy" };
+        if (acc?.isLiveQuota && !opts.restartLiveQuota) return { ok: false, reason: "already_live" };
+    } catch {}
+
+    const unauthenticated = !acc?.isLiveQuota;
+    const coldRecoveryEligible = curEntry.launchProxySig === "" && (unauthenticated || (Date.now() - (curEntry.startedAt || 0)) < 180_000) && (unauthenticated || !curEntry.proxyRecovered);
+    const explicitUpgrade = Boolean(opts.forceOnChange) && (unauthenticated || !curEntry.proxyRecovered);
+    if (!coldRecoveryEligible && !explicitUpgrade) {
+        return { ok: false, reason: "not_eligible" };
+    }
+
+    return enqueueProfileOp(profileKey, async () => {
+        const entry = _profileServers.get(profileKey);
+        if (_intentionalTermination || !isServerEntryAlive(entry)) return { ok: false, reason: "not_running" };
+        if (entry.launchProxySig === nextSig) return { ok: true, unchanged: true };
+        const baseOpts = _poolBaseOptions || _lastStartParams?.options || {};
+        const mergedOpts = {
+            ...baseOpts,
+            profileId: profileKey,
+            winUser: entry.winUser || "",
+            geminiDir: entry.geminiDir || "",
+            resolvedProxy: proxyObj,
+            proxyRecovered: true,
+        };
+        const prevProc = entry.process;
+        const prevLiveness = entry.stdinIsLiveness;
+        entry.intentionalStop = true;
+        _profileServers.delete(profileKey);
+        const nextGen = bumpProfileGeneration(profileKey);
+        await killSingleProcess(prevProc, prevLiveness).catch(() => {});
+        if (_intentionalTermination || getProfileGeneration(profileKey) !== nextGen) {
+            return { ok: false, reason: "superseded" };
+        }
+        const nextCsrf = crypto.randomUUID();
+        const targetPort = profileKey === "default" && Number(process.env.JETSKI_LS_PORT) > 0
+            ? Number(process.env.JETSKI_LS_PORT)
+            : 0;
+        const handle = await startLanguageServer(targetPort, nextCsrf, mergedOpts);
+        if (_intentionalTermination || getProfileGeneration(profileKey) !== nextGen) {
+            await killSingleProcess(handle.process, handle.stdinIsLiveness).catch(() => {});
+            return { ok: false, reason: "superseded" };
+        }
+        const authBootstrap = _hostDeps.authBootstrap || bootstrap.getService("authBootstrap") || {};
+        const newEntry = buildPoolEntry(profileKey, nextGen, handle, nextCsrf, mergedOpts);
+        _profileServers.set(profileKey, newEntry);
+        _restartCounters.set(profileKey, { count: 0, lastTime: 0 });
+        if (profileKey === getActiveProfileKey()) {
+            activateEntryInLsHost(newEntry, authBootstrap);
+            mergedOpts.onPortChanged?.(newEntry.port);
+        }
+        monitorLsCrashInternal(newEntry, 0, nextCsrf, mergedOpts);
+        mergedOpts.onInstancePortChanged?.(profileKey, newEntry.port, nextCsrf);
+        return { ok: true, restarted: true, port: newEntry.port, proxySig: nextSig };
+    });
+}
+
 function updateProfileServerWinUser(profileId, winUser) {
     const key = normalizeProfileKey(profileId);
     const entry = _profileServers.get(key);
@@ -948,6 +1038,7 @@ const lsExports = {
     switchActiveProfileInPlace,
     stopProfileServer,
     getRunningProfiles,
+    syncProfileProxyIfNeeded,
     consumeForceRootReload,
     setupLocalCertTrustForSession,
     mintBootstrapTokenForInstance,

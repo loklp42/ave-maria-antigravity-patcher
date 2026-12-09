@@ -73,6 +73,7 @@ const guestNetworkController_1 = require("./guestNetworkController");
 const guestWebMcpController_1 = require("./guestWebMcpController");
 const windowBackends_1 = require("./remote/windowBackends");
 const remoteWindowSecurity_1 = require("./remote/remoteWindowSecurity");
+const signInReturn_1 = require("./remote/signInReturn");
 function isMainFramePromptCaller(event) {
     const s = event?.sender;
     return Boolean(s &&
@@ -644,6 +645,38 @@ function registerIpcHandlers(storageManager, deps = {}) {
     electron_1.ipcMain.handle('window:zoom-in', (event) => zoom(event, 'in'));
     electron_1.ipcMain.handle('window:zoom-out', (event) => zoom(event, 'out'));
     electron_1.ipcMain.handle('window:reset-zoom', (event) => zoom(event, 'reset'));
+    let relaunching = false;
+    electron_1.ipcMain.handle('app:relaunch', async (event) => {
+        const isRemoteAuthorized = Boolean((0, windowBackends_1.remoteBackendOf)(event?.sender)) &&
+            !event.sender?.isDestroyed?.() &&
+            Boolean(event.senderFrame) &&
+            event.senderFrame === event.sender.mainFrame;
+        if (!(0, utils_1.isLocalHubTopFrame)(event) && !isRemoteAuthorized) {
+            return;
+        }
+        if ((0, remoteWindowSecurity_1.isRemoteContents)(event.sender)) {
+            await deps.restartRemoteServer?.(event.sender);
+            return;
+        }
+        if (relaunching) {
+            return;
+        }
+        relaunching = true;
+        (0, utils_1.setShowQuitConfirmation)(false);
+        const protocol = (0, signInReturn_1.protocolSchemeFor)(electron_1.app.getName());
+        const args = process.argv.slice(1).filter((a) => {
+            const lower = a.toLowerCase();
+            if (lower.startsWith('antigravity://') ||
+                lower.startsWith('antigravity-insiders://') ||
+                (protocol && lower.startsWith(`${protocol}://`)) ||
+                a.startsWith('--ssh-host=')) {
+                return false;
+            }
+            return true;
+        });
+        electron_1.app.relaunch({ args });
+        electron_1.app.quit();
+    });
     // Auto-updater manual check
     localOnly('updater:check-for-updates', () => {
         (0, updater_1.checkForUpdates)(true);
@@ -763,6 +796,26 @@ function registerIpcHandlers(storageManager, deps = {}) {
             return false;
         }
         return (0, webviewBrowser_1.resolveTrackedWebviewDownload)(senderId, downloadId, approve);
+    });
+    localOnly('webview:download-image', (event, webContentsId, url) => {
+        let senderId;
+        try {
+            senderId = assertTopLevelSenderId(event, 'webview:download-image');
+        }
+        catch {
+            return false;
+        }
+        if (typeof webContentsId !== 'number' ||
+            !Number.isInteger(webContentsId) ||
+            webContentsId <= 0 ||
+            typeof url !== 'string') {
+            return false;
+        }
+        const wc = electron_1.webContents.fromId(webContentsId);
+        if (!wc || !(0, webviewBrowser_1.isOwnedBrowserGuestWebContents)(wc, senderId)) {
+            return false;
+        }
+        return (0, webviewBrowser_1.downloadWebviewImage)(wc, url);
     });
     localOnly('dialog:select-download-dir', async (event, defaultPath) => {
         assertTopLevelSenderId(event, 'dialog:select-download-dir');

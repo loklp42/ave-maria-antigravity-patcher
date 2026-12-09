@@ -403,12 +403,12 @@ async function run() {
         for (const id of [
             "player-card", "c-cover-box", "c-cover", "c-title", "c-artist",
             "c-expand", "c-lyrics-preview", "c-ly-cur", "c-ly-next",
-            "c-seek-wrap", "c-prog-bar", "c-prog", "c-seek-tip", "c-pos", "c-dur",
+            "c-seek-wrap", "c-prog-bar", "c-prog", "c-prog-thumb-wrap", "c-seek-tip", "c-pos", "c-dur",
             "c-vol-anchor", "c-vol-btn", "c-vol-pop", "c-vol-track", "c-vol-fill",
             "tb-vol-pop", "tb-vol-track", "tb-vol-fill",
             "p-prev", "p-play", "p-next",
             "fs-modal", "fs-bg", "fs-cover", "fs-title", "fs-artist", "fs-app",
-            "fs-seek-wrap", "fs-prog-bar", "fs-prog", "fs-seek-tip", "fs-pos", "fs-dur",
+            "fs-seek-wrap", "fs-prog-bar", "fs-prog", "fs-prog-thumb-wrap", "fs-seek-tip", "fs-pos", "fs-dur",
             "fs-vol-anchor", "fs-vol-btn", "fs-vol-pop", "fs-vol-track", "fs-vol-fill",
             "fs-lyrics", "fs-close", "fs-close-lbl", "fs-prev", "fs-play", "fs-next",
             "fs-tune-bar", "fs-off-dec", "fs-off-val", "fs-off-inc",
@@ -670,14 +670,16 @@ async function run() {
             assert(vPop.classList.contains("open"), "Hovering #c-vol-anchor must open vertical volume popover");
             vBtn.click();
             assert.strictEqual(pApi.getState().muted, true, "Clicking #c-vol-btn while open must toggle mute");
-            assert.strictEqual(vFill.style.height, "0%", "Muted vertical volume bar height must drop to 0%");
+            assert.strictEqual(vFill.style.height, "100%", "Vertical volume bar must keep fixed 100% height for GPU scaling");
+            assert.strictEqual(vFill.style.transform, "scaleY(0)", "Muted vertical volume bar must scaleY(0)");
             vBtn.click();
             assert.strictEqual(pApi.getState().muted, false, "Re-clicking #c-vol-btn while open must unmute");
             vTrack.getBoundingClientRect = () => ({ top: 10, bottom: 110, height: 100 });
             vTrack.trigger("mousedown", { clientY: 40 });
             for (const fn of winListeners.get("mouseup") || []) fn({});
             assert.strictEqual(pApi.getState().volume, 70, "Vertical track drag/click at 70% from bottom must set volume=70");
-            assert.strictEqual(vFill.style.height, "70%", "Vertical volume fill height must update to 70%");
+            assert.strictEqual(vFill.style.height, "100%", "Vertical volume bar height must remain fixed at 100%");
+            assert.strictEqual(vFill.style.transform, "scaleY(0.7)", "Vertical volume fill must scaleY(0.7)");
             vAnchor.trigger("mouseleave");
             flushPendingTimers();
             assert(!vPop.classList.contains("open"), "Mouseleave on #c-vol-anchor must close vertical volume popover");
@@ -775,6 +777,52 @@ async function run() {
                 detail: { composerLyricsPlacement: "above" },
             }));
             assert.strictEqual(compStage.getAttribute("data-ly-pos"), "above", "composerLyricsPlacement='above' must switch stage layout above beat wave");
+
+            // Motion & GPU compositor regression: progress scaleX + thumb translate3d + .closing exits + rapid track swap reset
+            exSandbox.window.dispatchEvent(new exSandbox.window.CustomEvent("agy-extras-pref", {
+                detail: { playerOpenMode: "click", playerPosition: "tabbar", showPlayer: true, lyricsBarMode: "composer" },
+            }));
+            const cProgEl = shadowWidgets.get("#c-prog");
+            const cThumbEl = shadowWidgets.get("#c-prog-thumb-wrap");
+            const cTitleEl = shadowWidgets.get("#c-title");
+            const fsProgEl = shadowWidgets.get("#fs-prog");
+            const fsModal30 = shadowWidgets.get("#fs-modal");
+            const cVolPop30 = shadowWidgets.get("#c-vol-pop");
+            pApi.applyIncomingMediaStatus({ status: "Paused", title: "Track One", artist: "Artist A", dur: 100, pos: 25, canSeek: true });
+            pApi.onMediaUiSseEvent({ action: "toggle-card", source: "tabbar", anchorRightPx: 148 });
+            assert.strictEqual(cProgEl.style.transform, "scaleX(0.25)", "Card progress fill must use GPU scaleX transform");
+            assert.strictEqual(cThumbEl.style.transform, "translate3d(25.00%, 0, 0)", "Card progress thumb track must move via translate3d");
+            assert.strictEqual(cProgEl.style.width || "", "", "Progress fill must NOT mutate layout width");
+
+            // Rapid Next track swap must mark .agy-media-swap without leaving stale width mutations
+            pApi.applyIncomingMediaStatus({ status: "Paused", title: "Track Two", artist: "Artist B", dur: 200, pos: 50, canSeek: true });
+            pApi.applyIncomingMediaStatus({ status: "Paused", title: "Track Three", artist: "Artist C", dur: 200, pos: 100, canSeek: true });
+            pApi.updateProgressUi("card");
+            assert(cTitleEl.classList.contains("agy-media-swap"), "Track metadata swap must trigger .agy-media-swap compositor transition");
+            assert.strictEqual(cProgEl.style.transform, "scaleX(0.5)", "Updated progress must update scaleX directly");
+
+            // Closing player-card & fs-modal must remove .open synchronously while keeping .closing until timer fires
+            const vBtn30 = shadowWidgets.get("#c-vol-btn");
+            vBtn30.click();
+            assert(cVolPop30.classList.contains("open"), "Volume popover opens");
+            pApi.setVolPopOpen(false);
+            assert(!cVolPop30.classList.contains("open") && cVolPop30.classList.contains("closing"), "Closing volume popover must hold .closing synchronously");
+            pApi.onMediaUiSseEvent({ action: "close-card", source: "tabbar" });
+            assert(!pCard.classList.contains("open") && pCard.classList.contains("closing"), "Closing player-card must remove .open synchronously and hold .closing during exit fade");
+            pApi.onMediaUiSseEvent({ action: "open-fullscreen" });
+            assert(fsModal30.classList.contains("open") && !fsModal30.classList.contains("closing"), "Opening fullscreen karaoke opens cleanly");
+            for (const fn of winListeners.get("keydown") || []) fn({ key: "Escape" });
+            assert(!fsModal30.classList.contains("open") && fsModal30.classList.contains("closing"), "Closing fullscreen modal must clear .open synchronously and transition .closing");
+            flushPendingTimers();
+            assert(!cVolPop30.classList.contains("closing") && !pCard.classList.contains("closing") && !fsModal30.classList.contains("closing"), "Exit timers must clear all .closing classes");
+
+            // Reduce-motion bypass: closing must NOT hold .closing class when data-agy-reduce-motion='1'
+            docElMock.setAttribute("data-agy-reduce-motion", "1");
+            pApi.onMediaUiSseEvent({ action: "open-card", source: "tabbar" });
+            pApi.onMediaUiSseEvent({ action: "close-card", source: "tabbar" });
+            assert(!pCard.classList.contains("open") && !pCard.classList.contains("closing"), "data-agy-reduce-motion='1' must bypass .closing exit timer synchronously");
+            docElMock.setAttribute("data-agy-reduce-motion", "0");
+            assert(fsProgEl, "#fs-prog present");
         }
         }
 

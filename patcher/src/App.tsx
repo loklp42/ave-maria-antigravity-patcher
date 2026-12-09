@@ -104,7 +104,7 @@ function sanitizeReadableAccentRgb(raw: string | null | undefined): string | nul
 }
 
 export default function App() {
-  const [appVersion, setAppVersion] = useState("2.38.0");
+  const [appVersion, setAppVersion] = useState("2.2.0");
   const [lang, setLang] = useState<UiLang>(() => {
     const saved = localStorage.getItem("patcher_lang");
     return saved === "en" ? "en" : "ru";
@@ -123,6 +123,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<"patcher" | "bundles">("patcher");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updatingApp, setUpdatingApp] = useState(false);
 
   const t = STRINGS[lang];
 
@@ -130,7 +131,7 @@ export default function App() {
     antigravityPath: "",
     customizationFound: true,
     version: "—",
-    targetAntigravityVersion: "2.38.x",
+    targetAntigravityVersion: "2.39.x",
     installedPatcherVersion: null,
     state: "not_found",
     hasBackup: false,
@@ -175,7 +176,24 @@ export default function App() {
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => {
+    const handleInstallUpdate = () => {
+    if (!updateInfo?.hasUpdate || updatingApp || busy) return;
+    if (!updateInfo.downloadUrl) {
+      invoke("open_release_url", { url: updateInfo.releaseUrl }).catch(() => {});
+      return;
+    }
+    setUpdatingApp(true);
+    pushLog(`${t.installingUpdate} v${updateInfo.latestVersion ?? ""}`, "info");
+    invoke("install_patcher_update", { downloadUrl: updateInfo.downloadUrl })
+      .catch((e) => {
+        if (mountedRef.current) {
+          pushLog(String(e), "error");
+          setUpdatingApp(false);
+        }
+      });
+  };
+
+  return () => {
       mountedRef.current = false;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
@@ -208,7 +226,24 @@ export default function App() {
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    const handleInstallUpdate = () => {
+    if (!updateInfo?.hasUpdate || updatingApp || busy) return;
+    if (!updateInfo.downloadUrl) {
+      invoke("open_release_url", { url: updateInfo.releaseUrl }).catch(() => {});
+      return;
+    }
+    setUpdatingApp(true);
+    pushLog(`${t.installingUpdate} v${updateInfo.latestVersion ?? ""}`, "info");
+    invoke("install_patcher_update", { downloadUrl: updateInfo.downloadUrl })
+      .catch((e) => {
+        if (mountedRef.current) {
+          pushLog(String(e), "error");
+          setUpdatingApp(false);
+        }
+      });
+  };
+
+  return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
   const pushLog = (text: string, level: LogLine["level"] = "info") => {
@@ -329,7 +364,24 @@ export default function App() {
         .catch(() => {});
     }, 1200);
 
-    return () => {
+    const handleInstallUpdate = () => {
+    if (!updateInfo?.hasUpdate || updatingApp || busy) return;
+    if (!updateInfo.downloadUrl) {
+      invoke("open_release_url", { url: updateInfo.releaseUrl }).catch(() => {});
+      return;
+    }
+    setUpdatingApp(true);
+    pushLog(`${t.installingUpdate} v${updateInfo.latestVersion ?? ""}`, "info");
+    invoke("install_patcher_update", { downloadUrl: updateInfo.downloadUrl })
+      .catch((e) => {
+        if (mountedRef.current) {
+          pushLog(String(e), "error");
+          setUpdatingApp(false);
+        }
+      });
+  };
+
+  return () => {
       window.clearTimeout(updateTimer);
       unlistenPromise.then((fn) => fn());
     };
@@ -356,7 +408,24 @@ export default function App() {
         },
       }).catch(() => {});
     }, 180);
-    return () => window.clearTimeout(timer);
+    const handleInstallUpdate = () => {
+    if (!updateInfo?.hasUpdate || updatingApp || busy) return;
+    if (!updateInfo.downloadUrl) {
+      invoke("open_release_url", { url: updateInfo.releaseUrl }).catch(() => {});
+      return;
+    }
+    setUpdatingApp(true);
+    pushLog(`${t.installingUpdate} v${updateInfo.latestVersion ?? ""}`, "info");
+    invoke("install_patcher_update", { downloadUrl: updateInfo.downloadUrl })
+      .catch((e) => {
+        if (mountedRef.current) {
+          pushLog(String(e), "error");
+          setUpdatingApp(false);
+        }
+      });
+  };
+
+  return () => window.clearTimeout(timer);
   }, [uiHydrated, lang, scale, backdropMode, devMode, options]);
 
   const handleExportSettings = async (kind: "settings" | "theme" = "settings") => {
@@ -558,6 +627,23 @@ export default function App() {
       ? t.corrupted
       : t.notFound;
 
+  const handleInstallUpdate = () => {
+    if (!updateInfo?.hasUpdate || updatingApp || busy) return;
+    if (!updateInfo.downloadUrl) {
+      invoke("open_release_url", { url: updateInfo.releaseUrl }).catch(() => {});
+      return;
+    }
+    setUpdatingApp(true);
+    pushLog(`${t.installingUpdate} v${updateInfo.latestVersion ?? ""}`, "info");
+    invoke("install_patcher_update", { downloadUrl: updateInfo.downloadUrl })
+      .catch((e) => {
+        if (mountedRef.current) {
+          pushLog(String(e), "error");
+          setUpdatingApp(false);
+        }
+      });
+  };
+
   return (
     <div className="app" onClick={() => settingsOpen && setSettingsOpen(false)}>
       {/* Ambient Backdrop */}
@@ -583,10 +669,11 @@ export default function App() {
               <button
                 type="button"
                 className="update-pill"
-                title={t.openReleaseBtn}
-                onClick={() => invoke("open_release_url", { url: updateInfo.releaseUrl }).catch(() => {})}
+                disabled={updatingApp || busy}
+                title={updateInfo.downloadUrl ? t.installUpdateBtn : t.openReleaseBtn}
+                onClick={handleInstallUpdate}
               >
-                ↑ v{updateInfo.latestVersion}
+                {updatingApp ? t.installingUpdate : `↑ v${updateInfo.latestVersion}`}
               </button>
             )}
           </div>
@@ -677,10 +764,9 @@ export default function App() {
                 <span className={`status-pill ${status.state}`}>
                   {statusLabel}
                 </span>
-                <span className="target-compat-pill">
-                  {t.targetAgPrefix} {status.targetAntigravityVersion}
-                </span>
-                {status.state === "patched" && status.installedPatcherVersion && (
+                {status.state === "patched" &&
+                  status.installedPatcherVersion &&
+                  status.installedPatcherVersion !== appVersion && (
                   <span className="target-compat-pill">
                     {t.installedPatchPrefix}{status.installedPatcherVersion}
                   </span>
@@ -729,7 +815,24 @@ export default function App() {
             {MODULE_KEYS.map((key) => {
               const checked = options[key];
               const meta = t.modules[key];
-              return (
+              const handleInstallUpdate = () => {
+    if (!updateInfo?.hasUpdate || updatingApp || busy) return;
+    if (!updateInfo.downloadUrl) {
+      invoke("open_release_url", { url: updateInfo.releaseUrl }).catch(() => {});
+      return;
+    }
+    setUpdatingApp(true);
+    pushLog(`${t.installingUpdate} v${updateInfo.latestVersion ?? ""}`, "info");
+    invoke("install_patcher_update", { downloadUrl: updateInfo.downloadUrl })
+      .catch((e) => {
+        if (mountedRef.current) {
+          pushLog(String(e), "error");
+          setUpdatingApp(false);
+        }
+      });
+  };
+
+  return (
                 <div key={key} className="module-item">
                   <label className={`module-row ${checked ? "active" : ""}`} title={meta.desc}>
                     <div className="module-left">
@@ -964,15 +1067,20 @@ export default function App() {
                   <button
                     type="button"
                     className="btn btn-sm btn-primary"
-                    onClick={() => invoke("open_release_url", { url: updateInfo.releaseUrl }).catch(() => {})}
+                    disabled={updatingApp || busy}
+                    onClick={handleInstallUpdate}
                   >
-                    {t.openReleaseBtn}
+                    {updatingApp
+                      ? t.installingUpdate
+                      : updateInfo.downloadUrl
+                      ? t.installUpdateBtn
+                      : t.openReleaseBtn}
                   </button>
                 )}
                 <button
                   type="button"
                   className="btn btn-sm"
-                  disabled={checkingUpdate}
+                  disabled={checkingUpdate || updatingApp}
                   onClick={() => {
                     setCheckingUpdate(true);
                     invoke<UpdateCheckResult>("check_for_updates")

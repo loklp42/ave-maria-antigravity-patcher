@@ -1,7 +1,10 @@
 "use strict";
 
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
+const crypto = require("crypto");
+const { spawn } = require("child_process");
 const bootstrap = require("../core/bootstrap");
 const pluginHost = require("../core/pluginHost");
 const { atomicWriteFileSync } = require("../core/storage");
@@ -13,16 +16,20 @@ const { registerSharedExtrasSurface } = extrasPlugin;
 let electronApp = null;
 let electronDialog = null;
 let electronShell = null;
+let electronScreen = null;
 try {
     const el = require("electron");
     electronApp = el.app || null;
     electronDialog = el.dialog || null;
     electronShell = el.shell || null;
+    electronScreen = el.screen || null;
 } catch {}
 
 const RENDERER_DIR = path.join(__dirname, "../renderer");
 const WP_CONTRAST_UMD_PATH = path.join(__dirname, "../core/colorContrast.js");
 const _wpAssetCache = new Map();
+const _assembledCssCache = new Map();
+let _assembledJsTailCache = "";
 
 function resolveDevRendererDir() {
     try {
@@ -105,33 +112,272 @@ function resolveBootThemeFromConfig() {
     return base;
 }
 
+function buildPreBootAttrsJs() {
+    let cfg = {};
+    let bgMode = "wallpaper";
+    let onboardingAccepted = false;
+    try {
+        cfg = mediaScanner.sanitizeAppearanceConfig(mediaScanner.readAppearanceConfig());
+        bgMode = mediaScanner.resolveBgModeFromConfig(cfg);
+    } catch {}
+    try {
+        const exSvc = bootstrap.getService("extrasPlugin");
+        const exCfg = typeof exSvc?.readExtrasConfigSync === "function" ? exSvc.readExtrasConfigSync() : null;
+        if (exCfg && typeof exCfg === "object") {
+            onboardingAccepted = Boolean(
+                exCfg.onboardingDismissed === true ||
+                exCfg.onboardingAcceptedV2 === true ||
+                (exCfg.onboardingDismissedProfiles && typeof exCfg.onboardingDismissedProfiles === "object" && Object.values(exCfg.onboardingDismissedProfiles).some(Boolean))
+            );
+        }
+    } catch {}
+    const themeMode = cfg.themeMode === "light" || cfg.themeMode === "auto" ? cfg.themeMode : "dark";
+    const contrast = cfg.uiContrast === "high" ? "high" : "default";
+    const noBlur = typeof cfg.reduceBackdropBlur === "boolean" ? cfg.reduceBackdropBlur : false;
+    const reduceMotion = Boolean(cfg.reduceMotion);
+    const noTopbar = cfg.showTopTabBar === false;
+    const privacy = Boolean(cfg.privacyMode);
+    const privacyReveal = String(cfg.privacyRevealMode || "modifier");
+    const privacyStyle = String(cfg.privacyHideStyle || "blur");
+    const privacyPaths = cfg.privacyHidePaths !== false;
+    const payload = JSON.stringify({
+        themeMode,
+        contrast,
+        bgMode,
+        plainBg: bgMode === "solid",
+        noBlur,
+        reduceMotion,
+        noTopbar,
+        privacy,
+        privacyReveal,
+        privacyStyle,
+        privacyPaths,
+        onboardingAccepted,
+    });
+    return `(() => {
+    try {
+        const p = ${payload};
+        const h = document.documentElement;
+        if (!h) return;
+        if (!h.getAttribute("data-agy-boot")) h.setAttribute("data-agy-boot", "pending");
+        const isAutoLight = p.themeMode === "auto"
+            && typeof window.matchMedia === "function"
+            && window.matchMedia("(prefers-color-scheme: light)").matches;
+        const surface = p.themeMode === "light" || isAutoLight ? "light" : "dark";
+        h.setAttribute("data-agy-theme-mode", p.themeMode);
+        h.setAttribute("data-agy-surface", surface);
+        h.setAttribute("data-agy-contrast", p.contrast);
+        h.setAttribute("data-agy-bg-mode", p.bgMode);
+        if (p.plainBg) h.setAttribute("data-agy-plain-bg", "1"); else h.removeAttribute("data-agy-plain-bg");
+        if (p.noBlur) h.setAttribute("data-agy-no-blur", "1"); else h.removeAttribute("data-agy-no-blur");
+        if (p.reduceMotion) h.setAttribute("data-agy-reduce-motion", "1"); else h.removeAttribute("data-agy-reduce-motion");
+        if (p.noTopbar) h.setAttribute("data-agy-no-topbar", "1"); else h.removeAttribute("data-agy-no-topbar");
+        if (p.onboardingAccepted) h.setAttribute("data-agy-onboarding-accepted", "1");
+        if (p.privacy) {
+            h.setAttribute("data-agy-privacy", "1");
+            h.setAttribute("data-agy-privacy-reveal", p.privacyReveal);
+            h.setAttribute("data-agy-privacy-style", p.privacyStyle);
+            if (p.privacyPaths) h.setAttribute("data-agy-privacy-paths", "1");
+            else h.removeAttribute("data-agy-privacy-paths");
+        }
+        if (document.body && !document.body.getAttribute("data-agy-theme")) {
+            document.body.setAttribute("data-agy-theme", "custom");
+        }
+    } catch {}
+})();`;
+}
+
 function buildInjectedCss(theme) {
     const t = theme && typeof theme === "object" ? theme : mediaScanner.BASE_THEME;
+    const accent = String(t.accentRgb || mediaScanner.BASE_THEME.accentRgb);
+    const tint = String(t.tintRgb || mediaScanner.BASE_THEME.tintRgb);
+    const uiFont = String(t.uiFont || mediaScanner.BASE_THEME.uiFont);
+    const monoFont = String(t.monoFont || mediaScanner.BASE_THEME.monoFont);
+    const fontSize = String(t.fontSize || mediaScanner.BASE_THEME.fontSize);
+    const devMode = Boolean(mediaScanner.readAppearanceConfig()?.devModeEnabled);
+    const cacheKey = `${accent}|${tint}|${uiFont}|${monoFont}|${fontSize}`;
+    if (!devMode && _assembledCssCache.has(cacheKey)) {
+        return _assembledCssCache.get(cacheKey);
+    }
     const tokensCss = readWpAsset("styles/tokens.css")
-        .replace(/\{\{ACCENT_RGB\}\}/g, String(t.accentRgb || mediaScanner.BASE_THEME.accentRgb))
-        .replace(/\{\{TINT_RGB\}\}/g, String(t.tintRgb || mediaScanner.BASE_THEME.tintRgb))
-        .replace(/\{\{UI_FONT\}\}/g, String(t.uiFont || mediaScanner.BASE_THEME.uiFont))
-        .replace(/\{\{MONO_FONT\}\}/g, String(t.monoFont || mediaScanner.BASE_THEME.monoFont))
-        .replace(/\{\{FONT_SIZE\}\}/g, String(t.fontSize || mediaScanner.BASE_THEME.fontSize));
-    return [
+        .replace(/\{\{ACCENT_RGB\}\}/g, accent)
+        .replace(/\{\{TINT_RGB\}\}/g, tint)
+        .replace(/\{\{UI_FONT\}\}/g, uiFont)
+        .replace(/\{\{MONO_FONT\}\}/g, monoFont)
+        .replace(/\{\{FONT_SIZE\}\}/g, fontSize);
+    const assembled = [
         tokensCss,
         readWpAsset("styles/wallpaperLayer.css"),
         readWpAsset("styles/ideSurfaces.css"),
         readWpAsset("styles/modalsAndPopovers.css"),
         readWpAsset("styles/browserChrome.css"),
     ].join("\n\n");
+    if (!devMode) {
+        if (_assembledCssCache.size >= 8) _assembledCssCache.clear();
+        _assembledCssCache.set(cacheKey, assembled);
+    }
+    return assembled;
+}
+
+function selectActiveWallpaperItem(items, cfg = {}) {
+    if (!Array.isArray(items) || items.length === 0) return null;
+    const c = cfg && typeof cfg === "object" ? cfg : {};
+    const hiddenSet = new Set(Array.isArray(c.hiddenIds) ? c.hiddenIds : []);
+    const hideMature = Boolean(c.hideMature);
+    const hideLowRes = Boolean(c.hideLowRes);
+    const mediaFilter = c.mediaFilter === "video" || c.mediaFilter === "image" ? c.mediaFilter : "all";
+    const filtered = items.filter((v) => {
+        if (!v) return false;
+        if (hiddenSet.has(v.id)) return false;
+        if (hideMature && v.isMature) return false;
+        if (hideLowRes && v.isLowRes) return false;
+        if (mediaFilter === "video" && v.kind !== "video") return false;
+        if (mediaFilter === "image" && v.kind === "video") return false;
+        return true;
+    });
+    if (filtered.length === 0) return null;
+    let pick = c.currentId ? filtered.find((v) => v.id === c.currentId) : null;
+    if (!pick && Number.isInteger(c.currentIndex) && filtered[c.currentIndex]) pick = filtered[c.currentIndex];
+    if (!pick) pick = filtered[0];
+    return pick || null;
+}
+
+const _fxEpochs = {
+    videoEpochMs: Date.now(),
+    weatherEpochMs: Date.now(),
+};
+function getFxEpochs() {
+    return { videoEpochMs: _fxEpochs.videoEpochMs, weatherEpochMs: _fxEpochs.weatherEpochMs };
+}
+
+const _wallpaperMetricsCache = new Map();
+const MAX_WALLPAPER_METRICS_CACHE = 64;
+let _wallpaperMetricsDiskLoaded = false;
+function getWallpaperMetricsCacheFilePath() {
+    try {
+        const dir = getVideoProxyCacheDir();
+        return dir ? path.join(dir, "wallpaper_metrics_cache.json") : "";
+    } catch {
+        return "";
+    }
+}
+function loadWallpaperMetricsCacheFromDiskOnce() {
+    if (_wallpaperMetricsDiskLoaded) return;
+    _wallpaperMetricsDiskLoaded = true;
+    try {
+        const fp = getWallpaperMetricsCacheFilePath();
+        if (!fp || !fs.existsSync(fp)) return;
+        const raw = fs.readFileSync(fp, "utf8");
+        if (!raw || raw.length > 256 * 1024) return;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object") return;
+        for (const [k, v] of Object.entries(parsed)) {
+            if (_wallpaperMetricsCache.size >= MAX_WALLPAPER_METRICS_CACHE) break;
+            const clean = sanitizeWallpaperMetricsEntry({ ...(v && typeof v === "object" ? v : {}), id: k });
+            if (clean) _wallpaperMetricsCache.set(clean.id, clean);
+        }
+    } catch {}
+}
+function persistWallpaperMetricsCacheToDisk() {
+    try {
+        const fp = getWallpaperMetricsCacheFilePath();
+        if (!fp) return;
+        const dir = path.dirname(fp);
+        fs.mkdirSync(dir, { recursive: true });
+        const obj = {};
+        for (const [k, v] of _wallpaperMetricsCache.entries()) {
+            obj[k] = {
+                adaptiveRgb: v.adaptiveRgb || "",
+                brightLuma: v.brightLuma,
+                darkLuma: v.darkLuma,
+                lumaBoost: v.lumaBoost,
+            };
+        }
+        atomicWriteFileSync(fp, JSON.stringify(obj));
+    } catch {}
+}
+function sanitizeWallpaperMetricsEntry(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const id = typeof raw.id === "string" ? raw.id.trim().slice(0, 260) : "";
+    if (!id) return null;
+    const adaptiveRgb = typeof raw.adaptiveRgb === "string" && /^\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*$/.test(raw.adaptiveRgb)
+        ? raw.adaptiveRgb.trim()
+        : "";
+    const brightLuma = Number.isFinite(Number(raw.brightLuma)) ? Math.max(0, Math.min(255, Math.round(Number(raw.brightLuma)))) : null;
+    const darkLuma = Number.isFinite(Number(raw.darkLuma)) ? Math.max(0, Math.min(255, Math.round(Number(raw.darkLuma)))) : null;
+    const lumaBoost = Number.isFinite(Number(raw.lumaBoost)) ? Math.max(0, Math.min(0.92, Math.round(Number(raw.lumaBoost) * 1000) / 1000)) : null;
+    if (!adaptiveRgb && brightLuma === null && darkLuma === null && lumaBoost === null) return null;
+    return { id, adaptiveRgb, brightLuma, darkLuma, lumaBoost, ts: Date.now() };
+}
+function getCachedWallpaperMetrics(id) {
+    loadWallpaperMetricsCacheFromDiskOnce();
+    const key = typeof id === "string" ? id.trim() : "";
+    if (!key) return null;
+    return _wallpaperMetricsCache.get(key) || null;
+}
+function setCachedWallpaperMetrics(raw, broadcastSseEvent = null) {
+    loadWallpaperMetricsCacheFromDiskOnce();
+    const entry = sanitizeWallpaperMetricsEntry(raw);
+    if (!entry) return null;
+    const prev = _wallpaperMetricsCache.get(entry.id);
+    const merged = {
+        id: entry.id,
+        adaptiveRgb: entry.adaptiveRgb || prev?.adaptiveRgb || "",
+        brightLuma: entry.brightLuma !== null ? entry.brightLuma : (prev?.brightLuma ?? null),
+        darkLuma: entry.darkLuma !== null ? entry.darkLuma : (prev?.darkLuma ?? null),
+        lumaBoost: entry.lumaBoost !== null ? entry.lumaBoost : (prev?.lumaBoost ?? null),
+        ts: entry.ts,
+    };
+    const changed = !prev ||
+        prev.adaptiveRgb !== merged.adaptiveRgb ||
+        prev.brightLuma !== merged.brightLuma ||
+        prev.darkLuma !== merged.darkLuma ||
+        prev.lumaBoost !== merged.lumaBoost;
+    _wallpaperMetricsCache.set(entry.id, merged);
+    if (_wallpaperMetricsCache.size > MAX_WALLPAPER_METRICS_CACHE) {
+        const oldestKey = _wallpaperMetricsCache.keys().next().value;
+        if (oldestKey) _wallpaperMetricsCache.delete(oldestKey);
+    }
+    if (changed) {
+        persistWallpaperMetricsCacheToDisk();
+        if (typeof broadcastSseEvent === "function") {
+            try { broadcastSseEvent("wallpaper-metrics", merged); } catch {}
+        }
+    }
+    return merged;
+}
+
+function handleWallpaperMetricsRoute({ reqUrl, req, res, broadcastSseEvent }) {
+    if (req.method === "GET") {
+        const id = reqUrl?.searchParams?.get("id") || "";
+        const metrics = id ? getCachedWallpaperMetrics(id) : null;
+        sendJson(res, 200, { ok: true, metrics });
+        return true;
+    }
+    if (req.method === "POST") {
+        readLimitedJsonBody(req, res, 16 * 1024, (body) => {
+            const saved = setCachedWallpaperMetrics(body, broadcastSseEvent);
+            if (!res.headersSent) {
+                sendJson(res, saved ? 200 : 400, saved ? { ok: true, metrics: saved } : { ok: false, error: "invalid_metrics" });
+            }
+        });
+        return true;
+    }
+    sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+    return true;
 }
 
 function buildInjectedJs(profile, theme, port, token = "", opts = {}) {
     const tokenQs = token ? `?t=${encodeURIComponent(token)}` : "";
     let initialMedia = null;
+    let initialWallpaperMetrics = null;
     let initialPrivacy = false;
     let initialPrivacyReveal = "modifier";
     let initialPrivacyStyle = "blur";
     let initialPrivacyPaths = true;
     let initialThemeMode = "dark";
     let initialUiContrast = "default";
-    let initialNoBlur = true;
+    let initialNoBlur = false;
     let initialBgMode = "wallpaper";
     let initialWallpaperEnabled = true;
     let initialCustomFonts = [];
@@ -150,18 +396,21 @@ function buildInjectedJs(profile, theme, port, token = "", opts = {}) {
         initialWallpaperEnabled = initialBgMode !== "solid";
         initialCustomFonts = mediaScanner.scanCustomFonts();
         const items = initialBgMode === "wallpaper" ? mediaScanner.scanWallpapers(false) : [];
-        if (Array.isArray(items) && items.length > 0) {
-            let pick = cfg.currentId ? items.find((v) => v.id === cfg.currentId) : null;
-            if (!pick && Number.isInteger(cfg.currentIndex) && items[cfg.currentIndex]) pick = items[cfg.currentIndex];
-            if (!pick) pick = items[0];
-            if (pick) {
-                initialMedia = {
-                    id: pick.id,
-                    index: pick.index,
-                    kind: pick.kind || "video",
-                    src: `http://127.0.0.1:${Number(port)}/stream/${pick.index}${tokenQs}`,
-                };
-            }
+        const pick = selectActiveWallpaperItem(items, initialConfig);
+        if (pick) {
+            const pickSrc = (pick.kind || "video") === "video"
+                ? resolveStreamMediaSource(pick, { triggerBuild: false })
+                : null;
+            const posterCached = (pick.kind || "video") === "video" ? Boolean(getExistingVideoPosterPath(pick)) : false;
+            initialMedia = {
+                id: pick.id,
+                index: pick.index,
+                kind: pick.kind || "video",
+                src: `http://127.0.0.1:${Number(port)}/stream/${pick.index}${tokenQs}`,
+                posterUrl: posterCached ? `http://127.0.0.1:${Number(port)}/poster/${pick.index}${tokenQs}` : "",
+                proxyBakedFilter: pickSrc && pickSrc.isProxy ? (pickSrc.bakedFilter || null) : null,
+            };
+            initialWallpaperMetrics = getCachedWallpaperMetrics(pick.id);
         }
     } catch {}
 
@@ -172,6 +421,10 @@ function buildInjectedJs(profile, theme, port, token = "", opts = {}) {
         initialTabVisible: opts?.initialTabVisible !== false,
         baseTheme: theme || mediaScanner.BASE_THEME,
         initialMedia,
+        initialWallpaperMetrics,
+        initialParallax: bootstrap.getService("tabManager")?.getLastParallaxNorm?.() || null,
+        videoEpochMs: _fxEpochs.videoEpochMs,
+        weatherEpochMs: _fxEpochs.weatherEpochMs,
         initialPrivacy,
         initialPrivacyReveal,
         initialPrivacyStyle,
@@ -198,19 +451,26 @@ function buildInjectedJs(profile, theme, port, token = "", opts = {}) {
     if (!_wpAssetCache.has(WP_CONTRAST_UMD_PATH)) {
         _wpAssetCache.set(WP_CONTRAST_UMD_PATH, fs.readFileSync(WP_CONTRAST_UMD_PATH, "utf8").replace(/\r\n/g, "\n"));
     }
-    const contrastJs = _wpAssetCache.get(WP_CONTRAST_UMD_PATH);
+    const devMode = Boolean(initialConfig.devModeEnabled);
+    let tailJs = !devMode ? _assembledJsTailCache : "";
+    if (!tailJs) {
+        tailJs = [
+            _wpAssetCache.get(WP_CONTRAST_UMD_PATH),
+            readWpAsset("scripts/browserHoleChrome.js"),
+            readWpAsset("scripts/surfaceTagger.js"),
+            readWpAsset("scripts/themeRuntime.js"),
+            readWpAsset("scripts/settingsModal.js"),
+            "})();",
+        ].join("\n");
+        if (!devMode) _assembledJsTailCache = tailJs;
+    }
 
     return [
         "(() => {",
         `    const __bootPayload = ${bootJson};`,
         '    if (typeof window !== "undefined") window.__AGY_WP_BOOT__ = __bootPayload;',
         "    globalThis.__AGY_WP_BOOT__ = __bootPayload;",
-        contrastJs,
-        readWpAsset("scripts/browserHoleChrome.js"),
-        readWpAsset("scripts/surfaceTagger.js"),
-        readWpAsset("scripts/themeRuntime.js"),
-        readWpAsset("scripts/settingsModal.js"),
-        "})();",
+        tailJs,
     ].join("\n");
 }
 
@@ -930,6 +1190,7 @@ function handleListRoute({ reqUrl, res }) {
     const customDir = mediaScanner.getCustomWallpaperDir();
     if (
         !force &&
+        _listRouteCache &&
         _listRouteCache.rawItems === rawItems &&
         _listRouteCache.profile === profile &&
         _listRouteCache.customDir === customDir &&
@@ -939,20 +1200,31 @@ function handleListRoute({ reqUrl, res }) {
         res.end(_listRouteCache.json);
         return true;
     }
-    const videos = rawItems.map((v) => ({
-        index: v.index,
-        id: v.id,
-        name: v.name,
-        folder: v.folder,
-        source: v.source || "workshop",
-        kind: v.kind,
-        duration: v.duration,
-        width: v.width,
-        height: v.height,
-        resLabel: v.resLabel,
-        isLowRes: v.isLowRes,
-        isMature: v.isMature,
-    }));
+    const capForList = resolveDisplayVideoCap();
+    const fpForList = resolveProxyFilterParams();
+    const videos = rawItems.map((v) => {
+        let proxyBakedFilter = null;
+        if (v.kind === "video" && shouldProxyVideoItem(v, capForList)) {
+            const ms = resolveStreamMediaSource(v, { cap: capForList, filterParams: fpForList, triggerBuild: false });
+            if (ms && ms.isProxy) proxyBakedFilter = ms.bakedFilter || fpForList;
+        }
+        return {
+            index: v.index,
+            id: v.id,
+            name: v.name,
+            folder: v.folder,
+            source: v.source || "workshop",
+            kind: v.kind,
+            duration: v.duration,
+            width: v.width,
+            height: v.height,
+            resLabel: v.resLabel,
+            isLowRes: v.isLowRes,
+            isMature: v.isMature,
+            posterCached: v.kind === "video" ? Boolean(getExistingVideoPosterPath(v)) : true,
+            proxyBakedFilter,
+        };
+    });
     const payloadJson = JSON.stringify({
         profile,
         theme: mediaScanner.BASE_THEME,
@@ -962,10 +1234,615 @@ function handleListRoute({ reqUrl, res }) {
     _listRouteCache = { rawItems, profile, customDir, json: payloadJson };
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
     res.end(payloadJson);
+    scheduleIdleVideoProxyPrewarm({ delayMs: 12000, broadcastSseEvent: bootstrap.broadcastSseEvent });
     return true;
 }
 
-function handleStreamRoute({ reqUrl, req, res }) {
+const VIDEO_PROXY_MIN_SOURCE_BYTES = 256 * 1024;
+const VIDEO_PROXY_MIN_VALID_BYTES = 32 * 1024;
+const VIDEO_PROXY_MAX_CACHE_FILES = 64;
+const VIDEO_PROXY_TARGET_FPS = 60;
+
+function resolveVideoProxyProfile(capW, capH) {
+    const px = (Number(capW) || 1920) * (Number(capH) || 1080);
+    if (px <= 1920 * 1080) return { level: "4.2", maxrate: "12000k", bufsize: "24000k", highBitrateBps: 16 * 1000 * 1000 };
+    if (px <= 2560 * 1440) return { level: "5.1", maxrate: "18000k", bufsize: "36000k", highBitrateBps: 24 * 1000 * 1000 };
+    return { level: "5.2", maxrate: "26000k", bufsize: "52000k", highBitrateBps: 36 * 1000 * 1000 };
+}
+const _videoProxyInFlight = new Map();
+let _videoPrewarmTimer = null;
+let _videoPrewarmGen = 0;
+let _ffmpegUnavailable = false;
+
+function resolveDisplayVideoCap(screenOverride = null) {
+    const scr = screenOverride || electronScreen;
+    try {
+        const disp = scr && typeof scr.getPrimaryDisplay === "function" ? scr.getPrimaryDisplay() : null;
+        const size = disp && disp.size ? disp.size : (disp && disp.workAreaSize ? disp.workAreaSize : null);
+        const sf = Number(disp?.scaleFactor);
+        const scale = Number.isFinite(sf) && sf >= 1 && sf <= 4 ? sf : 1;
+        const rawW = Number(size?.width) * scale;
+        const rawH = Number(size?.height) * scale;
+        if (Number.isFinite(rawW) && rawW >= 640 && Number.isFinite(rawH) && rawH >= 360) {
+            return {
+                width: Math.max(1280, Math.min(3840, Math.round(rawW))),
+                height: Math.max(720, Math.min(2160, Math.round(rawH))),
+            };
+        }
+    } catch {}
+    return { width: 1920, height: 1080 };
+}
+
+function getVideoProxyCacheDir() {
+    try {
+        const baseDir = mediaScanner.getUserConfigDir();
+        return baseDir ? path.join(baseDir, "video_cache") : "";
+    } catch {
+        return "";
+    }
+}
+
+function shouldProxyVideoItem(item, cap = resolveDisplayVideoCap()) {
+    if (process.env.AGY_DISABLE_VIDEO_PROXY === "1") return false;
+    if (!item || item.kind !== "video" || !item.filePath) return false;
+    if (Number(item.offset) > 0) return false;
+    if (!Number.isFinite(item.size) || item.size < VIDEO_PROXY_MIN_SOURCE_BYTES) return false;
+    const w = Number(item.width) || 0;
+    const h = Number(item.height) || 0;
+    if (w <= 0 || h <= 0) return false;
+    const maxW = Number(cap?.width) || 1920;
+    const maxH = Number(cap?.height) || 1080;
+    if (w > maxW + 16 || h > maxH + 16) return true;
+    const dur = Number(item.duration) || 0;
+    const prof = resolveVideoProxyProfile(maxW, maxH);
+    if (dur >= 3 && Number.isFinite(item.size) && (item.size * 8) / dur > prof.highBitrateBps) {
+        return true;
+    }
+    return false;
+}
+
+function resolveProxyFilterParams(cfgOverride = null) {
+    let cfg = cfgOverride;
+    if (!cfg) {
+        try { cfg = mediaScanner.readAppearanceConfig(); } catch { cfg = {}; }
+    }
+    const rawSat = Number(cfg?.videoSat);
+    const rawCon = Number(cfg?.videoContrast);
+    const sat = Number.isFinite(rawSat) ? Math.max(0.2, Math.min(2.5, Math.round(rawSat * 100) / 100)) : 1;
+    const con = Number.isFinite(rawCon) ? Math.max(0.2, Math.min(2.5, Math.round(rawCon * 100) / 100)) : 1;
+    return { sat, con };
+}
+
+function computeVideoProxyCachePath(item, cap, mtimeMs = 0, filterParams = null) {
+    const dir = getVideoProxyCacheDir();
+    if (!dir || !item?.filePath) return "";
+    const fp = filterParams || resolveProxyFilterParams();
+    const resolved = path.resolve(item.filePath);
+    const normPath = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    const mtimeSec = Math.floor((Number(mtimeMs) || 0) / 1000);
+    const sig = [
+        normPath,
+        String(item.size || 0),
+        String(mtimeSec),
+        `${Number(cap?.width) || 1920}x${Number(cap?.height) || 1080}`,
+        `fps${VIDEO_PROXY_TARGET_FPS}`,
+        `sat${fp.sat.toFixed(2)}`,
+        `con${fp.con.toFixed(2)}`,
+        "v3",
+    ].join("|");
+    const hash = crypto.createHash("sha256").update(sig).digest("hex").slice(0, 20);
+    return path.join(dir, `v3_${hash}.mp4`);
+}
+
+function pruneVideoProxyCache(dir) {
+    if (!dir) return;
+    try {
+        const names = fs.readdirSync(dir).filter((name) => name.endsWith(".mp4") && !name.includes(".tmp."));
+        const entries = [];
+        for (const name of names) {
+            const full = path.join(dir, name);
+            if (!name.startsWith("v3_")) {
+                try { fs.unlinkSync(full); } catch {}
+                continue;
+            }
+            try {
+                const st = fs.statSync(full);
+                entries.push({ full, mtimeMs: st.mtimeMs || 0 });
+            } catch {}
+        }
+        entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+        for (let i = VIDEO_PROXY_MAX_CACHE_FILES; i < entries.length; i++) {
+            try { fs.unlinkSync(entries[i].full); } catch {}
+        }
+    } catch {}
+}
+
+function scheduleVideoProxyBuild(item, cap, proxyPath, spawnImpl = spawn, onReady = null, buildOpts = {}) {
+    if (_ffmpegUnavailable || !item?.filePath || !proxyPath) return false;
+    if (_videoProxyInFlight.has(proxyPath) || _videoProxyInFlight.size >= 1) return false;
+    const dir = path.dirname(proxyPath);
+    try { fs.mkdirSync(dir, { recursive: true }); } catch { return false; }
+    const tmpPath = `${proxyPath}.${process.pid}.tmp.mp4`;
+    const maxW = Math.max(1280, Math.min(3840, Number(cap?.width) || 1920));
+    const maxH = Math.max(720, Math.min(2160, Number(cap?.height) || 1080));
+    const prof = resolveVideoProxyProfile(maxW, maxH);
+    const threads = Math.max(1, Math.min(4, Number(buildOpts?.threads) || 2));
+    const fp = buildOpts?.filterParams || resolveProxyFilterParams();
+    const scaleFilter = `scale='min(${maxW},iw)':'min(${maxH},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos`;
+    const hasEq = Math.abs(fp.sat - 1) > 0.01 || Math.abs(fp.con - 1) > 0.01;
+    const vfChain = hasEq
+        ? `${scaleFilter},eq=contrast=${fp.con.toFixed(2)}:saturation=${fp.sat.toFixed(2)}`
+        : scaleFilter;
+    const args = [
+        "-nostdin",
+        "-y",
+        "-loglevel", "error",
+        "-i", item.filePath,
+        "-an",
+        "-sn",
+        "-dn",
+        "-vf", vfChain,
+        "-r", String(VIDEO_PROXY_TARGET_FPS),
+        "-c:v", "libx264",
+        "-profile:v", "high",
+        "-level", prof.level,
+        "-refs", "2",
+        "-preset", "veryfast",
+        "-crf", "18",
+        "-maxrate", prof.maxrate,
+        "-bufsize", prof.bufsize,
+        "-pix_fmt", "yuv420p",
+        "-threads", String(threads),
+        "-movflags", "+faststart",
+        tmpPath,
+    ];
+    try {
+        const child = spawnImpl("ffmpeg", args, {
+            stdio: "ignore",
+            windowsHide: true,
+        });
+        if (!child) return false;
+        // Lower OS scheduler priority so background transcoding never competes with games or UI
+        if (child.pid && typeof os.setPriority === "function") {
+            try {
+                const lowPrio = os.constants?.priority?.PRIORITY_LOW ?? 19;
+                os.setPriority(child.pid, lowPrio);
+            } catch {}
+        }
+        _videoProxyInFlight.set(proxyPath, child);
+        const cleanupTmp = () => {
+            try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+        };
+        const finishHooks = (ok) => {
+            if (typeof buildOpts?.onSettled === "function") {
+                try { buildOpts.onSettled(ok); } catch {}
+            }
+        };
+        child.once?.("error", (err) => {
+            _videoProxyInFlight.delete(proxyPath);
+            cleanupTmp();
+            if (err && (err.code === "ENOENT" || err.code === "EACCES")) {
+                _ffmpegUnavailable = true;
+            }
+            finishHooks(false);
+        });
+        child.once?.("close", (code) => {
+            _videoProxyInFlight.delete(proxyPath);
+            if (code === 0) {
+                try {
+                    const st = fs.statSync(tmpPath);
+                    if (st && st.isFile() && st.size >= VIDEO_PROXY_MIN_VALID_BYTES) {
+                        fs.renameSync(tmpPath, proxyPath);
+                        pruneVideoProxyCache(dir);
+                        _listRouteCache = { rawItems: null, profile: "", customDir: "", json: "" };
+                        ensureVideoPosterBuild(item, { spawnImpl });
+                        if (typeof onReady === "function") {
+                            try { onReady({ id: item.id, index: item.index, proxyPath, bakedFilter: fp, ts: Date.now() }); } catch {}
+                        }
+                        finishHooks(true);
+                        return;
+                    }
+                } catch {}
+            }
+            cleanupTmp();
+            finishHooks(false);
+        });
+        child.unref?.();
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function getPendingVideoProxyItems(items, cap = resolveDisplayVideoCap(), filterParams = null) {
+    if (!Array.isArray(items) || items.length === 0) return [];
+    const fp = filterParams || resolveProxyFilterParams();
+    const pending = [];
+    for (const item of items) {
+        if (!shouldProxyVideoItem(item, cap)) continue;
+        let mtimeMs = 0;
+        try {
+            const st = fs.statSync(item.filePath);
+            if (!st || !st.isFile()) continue;
+            mtimeMs = st.mtimeMs || 0;
+        } catch {
+            continue;
+        }
+        const proxyPath = computeVideoProxyCachePath(item, cap, mtimeMs, fp);
+        if (!proxyPath || _videoProxyInFlight.has(proxyPath)) continue;
+        try {
+            const pst = fs.statSync(proxyPath);
+            if (pst && pst.isFile() && pst.size >= VIDEO_PROXY_MIN_VALID_BYTES) continue;
+        } catch {}
+        pending.push({ item, proxyPath, filterParams: fp, sortWeight: (Number(item.duration) > 0 ? Number(item.duration) : (Number(item.size) || 0) / (1024 * 1024)) });
+    }
+    pending.sort((a, b) => a.sortWeight - b.sortWeight);
+    return pending;
+}
+
+function clearIdleVideoProxyPrewarmTimer() {
+    if (_videoPrewarmTimer) {
+        try { clearTimeout(_videoPrewarmTimer); } catch {}
+        _videoPrewarmTimer = null;
+    }
+}
+
+function scheduleIdleVideoProxyPrewarm(opts = {}) {
+    if (_ffmpegUnavailable) return false;
+    if (process.env.AGY_DISABLE_VIDEO_PROXY === "1" || process.env.AGY_DISABLE_VIDEO_PREWARM === "1") return false;
+    if (_videoPrewarmTimer || _videoProxyInFlight.size > 0) return false;
+    const gen = _videoPrewarmGen;
+    const delayMs = Math.max(0, Number(opts.delayMs ?? 12000));
+    const runNext = () => {
+        _videoPrewarmTimer = null;
+        if (gen !== _videoPrewarmGen || _ffmpegUnavailable || _videoProxyInFlight.size > 0) return;
+        const cap = opts.cap || resolveDisplayVideoCap(opts.screen);
+        const fp = opts.filterParams || resolveProxyFilterParams();
+        const items = Array.isArray(opts.items) ? opts.items : mediaScanner.scanWallpapers(false);
+        const pending = getPendingVideoProxyItems(items, cap, fp);
+        if (pending.length === 0) return;
+        const next = pending[0];
+        const broadcastFn = typeof opts.broadcastSseEvent === "function" ? opts.broadcastSseEvent : null;
+        const started = scheduleVideoProxyBuild(
+            next.item,
+            cap,
+            next.proxyPath,
+            opts.spawnImpl || spawn,
+            (info) => {
+                if (typeof opts.onReady === "function") opts.onReady(info);
+                if (broadcastFn) {
+                    try { broadcastFn("video-proxy-ready", { id: info.id, index: info.index, bakedFilter: info.bakedFilter, ts: info.ts }); } catch {}
+                }
+            },
+            {
+                threads: 1,
+                filterParams: fp,
+                onSettled: () => {
+                    if (gen === _videoPrewarmGen && !_ffmpegUnavailable && pending.length > 1) {
+                        scheduleIdleVideoProxyPrewarm({ ...opts, delayMs: Math.max(50, Number(opts.cooldownMs ?? 3000)), immediate: false });
+                    }
+                },
+            }
+        );
+        if (!started && pending.length > 1 && gen === _videoPrewarmGen) {
+            scheduleIdleVideoProxyPrewarm({ ...opts, delayMs: Math.max(50, Number(opts.cooldownMs ?? 5000)), immediate: false });
+        }
+    };
+    if (delayMs === 0 && opts.immediate === true) {
+        runNext();
+        return true;
+    }
+    _videoPrewarmTimer = setTimeout(runNext, delayMs);
+    if (_videoPrewarmTimer && typeof _videoPrewarmTimer.unref === "function") _videoPrewarmTimer.unref();
+    return true;
+}
+
+function resolveStreamMediaSource(item, opts = {}) {
+    const base = {
+        filePath: item.filePath,
+        offset: item.offset || 0,
+        size: item.size,
+        mime: item.mime || "video/mp4",
+        isProxy: false,
+        bakedFilter: null,
+    };
+    if (opts.raw === true) return base;
+    const cap = opts.cap || resolveDisplayVideoCap(opts.screen);
+    if (!shouldProxyVideoItem(item, cap)) return base;
+    let mtimeMs = 0;
+    try {
+        const st = fs.statSync(item.filePath);
+        mtimeMs = st?.mtimeMs || 0;
+    } catch {
+        return base;
+    }
+    const fp = opts.filterParams || resolveProxyFilterParams();
+    const proxyPath = computeVideoProxyCachePath(item, cap, mtimeMs, fp);
+    if (!proxyPath) return base;
+    try {
+        const pst = fs.statSync(proxyPath);
+        if (pst && pst.isFile() && pst.size >= VIDEO_PROXY_MIN_VALID_BYTES) {
+            return {
+                filePath: proxyPath,
+                offset: 0,
+                size: pst.size,
+                mime: "video/mp4",
+                isProxy: true,
+                bakedFilter: fp,
+            };
+        }
+    } catch {}
+    if (opts.triggerBuild !== false) {
+        scheduleVideoProxyBuild(item, cap, proxyPath, opts.spawnImpl || spawn, opts.onReady || null, { filterParams: fp });
+    }
+    return base;
+}
+
+const VIDEO_POSTER_MIN_VALID_BYTES = 1024;
+const VIDEO_POSTER_MAX_CACHE_FILES = 64;
+const _videoPosterInFlight = new Map();
+
+function pruneVideoPosterCache(dir) {
+    if (!dir) return;
+    try {
+        const names = fs.readdirSync(dir).filter((name) => name.startsWith("poster_") && name.endsWith(".jpg") && !name.includes(".tmp."));
+        if (names.length <= VIDEO_POSTER_MAX_CACHE_FILES) return;
+        const entries = [];
+        for (const name of names) {
+            const full = path.join(dir, name);
+            try {
+                const st = fs.statSync(full);
+                entries.push({ full, mtimeMs: st.mtimeMs || 0 });
+            } catch {}
+        }
+        entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+        for (let i = VIDEO_POSTER_MAX_CACHE_FILES; i < entries.length; i++) {
+            try { fs.unlinkSync(entries[i].full); } catch {}
+        }
+    } catch {}
+}
+
+function computeVideoPosterCachePath(item, mtimeMs = 0) {
+    const dir = getVideoProxyCacheDir();
+    if (!dir || !item?.filePath) return "";
+    const resolved = path.resolve(item.filePath);
+    const normPath = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    const mtimeSec = Math.floor((Number(mtimeMs) || 0) / 1000);
+    const sig = [normPath, String(item.size || 0), String(mtimeSec), "poster_v1"].join("|");
+    const hash = crypto.createHash("sha256").update(sig).digest("hex").slice(0, 20);
+    return path.join(dir, `poster_${hash}.jpg`);
+}
+
+function getExistingVideoPosterPath(item) {
+    if (!item || item.kind !== "video" || !item.filePath || Number(item.offset) > 0) return "";
+    let mtimeMs = 0;
+    try {
+        const st = fs.statSync(item.filePath);
+        if (!st || !st.isFile()) return "";
+        mtimeMs = st.mtimeMs || 0;
+    } catch {
+        return "";
+    }
+    const posterPath = computeVideoPosterCachePath(item, mtimeMs);
+    if (!posterPath) return "";
+    try {
+        const pst = fs.statSync(posterPath);
+        if (pst && pst.isFile() && pst.size >= VIDEO_POSTER_MIN_VALID_BYTES) return posterPath;
+    } catch {}
+    return "";
+}
+
+function ensureVideoPosterBuild(item, opts = {}) {
+    if (_ffmpegUnavailable || process.env.AGY_DISABLE_VIDEO_PROXY === "1") return false;
+    if (!item || item.kind !== "video" || !item.filePath || Number(item.offset) > 0) return false;
+    let mtimeMs = 0;
+    try {
+        const st = fs.statSync(item.filePath);
+        if (!st || !st.isFile()) return false;
+        mtimeMs = st.mtimeMs || 0;
+    } catch {
+        return false;
+    }
+    const posterPath = computeVideoPosterCachePath(item, mtimeMs);
+    if (!posterPath || _videoPosterInFlight.has(posterPath) || _videoPosterInFlight.size >= 1) return false;
+    try {
+        const pst = fs.statSync(posterPath);
+        if (pst && pst.isFile() && pst.size >= VIDEO_POSTER_MIN_VALID_BYTES) return false;
+    } catch {}
+    const dir = path.dirname(posterPath);
+    try { fs.mkdirSync(dir, { recursive: true }); } catch { return false; }
+    const tmpPath = `${posterPath}.${process.pid}.tmp.jpg`;
+    const spawnImpl = opts.spawnImpl || spawn;
+    const seekSec = Number(item.duration) >= 1.5 ? "0.5" : "0";
+    const args = [
+        "-nostdin",
+        "-y",
+        "-loglevel", "error",
+        "-ss", seekSec,
+        "-i", item.filePath,
+        "-frames:v", "1",
+        "-vf", "scale='min(1920,iw)':'min(1080,ih)':force_original_aspect_ratio=decrease",
+        "-q:v", "4",
+        tmpPath,
+    ];
+    try {
+        const child = spawnImpl("ffmpeg", args, { stdio: "ignore", windowsHide: true });
+        if (!child) return false;
+        if (child.pid && typeof os.setPriority === "function") {
+            try { os.setPriority(child.pid, os.constants?.priority?.PRIORITY_LOW ?? 19); } catch {}
+        }
+        _videoPosterInFlight.set(posterPath, child);
+        const cleanupTmp = () => {
+            try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+        };
+        child.once?.("error", (err) => {
+            _videoPosterInFlight.delete(posterPath);
+            cleanupTmp();
+            if (err && (err.code === "ENOENT" || err.code === "EACCES")) _ffmpegUnavailable = true;
+        });
+        child.once?.("close", (code) => {
+            _videoPosterInFlight.delete(posterPath);
+            if (code === 0) {
+                try {
+                    const st = fs.statSync(tmpPath);
+                    if (st && st.isFile() && st.size >= VIDEO_POSTER_MIN_VALID_BYTES) {
+                        fs.renameSync(tmpPath, posterPath);
+                        pruneVideoPosterCache(dir);
+                        return;
+                    }
+                } catch {}
+            }
+            cleanupTmp();
+        });
+        child.unref?.();
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function saveClientVideoPosterCache(mediaId, dataUrl, broadcastSseEvent = null) {
+    const id = String(mediaId || "").trim();
+    if (!id) return { ok: false, error: "missing_id" };
+    const m = /^data:image\/jpe?g;base64,([A-Za-z0-9+/=\r\n]+)$/i.exec(String(dataUrl || "").trim());
+    if (!m) return { ok: false, error: "invalid_poster_data_url" };
+    let buf;
+    try {
+        buf = Buffer.from(m[1], "base64");
+    } catch {
+        return { ok: false, error: "invalid_base64" };
+    }
+    if (!buf || buf.length < VIDEO_POSTER_MIN_VALID_BYTES || buf.length > 512 * 1024) {
+        return { ok: false, error: "invalid_poster_size" };
+    }
+    if (buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) {
+        return { ok: false, error: "invalid_jpeg_magic" };
+    }
+    const items = mediaScanner.scanWallpapers(false);
+    const item = items.find((x) => x && x.id === id);
+    if (!item || item.kind !== "video" || Number(item.offset) > 0 || !item.filePath) {
+        return { ok: false, error: "video_not_found" };
+    }
+    let mtimeMs = 0;
+    try {
+        const st = fs.statSync(item.filePath);
+        if (!st || !st.isFile()) return { ok: false, error: "file_missing" };
+        mtimeMs = st.mtimeMs || 0;
+    } catch {
+        return { ok: false, error: "stat_failed" };
+    }
+    const posterPath = computeVideoPosterCachePath(item, mtimeMs);
+    if (!posterPath) return { ok: false, error: "cache_path_unavailable" };
+    try {
+        const existing = fs.existsSync(posterPath) ? fs.statSync(posterPath) : null;
+        if (existing && existing.isFile() && existing.size >= VIDEO_POSTER_MIN_VALID_BYTES) {
+            return { ok: true, alreadyCached: true, index: item.index };
+        }
+        const dir = path.dirname(posterPath);
+        fs.mkdirSync(dir, { recursive: true });
+        atomicWriteFileSync(posterPath, buf);
+        pruneVideoPosterCache(dir);
+        _listRouteCache = { rawItems: null, profile: "", customDir: "", json: "" };
+        if (typeof broadcastSseEvent === "function") {
+            try { broadcastSseEvent("video-poster-ready", { id: item.id, index: item.index, ts: Date.now() }); } catch {}
+        }
+        return { ok: true, cached: true, index: item.index };
+    } catch {
+        return { ok: false, error: "write_failed" };
+    }
+}
+
+function handlePosterCacheRoute({ req, res, broadcastSseEvent }) {
+    if (req.method !== "POST") {
+        sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+        return true;
+    }
+    readLimitedJsonBody(req, res, 768 * 1024, (body) => {
+        const out = saveClientVideoPosterCache(body?.id, body?.dataUrl, broadcastSseEvent);
+        if (!res.headersSent) {
+            sendJson(res, out.ok ? 200 : 400, out);
+        }
+    });
+    return true;
+}
+
+function handlePosterRoute({ reqUrl, req, res }) {
+    if (req.method !== "GET" && req.method !== "HEAD") {
+        res.writeHead(405);
+        res.end();
+        return true;
+    }
+    const idx = parseInt(reqUrl.pathname.slice("/poster/".length), 10);
+    const items = mediaScanner.scanWallpapers(false);
+    const item = Number.isInteger(idx) && items[idx] ? items[idx] : null;
+    if (!item || !fs.existsSync(item.filePath)) {
+        res.writeHead(404);
+        res.end("Not found");
+        return true;
+    }
+    if (item.kind !== "video") {
+        if (item.texDecode) {
+            const decoded = typeof mediaScanner.resolveWeTexImageSource === "function"
+                ? mediaScanner.resolveWeTexImageSource(item)
+                : null;
+            if (!decoded) {
+                res.writeHead(404);
+                res.end("Not found");
+                return true;
+            }
+            res.writeHead(200, {
+                "Content-Type": decoded.mime || "image/png",
+                "Content-Length": String(decoded.size),
+                "Cache-Control": "private, max-age=3600",
+            });
+            if (req.method === "HEAD") { res.end(); return true; }
+            if (decoded.buffer) { res.end(decoded.buffer); return true; }
+            const rsTex = fs.createReadStream(decoded.filePath, { start: decoded.offset || 0, end: (decoded.offset || 0) + decoded.size - 1 });
+            res.on("close", () => { try { rsTex.destroy(); } catch {} });
+            rsTex.on("error", () => { try { res.end(); } catch {} });
+            rsTex.pipe(res);
+            return true;
+        }
+        res.writeHead(200, {
+            "Content-Type": item.mime || "image/jpeg",
+            "Content-Length": String(item.size),
+            "Cache-Control": "private, max-age=3600",
+        });
+        if (req.method === "HEAD") { res.end(); return true; }
+        const rsImg = fs.createReadStream(item.filePath, { start: item.offset || 0, end: (item.offset || 0) + item.size - 1 });
+        res.on("close", () => { try { rsImg.destroy(); } catch {} });
+        rsImg.on("error", () => { try { res.end(); } catch {} });
+        rsImg.pipe(res);
+        return true;
+    }
+    const posterPath = getExistingVideoPosterPath(item);
+    if (!posterPath) {
+        ensureVideoPosterBuild(item);
+        res.writeHead(404);
+        res.end("Poster pending");
+        return true;
+    }
+    try {
+        const pst = fs.statSync(posterPath);
+        res.writeHead(200, {
+            "Content-Type": "image/jpeg",
+            "Content-Length": String(pst.size),
+            "Cache-Control": "private, max-age=3600",
+        });
+        if (req.method === "HEAD") { res.end(); return true; }
+        const rsPoster = fs.createReadStream(posterPath);
+        res.on("close", () => { try { rsPoster.destroy(); } catch {} });
+        rsPoster.on("error", () => { try { res.end(); } catch {} });
+        rsPoster.pipe(res);
+        return true;
+    } catch {
+        res.writeHead(404);
+        res.end("Not found");
+        return true;
+    }
+}
+
+function handleStreamRoute({ reqUrl, req, res, broadcastSseEvent }) {
     const idx = parseInt(reqUrl.pathname.slice("/stream/".length), 10);
     const items = mediaScanner.scanWallpapers(false);
     const item = Number.isInteger(idx) && items[idx] ? items[idx] : null;
@@ -975,9 +1852,40 @@ function handleStreamRoute({ reqUrl, req, res }) {
         return true;
     }
 
-    const baseOffset = item.offset || 0;
-    const fileSize = item.size;
-    const mime = item.mime || "video/mp4";
+    const wantRaw = reqUrl?.searchParams?.get("raw") === "1";
+    let mediaSrc;
+    if (item.texDecode) {
+        const decoded = typeof mediaScanner.resolveWeTexImageSource === "function"
+            ? mediaScanner.resolveWeTexImageSource(item)
+            : null;
+        if (!decoded) {
+            res.writeHead(404);
+            res.end("Not found");
+            return true;
+        }
+        mediaSrc = {
+            filePath: decoded.filePath || "",
+            buffer: decoded.buffer || null,
+            offset: decoded.offset || 0,
+            size: decoded.size,
+            mime: decoded.mime || "image/png",
+            isProxy: true,
+        };
+    } else {
+        mediaSrc = resolveStreamMediaSource(item, {
+            raw: wantRaw,
+            onReady: typeof broadcastSseEvent === "function"
+                ? (info) => broadcastSseEvent("video-proxy-ready", { id: info.id, index: info.index, bakedFilter: info.bakedFilter, ts: info.ts })
+                : null,
+        });
+        if (item.kind === "video") {
+            ensureVideoPosterBuild(item);
+        }
+    }
+    const baseOffset = mediaSrc.offset || 0;
+    const fileSize = mediaSrc.size;
+    const mime = mediaSrc.mime || "video/mp4";
+    const cacheHdr = mediaSrc.isProxy ? "private, max-age=3600" : "no-store";
     const range = req.headers.range;
 
     if (range) {
@@ -993,18 +1901,27 @@ function handleStreamRoute({ reqUrl, req, res }) {
             "Accept-Ranges": "bytes",
             "Content-Length": String(end - start + 1),
             "Content-Type": mime,
+            "Cache-Control": cacheHdr,
         });
         if (req.method === "HEAD") { res.end(); return true; }
-        const rs = fs.createReadStream(item.filePath, { start: baseOffset + start, end: baseOffset + end });
+        if (mediaSrc.buffer) {
+            res.end(mediaSrc.buffer.subarray(start, end + 1));
+            return true;
+        }
+        const rs = fs.createReadStream(mediaSrc.filePath, { start: baseOffset + start, end: baseOffset + end });
         res.on("close", () => { try { rs.destroy(); } catch {} });
         rs.on("error", () => { try { res.end(); } catch {} });
         rs.pipe(res);
         return true;
     }
 
-    res.writeHead(200, { "Accept-Ranges": "bytes", "Content-Length": String(fileSize), "Content-Type": mime });
+    res.writeHead(200, { "Accept-Ranges": "bytes", "Content-Length": String(fileSize), "Content-Type": mime, "Cache-Control": cacheHdr });
     if (req.method === "HEAD") { res.end(); return true; }
-    const rsFull = fs.createReadStream(item.filePath, { start: baseOffset, end: baseOffset + fileSize - 1 });
+    if (mediaSrc.buffer) {
+        res.end(mediaSrc.buffer);
+        return true;
+    }
+    const rsFull = fs.createReadStream(mediaSrc.filePath, { start: baseOffset, end: baseOffset + fileSize - 1 });
     res.on("close", () => { try { rsFull.destroy(); } catch {} });
     rsFull.on("error", () => { try { res.end(); } catch {} });
     rsFull.pipe(res);
@@ -1058,6 +1975,9 @@ function handleCustomWallpapersAdd({ req, res }) {
         if (!res.headersSent) {
             res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
             res.end(JSON.stringify({ ok: true, added, dir, videos }));
+        }
+        if (added > 0) {
+            scheduleIdleVideoProxyPrewarm({ delayMs: 2500, broadcastSseEvent: bootstrap.broadcastSseEvent });
         }
     }).catch(() => {
         if (!res.headersSent) {
@@ -1128,6 +2048,7 @@ function handleShortcutsStatusRoute({ req, res }) {
 const wallpaperPlugin = {
     name: "wallpaper",
     init(ctx) {
+        _videoPrewarmGen++;
         const api = {
             BASE_THEME: mediaScanner.BASE_THEME,
             readAppearanceConfig: mediaScanner.readAppearanceConfig,
@@ -1146,11 +2067,19 @@ const wallpaperPlugin = {
             handleFontsRequest,
             scanWallpapers: mediaScanner.scanWallpapers,
             scanCustomFonts: mediaScanner.scanCustomFonts,
+            selectActiveWallpaperItem,
+            resolveStreamMediaSource,
+            getExistingVideoPosterPath,
+            ensureVideoPosterBuild,
+            getCachedWallpaperMetrics,
+            setCachedWallpaperMetrics,
+            getFxEpochs,
         };
         ctx.registerService("wallpaperPlugin", api);
         ctx.registerService("readAppearanceConfig", mediaScanner.readAppearanceConfig);
         ctx.registerExactRoute("/config", handleConfigRoute);
         ctx.registerExactRoute("/ui-scale", handleUiScaleRoute);
+        ctx.registerExactRoute("/wallpaper/metrics", handleWallpaperMetricsRoute);
         ctx.registerExactRoute("/settings/export", handleSettingsExportRoute);
         ctx.registerExactRoute("/settings/export-save", handleSettingsExportSaveRoute);
         ctx.registerExactRoute("/settings/import", handleSettingsImportRoute);
@@ -1163,6 +2092,8 @@ const wallpaperPlugin = {
         ctx.registerExactRoute("/dev/dump", handleDevDumpRoute);
         ctx.registerExactRoute("/list", handleListRoute);
         ctx.registerPrefixRoute("/stream/", handleStreamRoute);
+        ctx.registerExactRoute("/poster/cache", handlePosterCacheRoute);
+        ctx.registerPrefixRoute("/poster/", handlePosterRoute);
         ctx.registerExactRoute("/weather/live", handleWeatherLiveRoute);
         ctx.registerPrefixRoute("/weather/audio/", handleWeatherAudioRoute);
         ctx.registerExactRoute("/shortcuts/status", handleShortcutsStatusRoute);
@@ -1176,7 +2107,11 @@ const wallpaperPlugin = {
             async inject({ hubContents, firstCssVisit }) {
                 if (!hubContents || hubContents.isDestroyed?.() || !firstCssVisit) return;
                 const css = buildInjectedCss(resolveBootThemeFromConfig());
-                await Promise.resolve(hubContents.insertCSS(css, { cssOrigin: "author" })).catch(() => {});
+                const jobs = [Promise.resolve(hubContents.insertCSS(css, { cssOrigin: "author" })).catch(() => {})];
+                if (typeof hubContents.executeJavaScript === "function") {
+                    jobs.unshift(Promise.resolve(hubContents.executeJavaScript(buildPreBootAttrsJs(), true)).catch(() => {}));
+                }
+                await Promise.all(jobs);
             },
         });
         registerSharedExtrasSurface(ctx, 22);
@@ -1190,7 +2125,21 @@ const wallpaperPlugin = {
         });
     },
     dispose() {
+        _videoPrewarmGen++;
+        clearIdleVideoProxyPrewarmTimer();
+        for (const child of _videoProxyInFlight.values()) {
+            try { child.kill?.(); } catch {}
+        }
+        _videoProxyInFlight.clear();
+        for (const child of _videoPosterInFlight.values()) {
+            try { child.kill?.(); } catch {}
+        }
+        _videoPosterInFlight.clear();
+        _wallpaperMetricsCache.clear();
+        _listRouteCache = { rawItems: null, profile: "", customDir: "", json: "" };
         _wpAssetCache.clear();
+        _assembledCssCache.clear();
+        _assembledJsTailCache = "";
         mediaScanner.clearWallpaperCache();
         mediaScanner.clearWeatherCache();
     },
@@ -1199,6 +2148,7 @@ const wallpaperPlugin = {
 module.exports = {
     ...wallpaperPlugin,
     buildMarkdownOverrideCss,
+    buildPreBootAttrsJs,
     buildInjectedCss,
     buildInjectedJs,
     buildThemeBundle,
@@ -1221,6 +2171,24 @@ module.exports = {
     handleDevDumpRoute,
     handleListRoute,
     handleStreamRoute,
+    handlePosterRoute,
+    handleWallpaperMetricsRoute,
+    selectActiveWallpaperItem,
+    getFxEpochs,
+    getCachedWallpaperMetrics,
+    setCachedWallpaperMetrics,
+    computeVideoPosterCachePath,
+    getExistingVideoPosterPath,
+    ensureVideoPosterBuild,
+    saveClientVideoPosterCache,
+    handlePosterCacheRoute,
+    resolveDisplayVideoCap,
+    resolveProxyFilterParams,
+    shouldProxyVideoItem,
+    computeVideoProxyCachePath,
+    resolveStreamMediaSource,
+    getPendingVideoProxyItems,
+    scheduleIdleVideoProxyPrewarm,
     handleWeatherLiveRoute,
     handleWeatherAudioRoute,
     handleShortcutsStatusRoute,

@@ -2,8 +2,8 @@
 
 <div align="center">
 
-![Patcher](https://img.shields.io/badge/patcher-v2.38.0-blue?style=flat-square)
-![Antigravity](https://img.shields.io/badge/Antigravity-2.38.x-cyan?style=flat-square)
+![Patcher](https://img.shields.io/badge/patcher-v2.2.0-blue?style=flat-square)
+![Antigravity](https://img.shields.io/badge/Antigravity-2.39.x-cyan?style=flat-square)
 ![Tauri](https://img.shields.io/badge/Tauri_v2-Rust_%2B_React-orange?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows_%7C_Linux-blueviolet?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
@@ -12,7 +12,7 @@
 Кастомизация в один клик: живые обои, медиаплеер с караоке, мультиаккаунты, русификация и режим приватности.  
 *Версия патчера развивается независимо от Antigravity; совместимость указана отдельно в бейдже и [CHANGELOG.md](CHANGELOG.md).*
 
-[Скачать релиз](https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases) • [История релизов](CHANGELOG.md) • [Возможности](#-возможности) • [Установка](#-установка-и-быстрый-старт) • [Разработка](#-разработка-и-сборка)
+[Скачать релиз](https://github.com/loklp42/ave-maria-antigravity-patcher/releases) • [История релизов](CHANGELOG.md) • [Возможности](#-возможности) • [Установка](#-установка-и-быстрый-старт) • [Разработка](#-разработка-и-сборка)
 
 </div>
 
@@ -36,12 +36,12 @@
 > 💡 **Безопасно и обратимо:** при первом патчинге автоматически создаётся резервная копия оригинального файла `app.asar.orig`. Вернуть оригинальный Antigravity можно в любой момент одной кнопкой **«Откатить»**.
 
 ### 🪟 Windows
-1. Скачайте архив релиза (`.zip`) со страницы [Releases](https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases) и распакуйте.
+1. Скачайте архив релиза (`.zip`) со страницы [Releases](https://github.com/loklp42/ave-maria-antigravity-patcher/releases) и распакуйте.
 2. *(Опционально)* Поместите свои фото или видео в папку `custom_wallpapers/` или добавьте их через кнопку в интерфейсе.
 3. Запустите **`AntigravityPatcher.exe`**, выберите нужные функции и нажмите **«Установить патч»**.
 
 ### 🐧 Linux
-1. Скачайте архив `AntigravityPatcher-linux-x64.tar.gz` из [Releases](https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases) и распакуйте.
+1. Скачайте архив `AntigravityPatcher-linux-x64.tar.gz` из [Releases](https://github.com/loklp42/ave-maria-antigravity-patcher/releases) и распакуйте.
 2. Запустите нативный GUI `./AntigravityPatcher` (или консольный скрипт `./patch-linux.sh install --launch`).
    - Патчер автоматически найдёт установку Antigravity (в `/opt`, `~/.local/share` или системном `PATH`).
    - Если требуются root-права для системной папки, автоматически откроется запрос Polkit (`pkexec`).

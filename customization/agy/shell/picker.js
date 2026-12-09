@@ -12,6 +12,92 @@ if (typeof document !== "undefined" && document.documentElement) {
     else document.documentElement.setAttribute?.("data-agy-tab-hidden", "1");
 }
 let deferredPickerVideoSrc = "";
+let deferredPickerImgSrc = "";
+let pickerVideoDetachTimer = null;
+let pickerDetachedVideoTime = 0;
+let pickerActiveBakedFilter = null;
+let pickerVideoEpochMs = Number.isFinite(Number(__boot.videoEpochMs)) ? Number(__boot.videoEpochMs) : Date.now();
+let pickerLastNx = (__boot.initialParallax && Number.isFinite(Number(__boot.initialParallax.nx)))
+    ? Math.max(-1, Math.min(1, Number(__boot.initialParallax.nx)))
+    : 0;
+let pickerLastNy = (__boot.initialParallax && Number.isFinite(Number(__boot.initialParallax.ny)))
+    ? Math.max(-1, Math.min(1, Number(__boot.initialParallax.ny)))
+    : 0;
+
+function capturePickerVideoPoster(videoEl) {
+    if (!videoEl || typeof document === "undefined" || typeof document.createElement !== "function") return "";
+    const vw = Number(videoEl.videoWidth) || 0;
+    const vh = Number(videoEl.videoHeight) || 0;
+    if (vw <= 0 || vh <= 0 || Number(videoEl.readyState || 0) < 2) return "";
+    try {
+        const scale = Math.min(1, 960 / vw);
+        const cw = Math.max(64, Math.round(vw * scale));
+        const ch = Math.max(36, Math.round(vh * scale));
+        const c = document.createElement("canvas");
+        c.width = cw;
+        c.height = ch;
+        const cctx = typeof c.getContext === "function" ? c.getContext("2d") : null;
+        if (!cctx || typeof cctx.drawImage !== "function" || typeof c.toDataURL !== "function") return "";
+        cctx.drawImage(videoEl, 0, 0, cw, ch);
+        const url = c.toDataURL("image/jpeg", 0.82);
+        return typeof url === "string" && url.startsWith("data:image/") ? url : "";
+    } catch {
+        return "";
+    }
+}
+
+function resolvePickerSyncedVideoTime(durationSec, fallbackTime = 0) {
+    const dur = Number(durationSec);
+    if (!Number.isFinite(dur) || dur <= 0.5) return Math.max(0, Number(fallbackTime) || 0);
+    const rate = Math.max(0.25, Math.min(2, Number(themeState.playbackRate) || 1));
+    const elapsedSec = Math.max(0, (Date.now() - pickerVideoEpochMs) / 1000) * rate;
+    return elapsedSec % dur;
+}
+
+function clearPickerVideoDetachTimer() {
+    if (pickerVideoDetachTimer) {
+        clearTimeout(pickerVideoDetachTimer);
+        pickerVideoDetachTimer = null;
+    }
+}
+
+function scheduleHiddenPickerVideoDetach() {
+    clearPickerVideoDetachTimer();
+    if (typeof setTimeout !== "function") return;
+    if (isVisible && !document.hidden) return;
+    const activeVidSrc = bgVideo ? (bgVideo.getAttribute?.("src") || bgVideo.src || "") : "";
+    const activeImgSrc = bgImg ? (bgImg.getAttribute?.("src") || bgImg.src || "") : "";
+    if (!activeVidSrc && !activeImgSrc) return;
+    pickerVideoDetachTimer = setTimeout(() => {
+        pickerVideoDetachTimer = null;
+        if (isVisible && !document.hidden) return;
+        if (bgVideo) {
+            const curSrc = bgVideo.getAttribute?.("src") || bgVideo.src || "";
+            if (curSrc) {
+                const ct = Number(bgVideo.currentTime);
+                pickerDetachedVideoTime = Number.isFinite(ct) && ct > 0 ? ct : 0;
+                deferredPickerVideoSrc = curSrc;
+                try {
+                    const framePoster = capturePickerVideoPoster(bgVideo);
+                    if (framePoster) {
+                        bgVideo.setAttribute?.("poster", framePoster);
+                    } else {
+                        const matchItem = currentVideoId ? videosList.find((v) => v && v.id === currentVideoId) : null;
+                        if (matchItem && matchItem.hasPoster && Number.isInteger(matchItem.index)) {
+                            bgVideo.setAttribute?.("poster", withToken(BASE_URL + "/poster/" + matchItem.index));
+                        }
+                    }
+                } catch {}
+                try {
+                    bgVideo.pause();
+                    bgVideo.removeAttribute?.("src");
+                    bgVideo.load?.();
+                } catch {}
+            }
+        }
+        // Keep static bgImg attached on hidden Picker (0% GPU/CPU when hidden, prevents black flash on returning to Picker)
+    }, 3500);
+}
 let statsOpen = false;
 let statsDays = 7;
 let statsSummary = null;
@@ -103,6 +189,12 @@ function getShellShaderCode() {
     return "";
 }
 
+function isPickerPlaybackFocused() {
+    if (!themeState.pauseVideoOnBlur) return true;
+    return !(typeof window !== "undefined" && window.__agyHostFocusSync && window.__agyHostWindowFocused === false) &&
+        document.documentElement?.dataset?.agyWindowBlurred !== "1";
+}
+
 function syncPickerShader() {
     const mode = resolvePickerBgMode();
     if (!bgShader || typeof createWebglShaderEngine !== "function") return;
@@ -138,7 +230,7 @@ function syncPickerShader() {
         audioBass: shellAudioBass,
         audioEnergy: shellAudioEnergy,
     });
-    const canRun = isVisible && !document.hidden && !themeState.reduceMotion;
+    const canRun = isVisible && !document.hidden && !themeState.reduceMotion && isPickerPlaybackFocused();
     shellShaderEngine.setActive(canRun);
     if (!canRun && isVisible && !document.hidden && themeState.reduceMotion && shellShaderEngine.hasProgram) {
         shellShaderEngine.setActive(true);
@@ -147,46 +239,389 @@ function syncPickerShader() {
     }
 }
 
-function showBanner(text, isErr = false, isLoading = false) {
-    if (bannerText) bannerText.textContent = text || "";
-    banner.classList.toggle("show", Boolean(text));
-    banner.classList.toggle("error", Boolean(isErr));
-    banner.classList.toggle("loading", Boolean(isLoading && !isErr));
+const shellSwapTimers = new WeakMap();
+const shellExitTimers = new WeakMap();
+function triggerShellSwap(el, cls = "agy-shell-swap", durMs = 190) {
+    if (!el || !el.classList || isPickerReducedMotion()) return;
+    if (typeof document !== "undefined" && document.documentElement?.dataset?.agyBoot === "pending") return;
+    const prev = shellSwapTimers.get(el);
+    if (prev) {
+        if (prev.raf && typeof cancelAnimationFrame === "function") { try { cancelAnimationFrame(prev.raf); } catch {} }
+        if (prev.timer) clearTimeout(prev.timer);
+    }
+    el.classList.remove(cls);
+    const arm = () => {
+        if (!el.isConnected && el.isConnected !== undefined) return;
+        el.classList.add(cls);
+        const timer = typeof setTimeout === "function" ? setTimeout(() => {
+            shellSwapTimers.delete(el);
+            el.classList?.remove?.(cls);
+        }, durMs) : null;
+        shellSwapTimers.set(el, { raf: 0, timer });
+    };
+    if (typeof requestAnimationFrame === "function") {
+        const raf = requestAnimationFrame(arm);
+        shellSwapTimers.set(el, { raf, timer: null });
+    } else {
+        arm();
+    }
+}
+function startHiddenClosingTransition(el, durMs = 175) {
+    if (!el) return;
+    const prev = shellExitTimers.get(el);
+    if (prev) clearTimeout(prev);
+    const wasVisible = !el.hidden;
+    el.hidden = true;
+    el.removeAttribute?.("data-agy-closing");
+    if (wasVisible && !isPickerReducedMotion() && typeof setTimeout === "function" && typeof document !== "undefined" && document.documentElement?.dataset?.agyBoot === "ready") {
+        el.setAttribute?.("data-agy-closing", "1");
+        const tid = setTimeout(() => {
+            shellExitTimers.delete(el);
+            el.removeAttribute?.("data-agy-closing");
+        }, durMs);
+        shellExitTimers.set(el, tid);
+    }
+}
+function cancelHiddenClosingTransition(el) {
+    if (!el) return;
+    const prev = shellExitTimers.get(el);
+    if (prev) {
+        clearTimeout(prev);
+        shellExitTimers.delete(el);
+    }
+    el.removeAttribute?.("data-agy-closing");
 }
 
-function syncPickerParallaxVars(nx = 0, ny = 0) {
-    const rootStyle = document.documentElement?.style;
-    if (!rootStyle) return;
-    if (!themeState.parallaxEnabled || themeState.reduceMotion || resolvePickerBgMode() === "solid") {
-        rootStyle.setProperty("--agy-parallax-x", "0px");
-        rootStyle.setProperty("--agy-parallax-y", "0px");
-        rootStyle.setProperty("--agy-parallax-rx", "0deg");
-        rootStyle.setProperty("--agy-parallax-ry", "0deg");
-        rootStyle.setProperty("--agy-media-scale", "1");
-        return;
+let bannerCloseTimer = null;
+function showBanner(text, isErr = false, isLoading = false) {
+    if (bannerCloseTimer) { clearTimeout(bannerCloseTimer); bannerCloseTimer = null; }
+    const wantShow = Boolean(text);
+    const wasShow = Boolean(banner.classList && banner.classList.contains("show"));
+    if (wantShow) {
+        banner.classList?.remove("closing");
+        if (bannerText) bannerText.textContent = text || "";
+        banner.classList.toggle("show", true);
+        banner.classList.toggle("error", Boolean(isErr));
+        banner.classList.toggle("loading", Boolean(isLoading && !isErr));
+    } else {
+        banner.classList.toggle("show", false);
+        banner.classList.toggle("loading", false);
+        if (wasShow && !isPickerReducedMotion() && typeof setTimeout === "function" && typeof document !== "undefined" && document.documentElement?.dataset?.agyBoot === "ready") {
+            banner.classList?.add("closing");
+            bannerCloseTimer = setTimeout(() => {
+                bannerCloseTimer = null;
+                banner.classList?.remove("closing", "error");
+                if (bannerText) bannerText.textContent = "";
+            }, 190);
+        } else {
+            banner.classList?.remove("closing", "error");
+            if (bannerText) bannerText.textContent = "";
+        }
     }
+}
+
+let pickerBgLayerEl = null;
+function syncPickerGpuBudgetFlags() {
+    const docEl = typeof document !== "undefined" ? document.documentElement : null;
+    if (!docEl || !docEl.dataset) return;
+    const bgMode = resolvePickerBgMode();
+    const wpOn = themeState.wallpaperEnabled !== false && bgMode !== "solid";
+    const parallaxOn = Boolean(wpOn && themeState.parallaxEnabled && !themeState.reduceMotion);
+    const shaderLive = Boolean(wpOn && bgMode === "shader" && !themeState.reduceMotion && isVisible && !document.hidden);
+    const videoLive = Boolean(
+        wpOn &&
+        bgMode === "wallpaper" &&
+        !themeState.staticWallpaperMode &&
+        isVisible &&
+        !document.hidden &&
+        isPickerPlaybackFocused() &&
+        bgVideo &&
+        bgVideo.style.display === "block" &&
+        Boolean(bgVideo.src || deferredPickerVideoSrc)
+    );
+    const liveOn = shaderLive || videoLive;
+    if (parallaxOn) docEl.dataset.agyParallax = "1";
+    else delete docEl.dataset.agyParallax;
+    if (liveOn) docEl.dataset.agyLiveVideo = "1";
+    else delete docEl.dataset.agyLiveVideo;
+}
+
+let pickerParallaxRaf = 0;
+let pickerParallaxLastTs = 0;
+let pickerParallaxSettled = true;
+let pickerCurPxX = 0;
+let pickerCurPxY = 0;
+let pickerParallaxInitialized = false;
+let pickerParallaxRafDepth = 0;
+let pickerParallaxSyncRaf = false;
+
+function computePickerParallaxMetrics() {
     const str = Math.max(0.2, Math.min(2.0, Number(themeState.parallaxStrength ?? 1.0) || 1.0));
     const vw = Math.max(320, Number(window.innerWidth) || 1280);
     const vh = Math.max(240, Number(window.innerHeight) || 800);
-    const maxPx = 24 * str * Math.max(1.0, Math.min(1.4, vw / 1440));
-    const px = -Math.max(-1, Math.min(1, nx)) * maxPx;
-    const py = -Math.max(-1, Math.min(1, ny)) * maxPx * 0.78;
-    const rx = Math.max(-1, Math.min(1, ny)) * Math.min(3.2, 1.5 * str);
-    const ry = Math.max(-1, Math.min(1, nx)) * Math.min(3.2, 1.5 * str);
-    const overscan = 1 + Math.max(0.05, (maxPx * 2.65) / Math.min(vw, vh) + 0.018 * str);
-    rootStyle.setProperty("--agy-parallax-x", px.toFixed(2) + "px");
-    rootStyle.setProperty("--agy-parallax-y", py.toFixed(2) + "px");
-    rootStyle.setProperty("--agy-parallax-rx", rx.toFixed(2) + "deg");
-    rootStyle.setProperty("--agy-parallax-ry", ry.toFixed(2) + "deg");
-    rootStyle.setProperty("--agy-media-scale", overscan.toFixed(4));
+    // Exact mathematical parity with themeRuntime.js refreshFxMetricsCache()
+    const vpFactor = Math.max(1.0, Math.min(1.45, vw / 1440));
+    const maxPx = 28 * str * vpFactor;
+    const overscan = 1 + Math.max(0.05, (maxPx * 2.45) / Math.min(vw, vh));
+    const blurScale = themeState.videoBlur > 0 ? (1 + themeState.videoBlur * 0.003) : 1;
+    const effScale = Math.max(blurScale, overscan);
+    return { maxPx, blurScale, effScale };
+}
+
+function writePickerParallaxStyles(pxX, pxY, effScale) {
+    if (!pickerBgLayerEl && typeof document !== "undefined" && typeof document.querySelector === "function") {
+        pickerBgLayerEl = document.querySelector(".bg-layer") || null;
+    }
+    const targetStyle = (pickerBgLayerEl && pickerBgLayerEl.style) || document.documentElement?.style;
+    if (!targetStyle) return;
+    targetStyle.setProperty("--agy-parallax-x", (Number(pxX) || 0).toFixed(1) + "px");
+    targetStyle.setProperty("--agy-parallax-y", (Number(pxY) || 0).toFixed(1) + "px");
+    targetStyle.setProperty("--agy-media-scale", (Number(effScale) || 1).toFixed(4));
+}
+
+function cancelPickerParallaxRaf() {
+    if (pickerParallaxRaf && typeof cancelAnimationFrame === "function") {
+        try { cancelAnimationFrame(pickerParallaxRaf); } catch {}
+    }
+    pickerParallaxRaf = 0;
+    pickerParallaxLastTs = 0;
+}
+
+function stepPickerParallaxRaf(rafTs) {
+    pickerParallaxRaf = 0;
+    if (!isVisible || document.hidden || !themeState.parallaxEnabled || themeState.reduceMotion || resolvePickerBgMode() === "solid") {
+        pickerParallaxSettled = true;
+        pickerParallaxLastTs = 0;
+        return;
+    }
+    const { maxPx, effScale } = computePickerParallaxMetrics();
+    const now = Number.isFinite(rafTs)
+        ? rafTs
+        : ((typeof performance !== "undefined" && typeof performance.now === "function") ? performance.now() : Date.now());
+    const dtSec = pickerParallaxLastTs > 0
+        ? Math.min(0.08, Math.max(0.008, (now - pickerParallaxLastTs) / 1000))
+        : 0.016;
+    pickerParallaxLastTs = now;
+    const targetPxX = -pickerLastNx * maxPx;
+    const targetPxY = -pickerLastNy * maxPx * 0.78;
+    if (Math.abs(targetPxX - pickerCurPxX) < 0.35 && Math.abs(targetPxY - pickerCurPxY) < 0.35) {
+        pickerCurPxX = targetPxX;
+        pickerCurPxY = targetPxY;
+        pickerParallaxSettled = true;
+        pickerParallaxLastTs = 0;
+    } else {
+        const lerpFactor = 1 - Math.exp(-13 * dtSec);
+        pickerCurPxX += (targetPxX - pickerCurPxX) * lerpFactor;
+        pickerCurPxY += (targetPxY - pickerCurPxY) * lerpFactor;
+        pickerParallaxSettled = false;
+    }
+    writePickerParallaxStyles(pickerCurPxX, pickerCurPxY, effScale);
+    if (!pickerParallaxSettled && !pickerParallaxSyncRaf && typeof requestAnimationFrame === "function" && pickerParallaxRafDepth < 2) {
+        pickerParallaxRafDepth++;
+        let ranSync = false;
+        const h = requestAnimationFrame((ts) => {
+            ranSync = true;
+            stepPickerParallaxRaf(ts);
+        });
+        pickerParallaxRafDepth--;
+        if (ranSync) pickerParallaxSyncRaf = true;
+        else pickerParallaxRaf = h;
+    }
+}
+
+function syncPickerParallaxVars(nx = pickerLastNx, ny = pickerLastNy, snap = true) {
+    const { maxPx, blurScale, effScale } = computePickerParallaxMetrics();
+    if (!themeState.parallaxEnabled || themeState.reduceMotion || resolvePickerBgMode() === "solid") {
+        cancelPickerParallaxRaf();
+        pickerCurPxX = 0;
+        pickerCurPxY = 0;
+        pickerParallaxSettled = true;
+        pickerParallaxInitialized = false;
+        writePickerParallaxStyles(0, 0, blurScale);
+        return;
+    }
+    const cNx = Math.max(-1, Math.min(1, Number(nx) || 0));
+    const cNy = Math.max(-1, Math.min(1, Number(ny) || 0));
+    pickerLastNx = cNx;
+    pickerLastNy = cNy;
+    if (snap || !pickerParallaxInitialized) {
+        cancelPickerParallaxRaf();
+        pickerCurPxX = -cNx * maxPx;
+        pickerCurPxY = -cNy * maxPx * 0.78;
+        pickerParallaxSettled = true;
+        pickerParallaxInitialized = true;
+        writePickerParallaxStyles(pickerCurPxX, pickerCurPxY, effScale);
+        return;
+    }
+    pickerParallaxSettled = false;
+    if (!pickerParallaxRaf && typeof requestAnimationFrame === "function") {
+        pickerParallaxSyncRaf = false;
+        pickerParallaxRafDepth++;
+        let ranSync = false;
+        const h = requestAnimationFrame((ts) => {
+            ranSync = true;
+            stepPickerParallaxRaf(ts);
+        });
+        pickerParallaxRafDepth--;
+        if (ranSync) pickerParallaxSyncRaf = true;
+        else pickerParallaxRaf = h;
+    } else if (!pickerParallaxRaf) {
+        stepPickerParallaxRaf();
+    }
+}
+
+window.__agyGetParallaxNorm = function getPickerParallaxNorm() {
+    if (pickerParallaxInitialized && themeState.parallaxEnabled && !themeState.reduceMotion) {
+        const { maxPx } = computePickerParallaxMetrics();
+        const maxPy = maxPx * 0.78;
+        return {
+            nx: Math.max(-1, Math.min(1, Math.round((-pickerCurPxX / maxPx) * 10000) / 10000)),
+            ny: Math.max(-1, Math.min(1, Math.round((-pickerCurPxY / maxPy) * 10000) / 10000)),
+        };
+    }
+    return {
+        nx: Math.max(-1, Math.min(1, Number(pickerLastNx) || 0)),
+        ny: Math.max(-1, Math.min(1, Number(pickerLastNy) || 0)),
+    };
+};
+
+window.__agySetParallaxTarget = function setPickerParallaxTarget(nx, ny) {
+    if (!isVisible || document.hidden || !themeState.parallaxEnabled || themeState.reduceMotion || resolvePickerBgMode() === "solid") return;
+    const nextNx = Math.max(-1, Math.min(1, Number(nx) || 0));
+    const nextNy = Math.max(-1, Math.min(1, Number(ny) || 0));
+    if (Math.abs(nextNx - pickerLastNx) > 0.002 || Math.abs(nextNy - pickerLastNy) > 0.002 || !pickerParallaxInitialized) {
+        syncPickerParallaxVars(nextNx, nextNy, false);
+    }
+};
+
+window.__agySyncParallaxImmediate = function syncPickerParallaxImmediate(p) {
+    try {
+        if (!p || !Number.isFinite(Number(p.nx)) || !Number.isFinite(Number(p.ny))) return false;
+        syncPickerParallaxVars(Number(p.nx), Number(p.ny), true);
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+let pickerTabEnterTimer = null;
+function triggerPickerEnterMicroAnim() {
+    const docEl = typeof document !== "undefined" ? document.documentElement : null;
+    if (!docEl || themeState.reduceMotion) return;
+    if (pickerTabEnterTimer) {
+        clearTimeout(pickerTabEnterTimer);
+        pickerTabEnterTimer = null;
+    }
+    docEl.removeAttribute?.("data-agy-tab-enter");
+    const arm = () => {
+        if (!isVisible || themeState.reduceMotion) return;
+        docEl.setAttribute?.("data-agy-tab-enter", "1");
+        pickerTabEnterTimer = setTimeout(() => {
+            pickerTabEnterTimer = null;
+            docEl.removeAttribute?.("data-agy-tab-enter");
+        }, 240);
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(arm);
+    else arm();
+}
+
+window.__agyPreSyncFrame = function preSyncPickerFrame(detail = {}) {
+    try {
+        if (detail && Number.isFinite(Number(detail.videoEpochMs)) && Number(detail.videoEpochMs) > 0) {
+            pickerVideoEpochMs = Number(detail.videoEpochMs);
+        }
+        const p = detail && detail.parallax;
+        if (p && Number.isFinite(Number(p.nx)) && Number.isFinite(Number(p.ny))) {
+            syncPickerParallaxVars(Number(p.nx), Number(p.ny));
+        }
+        // Ensure deferred media starts loading/playing immediately behind outgoing tab
+        isVisible = true;
+        if (deferredAccountsRender && !editingId && !confirmDelId && !confirmDefaultIso) {
+            deferredAccountsRender = false;
+            render();
+        }
+        if (typeof syncPickerVideoPlayback === "function") {
+            try { syncPickerVideoPlayback(); } catch {}
+        }
+        // Eliminate 1-frame empty wallpaper flash (f=1229) & post-reveal reset: mark everVisiblyRevealed BEFORE raising Picker above tab!
+        if (detail && detail.fromTabSwitch && typeof pickerBoot !== "undefined" && (pickerBoot.pendingFirstReveal || pickerBoot.phase !== "ready" || !pickerBoot.everVisiblyRevealed)) {
+            pickerBoot.pendingFirstReveal = false;
+            pickerBoot.hasRevealedOnce = true;
+            pickerBoot.everVisiblyRevealed = true;
+            pickerBoot.hostRevealReceived = true;
+            pickerBoot.phase = "ready";
+            if (typeof document !== "undefined" && document.documentElement) {
+                document.documentElement.setAttribute?.("data-agy-boot", "ready");
+            }
+        }
+        const waitPaint = () => {
+            if (typeof requestAnimationFrame !== "function") return Promise.resolve(true);
+            return new Promise((resolve) => {
+                let done = false;
+                const finish = () => { if (!done) { done = true; clearTimeout(tid); resolve(true); } };
+                const tid = setTimeout(finish, 140);
+                requestAnimationFrame(() => {
+                    if (done) return;
+                    requestAnimationFrame(finish);
+                });
+            });
+        };
+        if (bgImg && bgImg.style.display === "block" && bgImg.src && typeof bgImg.decode === "function" && (!bgImg.complete || !bgImg.naturalWidth)) {
+            return Promise.race([bgImg.decode().catch(() => {}), new Promise((r) => setTimeout(r, 240))]).then(waitPaint);
+        }
+        if (bgVideo && bgVideo.style.display === "block" && bgVideo.src && !themeState.staticWallpaperMode && Number(bgVideo.readyState || 0) < 2) {
+            return new Promise((resolve) => {
+                let done = false;
+                const finish = () => {
+                    if (!done) {
+                        done = true;
+                        clearTimeout(vtid);
+                        waitPaint().then(resolve);
+                    }
+                };
+                const vtid = setTimeout(finish, 280);
+                bgVideo.addEventListener?.("loadeddata", finish, { once: true });
+                bgVideo.addEventListener?.("playing", finish, { once: true });
+                bgVideo.addEventListener?.("canplay", finish, { once: true });
+                bgVideo.addEventListener?.("error", finish, { once: true });
+                if (typeof bgVideo.requestVideoFrameCallback === "function") {
+                    try { bgVideo.requestVideoFrameCallback(finish); } catch {}
+                }
+            });
+        }
+        return waitPaint();
+    } catch {}
+    return Promise.resolve(true);
+};
+
+function applyPickerVideoFilter(item = null) {
+    const filters = [];
+    if (themeState.videoBlur > 0) filters.push("blur(" + themeState.videoBlur + "px)");
+    if (Math.abs(themeState.videoSat - 1) > 0.01) filters.push("saturate(" + themeState.videoSat + ")");
+    if (Math.abs(themeState.videoContrast - 1) > 0.01) filters.push("contrast(" + themeState.videoContrast + ")");
+    const filterStr = filters.join(" ") || "none";
+    const baked = (item && item.proxyBakedFilter) || pickerActiveBakedFilter || null;
+    const matchesBake = Boolean(
+        baked &&
+        themeState.videoBlur <= 0 &&
+        Math.abs(themeState.videoSat - Number(baked.sat ?? 1)) < 0.02 &&
+        Math.abs(themeState.videoContrast - Number(baked.con ?? 1)) < 0.02
+    );
+    bgVideo.style.filter = matchesBake ? "none" : filterStr;
+    bgVideo.style.objectFit = themeState.videoFit || "cover";
+    bgImg.style.filter = filterStr;
+    bgImg.style.objectFit = themeState.videoFit || "cover";
 }
 
 function applyWallpaper() {
-    syncPickerParallaxVars(0, 0);
+    syncPickerParallaxVars(pickerLastNx, pickerLastNy);
     const bgDimEl = typeof document.querySelector === "function" ? document.querySelector(".bg-dim") : null;
     const bgMode = resolvePickerBgMode();
     if (bgMode === "solid" || themeState.wallpaperEnabled === false) {
+        clearPickerVideoDetachTimer();
+        pickerDetachedVideoTime = 0;
         deferredPickerVideoSrc = "";
+        pickerActiveBakedFilter = null;
         currentVideoId = "";
         try { bgVideo.pause(); bgVideo.removeAttribute("src"); bgVideo.load(); } catch {}
         try { bgVideo.removeAttribute?.("poster"); } catch {}
@@ -195,10 +630,14 @@ function applyWallpaper() {
         bgImg.style.display = "none";
         if (bgDimEl) bgDimEl.style.display = "none";
         syncPickerShader();
+        syncPickerGpuBudgetFlags();
         return;
     }
     if (bgMode === "shader") {
+        clearPickerVideoDetachTimer();
+        pickerDetachedVideoTime = 0;
         deferredPickerVideoSrc = "";
+        pickerActiveBakedFilter = null;
         currentVideoId = "";
         try { bgVideo.pause(); bgVideo.removeAttribute("src"); bgVideo.load(); } catch {}
         try { bgVideo.removeAttribute?.("poster"); } catch {}
@@ -207,19 +646,11 @@ function applyWallpaper() {
         bgImg.style.display = "none";
         if (bgDimEl) bgDimEl.style.display = "";
         syncPickerShader();
+        syncPickerGpuBudgetFlags();
         return;
     }
     syncPickerShader();
     if (bgDimEl) bgDimEl.style.display = "";
-    const filters = [];
-    if (themeState.videoBlur > 0) filters.push("blur(" + themeState.videoBlur + "px)");
-    if (Math.abs(themeState.videoSat - 1) > 0.01) filters.push("saturate(" + themeState.videoSat + ")");
-    if (Math.abs(themeState.videoContrast - 1) > 0.01) filters.push("contrast(" + themeState.videoContrast + ")");
-    const filterStr = filters.join(" ") || "none";
-    bgVideo.style.filter = filterStr;
-    bgVideo.style.objectFit = themeState.videoFit || "cover";
-    bgImg.style.filter = filterStr;
-    bgImg.style.objectFit = themeState.videoFit || "cover";
 
     const hiddenSet = new Set(Array.isArray(themeState.hiddenIds) ? themeState.hiddenIds : []);
     const filteredVideos = videosList.filter((v) => {
@@ -234,17 +665,22 @@ function applyWallpaper() {
 
     if (!filteredVideos.length) {
         deferredPickerVideoSrc = "";
+        pickerActiveBakedFilter = null;
         currentVideoId = "";
         try { bgVideo.pause(); bgVideo.removeAttribute("src"); bgVideo.load(); } catch {}
         bgVideo.style.display = "none";
         bgImg.style.display = "none";
+        syncPickerGpuBudgetFlags();
         return;
     }
     let item = themeState.currentId ? filteredVideos.find((v) => v.id === themeState.currentId) : null;
     if (!item) item = filteredVideos[themeState.currentIndex] || filteredVideos[0];
     if (!item) return;
 
-    const allowVideoPlayback = isVisible && !document.hidden && !themeState.staticWallpaperMode;
+    pickerActiveBakedFilter = item.kind === "video" ? (item.proxyBakedFilter || null) : null;
+    applyPickerVideoFilter(item);
+
+    const allowVideoPlayback = isVisible && !document.hidden && !themeState.staticWallpaperMode && isPickerPlaybackFocused();
     const allowVideoMount = isVisible && !document.hidden;
     if (item.id !== currentVideoId) {
         currentVideoId = item.id;
@@ -254,13 +690,32 @@ function applyWallpaper() {
             bgVideo.style.display = "block";
             bgVideo.muted = true;
             bgVideo.playbackRate = themeState.playbackRate || 1.0;
-            try { bgVideo.removeAttribute?.("poster"); } catch {}
+            if (item.hasPoster && Number.isInteger(item.index)) {
+                try { bgVideo.setAttribute?.("poster", withToken(BASE_URL + "/poster/" + item.index)); } catch {}
+            } else {
+                try { bgVideo.removeAttribute?.("poster"); } catch {}
+            }
             if (!allowVideoMount) {
                 deferredPickerVideoSrc = src;
                 try { bgVideo.pause(); } catch {}
             } else {
                 deferredPickerVideoSrc = "";
                 bgVideo.src = src;
+                if (typeof bgVideo.addEventListener === "function") {
+                    bgVideo.addEventListener("loadedmetadata", () => {
+                        try {
+                            const targetT = resolvePickerSyncedVideoTime(bgVideo.duration, 0);
+                            if (Number.isFinite(targetT) && Math.abs((Number(bgVideo.currentTime) || 0) - targetT) > 0.35) {
+                                bgVideo.currentTime = targetT;
+                            }
+                        } catch {}
+                    }, { once: true });
+                    const clearMountPoster = () => {
+                        try { bgVideo.removeAttribute?.("poster"); } catch {}
+                    };
+                    bgVideo.addEventListener("playing", clearMountPoster, { once: true });
+                    bgVideo.addEventListener("loadeddata", clearMountPoster, { once: true });
+                }
                 if (allowVideoPlayback) bgVideo.play().catch(() => {});
                 else { try { bgVideo.pause(); } catch {} }
             }
@@ -268,47 +723,100 @@ function applyWallpaper() {
             deferredPickerVideoSrc = "";
             try { bgVideo.pause(); bgVideo.removeAttribute("src"); bgVideo.load(); } catch {}
             bgVideo.style.display = "none";
-            bgImg.src = src;
             bgImg.style.display = "block";
+            deferredPickerImgSrc = "";
+            bgImg.src = src;
         }
     } else if (item.kind === "video") {
         bgVideo.playbackRate = themeState.playbackRate || 1.0;
-        if (allowVideoPlayback) {
-            try { bgVideo.removeAttribute?.("poster"); } catch {}
-            if (deferredPickerVideoSrc && bgVideo.src !== deferredPickerVideoSrc) {
-                bgVideo.src = deferredPickerVideoSrc;
-                deferredPickerVideoSrc = "";
-            }
-            bgVideo.play().catch(() => {});
-        } else {
-            try { bgVideo.pause(); } catch {}
-        }
+        syncPickerVideoPlayback();
+        return;
     }
+    syncPickerGpuBudgetFlags();
 }
 
 function syncPickerVideoPlayback() {
     const bgMode = resolvePickerBgMode();
-    if (bgMode === "wallpaper" && themeState.wallpaperEnabled !== false && isVisible && !document.hidden && !themeState.staticWallpaperMode) {
-        try { bgVideo.removeAttribute?.("poster"); } catch {}
+    if (bgMode === "wallpaper" && themeState.wallpaperEnabled !== false && isVisible && !document.hidden) {
+        clearPickerVideoDetachTimer();
+        if (deferredPickerImgSrc && bgImg && bgImg.style.display === "block" && bgImg.src !== deferredPickerImgSrc) {
+            bgImg.src = deferredPickerImgSrc;
+            deferredPickerImgSrc = "";
+        }
         if (deferredPickerVideoSrc && bgVideo.style.display === "block" && bgVideo.src !== deferredPickerVideoSrc) {
+            const restoreTime = pickerDetachedVideoTime;
+            pickerDetachedVideoTime = 0;
             bgVideo.src = deferredPickerVideoSrc;
             deferredPickerVideoSrc = "";
-        }
-        if (bgVideo.style.display === "block" && bgVideo.paused && bgVideo.src) {
-            const schedulePlay = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 0);
-            schedulePlay(() => {
-                if (isVisible && !document.hidden && bgVideo.style.display === "block" && bgVideo.src) {
-                    bgVideo.play().catch(() => {});
+            if (typeof bgVideo.addEventListener === "function") {
+                const onLoaded = () => {
+                    try {
+                        const synced = resolvePickerSyncedVideoTime(bgVideo.duration, restoreTime);
+                        if (Number.isFinite(synced) && synced > 0) {
+                            if (Number.isFinite(bgVideo.duration) && bgVideo.duration > 0) {
+                                bgVideo.currentTime = Math.min(synced, Math.max(0, bgVideo.duration - 0.1));
+                            } else {
+                                bgVideo.currentTime = synced;
+                            }
+                        }
+                    } catch {}
+                };
+                const clearRestoredPoster = () => {
+                    try { bgVideo.removeAttribute?.("poster"); } catch {}
+                };
+                bgVideo.addEventListener("loadedmetadata", onLoaded, { once: true });
+                bgVideo.addEventListener("playing", clearRestoredPoster, { once: true });
+                bgVideo.addEventListener("loadeddata", clearRestoredPoster, { once: true });
+            }
+        } else if (bgVideo && bgVideo.style.display === "block" && bgVideo.src && Number.isFinite(bgVideo.duration) && bgVideo.duration > 0.5) {
+            try {
+                const synced = resolvePickerSyncedVideoTime(bgVideo.duration, bgVideo.currentTime);
+                if (Math.abs((Number(bgVideo.currentTime) || 0) - synced) > 0.35) {
+                    bgVideo.currentTime = synced;
                 }
-            });
+            } catch {}
+        }
+        if (!themeState.staticWallpaperMode && isPickerPlaybackFocused()) {
+            if (bgVideo.style.display === "block" && bgVideo.paused && bgVideo.src) {
+                const schedulePlay = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 0);
+                schedulePlay(() => {
+                    if (isVisible && !document.hidden && isPickerPlaybackFocused() && bgVideo.style.display === "block" && bgVideo.src) {
+                        bgVideo.play().catch(() => {});
+                    }
+                });
+            }
+        } else {
+            try { bgVideo.pause(); } catch {}
         }
     } else {
         try { bgVideo.pause(); } catch {}
+        if (!isVisible || document.hidden) {
+            scheduleHiddenPickerVideoDetach();
+        }
     }
+    syncPickerGpuBudgetFlags();
 }
 
+window.addEventListener("agy-host-focus", () => {
+    syncPickerVideoPlayback();
+    syncPickerShader();
+});
+
 window.addEventListener("agy-tab-visibility", (e) => {
-    isVisible = Boolean(e.detail?.visible);
+    const det = e && e.detail ? e.detail : {};
+    isVisible = Boolean(det.visible);
+    if (Number.isFinite(Number(det.videoEpochMs)) && Number(det.videoEpochMs) > 0) {
+        pickerVideoEpochMs = Number(det.videoEpochMs);
+    }
+    if (!isVisible) {
+        cancelPickerParallaxRaf();
+        pickerParallaxSettled = true;
+    }
+    if (isVisible && det.parallax && Number.isFinite(Number(det.parallax.nx)) && Number.isFinite(Number(det.parallax.ny))) {
+        pickerLastNx = Math.max(-1, Math.min(1, Number(det.parallax.nx)));
+        pickerLastNy = Math.max(-1, Math.min(1, Number(det.parallax.ny)));
+        syncPickerParallaxVars(pickerLastNx, pickerLastNy, true);
+    }
     if (typeof document !== "undefined" && document.documentElement) {
         if (isVisible) document.documentElement.removeAttribute?.("data-agy-tab-hidden");
         else document.documentElement.setAttribute?.("data-agy-tab-hidden", "1");
@@ -319,11 +827,17 @@ window.addEventListener("agy-tab-visibility", (e) => {
     }
     syncPickerVideoPlayback();
     syncPickerShader();
+    if (isVisible && det.tabSwitch && typeof triggerPickerEnterMicroAnim === "function") {
+        triggerPickerEnterMicroAnim();
+    }
+    if (!isVisible && typeof document !== "undefined" && document.documentElement) {
+        if (pickerTabEnterTimer) { clearTimeout(pickerTabEnterTimer); pickerTabEnterTimer = null; }
+        document.documentElement.removeAttribute?.("data-agy-tab-enter");
+    }
+    if (isVisible && typeof handlePickerFirstVisibleReveal === "function") {
+        handlePickerFirstVisibleReveal("tab-visible");
+    }
 });
-
-let pickerParallaxRaf = 0;
-let pickerParallaxPendingNx = 0;
-let pickerParallaxPendingNy = 0;
 
 window.addEventListener("pointermove", (e) => {
     if (!e || !isVisible || document.hidden) return;
@@ -335,23 +849,21 @@ window.addEventListener("pointermove", (e) => {
         if (shellShaderEngine) shellShaderEngine.setUniformState({ mouseX: shellMouseX, mouseY: shellMouseY });
     }
     if (themeState.parallaxEnabled && !themeState.reduceMotion) {
-        pickerParallaxPendingNx = ((Number(e.clientX) || 0) / w - 0.5) * 2;
-        pickerParallaxPendingNy = ((Number(e.clientY) || 0) / h - 0.5) * 2;
-        if (!pickerParallaxRaf) {
-            const scheduleFn = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
-            pickerParallaxRaf = scheduleFn(() => {
-                pickerParallaxRaf = 0;
-                syncPickerParallaxVars(pickerParallaxPendingNx, pickerParallaxPendingNy);
-            });
+        const nextNx = Math.max(-1, Math.min(1, ((Number(e.clientX) || 0) / w - 0.5) * 2));
+        const nextNy = Math.max(-1, Math.min(1, ((Number(e.clientY) || 0) / h - 0.5) * 2));
+        if (Math.abs(nextNx - pickerLastNx) > 0.002 || Math.abs(nextNy - pickerLastNy) > 0.002 || !pickerParallaxInitialized) {
+            syncPickerParallaxVars(nextNx, nextNy, false);
         }
     }
 }, { passive: true });
 window.addEventListener("blur", () => {
+    cancelPickerParallaxRaf();
+    pickerParallaxSettled = true;
+    if (window.__agyHostFocusSync) return;
     if (pickerParallaxRaf && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(pickerParallaxRaf);
         pickerParallaxRaf = 0;
     }
-    syncPickerParallaxVars(0, 0);
 });
 
 window.addEventListener("agy-audio-energy", (e) => {
@@ -449,7 +961,7 @@ function renderQuotas(acc, ru) {
                 '<span class="q-model">' + esc(localizePoolLabel(q.label)) + '</span>' +
                 '<span class="q-val">' + (pct !== null ? (pct + "%") : "—") + (resetTxt ? (" · " + esc(resetTxt)) : "") + '</span>' +
             '</div>' +
-            '<div class="q-track"><div class="q-fill" style="width:' + (pct !== null ? Math.max(2, pct) : 0) + '%;background:' + barColor + ';"></div></div>';
+            '<div class="q-track"><div class="q-fill" style="width:100%;transform:scaleX(' + (pct !== null ? Math.max(0.02, pct / 100).toFixed(4) : "0") + ');background:' + barColor + ';"></div></div>';
         box.appendChild(row);
     }
     return box;
@@ -522,18 +1034,87 @@ function render() {
     if (isoModalMode) renderIsolationDisclaimerModal();
 
     const grid = document.getElementById("grid");
-    grid.innerHTML = "";
     const list = snapshot.accounts || [];
     const isWin = snapshot.platform === "win32";
+    const cardExitTimers = render._exitTimers || (render._exitTimers = new Map());
+    const cardMap = render._cardMap || (render._cardMap = new Map());
+    const removeCardSafe = (node) => {
+        if (!node) return;
+        if (typeof node.remove === "function") { node.remove(); return; }
+        if (grid && Array.isArray(grid.children)) {
+            const idx = grid.children.indexOf(node);
+            if (idx >= 0) grid.children.splice(idx, 1);
+        }
+    };
+    const nextAccIds = new Set(list.map((a) => a && a.id).filter(Boolean));
+    for (const [prevId, prevCard] of [...cardMap.entries()]) {
+        if (!nextAccIds.has(prevId)) {
+            cardMap.delete(prevId);
+            if (cardExitTimers.has(prevId)) { clearTimeout(cardExitTimers.get(prevId)); cardExitTimers.delete(prevId); }
+            if (!isPickerReducedMotion() && typeof setTimeout === "function" && typeof document !== "undefined" && document.documentElement?.dataset?.agyBoot === "ready") {
+                prevCard.classList?.remove("agy-card-enter");
+                prevCard.classList?.add("agy-card-exit");
+                prevCard.setAttribute?.("aria-hidden", "true");
+                cardExitTimers.set(prevId, setTimeout(() => {
+                    cardExitTimers.delete(prevId);
+                    if (!cardMap.has(prevId)) removeCardSafe(prevCard);
+                }, 170));
+            } else {
+                removeCardSafe(prevCard);
+            }
+        }
+    }
 
+    const canAnimateNewCard = render._hasRenderedOnce && !isPickerReducedMotion() && typeof document !== "undefined" && document.documentElement?.dataset?.agyBoot === "ready";
+    const orderedCards = [];
+    const newlyEnteredCards = [];
+    let cardIdx = 0;
     for (const acc of list) {
         const st = getStatusMeta(acc, ru);
         const title = getAccountTitle(acc, ru);
         const isDefault = acc.id === "default";
         const isStarting = acc.status === "starting" || busyId === acc.id;
 
-        const card = document.createElement("div");
-        card.className = "card" + (acc.tabOpen ? " is-open" : "");
+        if (cardExitTimers.has(acc.id)) {
+            clearTimeout(cardExitTimers.get(acc.id));
+            cardExitTimers.delete(acc.id);
+        }
+        let card = cardMap.get(acc.id);
+        const isNewCard = !card;
+        if (!card) {
+            card = document.createElement("div");
+            cardMap.set(acc.id, card);
+        }
+        const wasEditingThis = card.dataset?.editing === "1" && editingId === acc.id;
+        card.className = "card" + (acc.tabOpen ? " is-open" : "") + (isNewCard && canAnimateNewCard ? " agy-card-enter" : "");
+        card.removeAttribute?.("aria-hidden");
+        if (isNewCard && canAnimateNewCard) newlyEnteredCards.push(card);
+        if (card.dataset) card.dataset.accId = acc.id;
+        if (card.style && typeof card.style.setProperty === "function") {
+            card.style.setProperty("--agy-stagger", String(Math.min(8, cardIdx)));
+        }
+        cardIdx++;
+
+        const cardSig = [
+            ru ? "ru" : "en",
+            themeState.privacyMode ? 1 : 0,
+            themeState.privacyHideStyle || "",
+            themeState.privacyHidePaths ? 1 : 0,
+            title, acc.email || "", acc.customLabel || "", acc.displayName || "",
+            acc.avatar || "", acc.avatarKey || "",
+            acc.status || "", acc.waitingForUser ? 1 : 0, acc.activeAgentCount || 0,
+            acc.isolated ? 1 : 0, acc.isolationMode || "", acc.isolationReady ? 1 : 0, acc.winUser || "",
+            acc.tabOpen ? 1 : 0, acc.lsRunning ? 1 : 0, isStarting ? 1 : 0,
+            confirmDelId === acc.id ? 1 : 0, (isDefault && confirmDefaultIso) ? 1 : 0,
+            editingId === acc.id ? 1 : 0, acc.lastError || "",
+            JSON.stringify(acc.quotas || []), acc.planName || "",
+        ].join("|");
+        if (!isNewCard && (wasEditingThis || card.__agyRenderSig === cardSig)) {
+            orderedCards.push(card);
+            continue;
+        }
+        card.__agyRenderSig = cardSig;
+        if (card.dataset) card.dataset.editing = editingId === acc.id ? "1" : "0";
 
         // Top: Avatar + Name + Email
         const top = document.createElement("div");
@@ -778,9 +1359,12 @@ function render() {
         }
 
         foot.append(openBtn, acts);
-        card.append(top, metaRow);
-
-        card.append(quotasBox, foot);
+        if (typeof card.replaceChildren === "function") {
+            card.replaceChildren(top, metaRow, quotasBox, foot);
+        } else {
+            card.innerHTML = "";
+            card.append(top, metaRow, quotasBox, foot);
+        }
 
         if (acc.lastError) {
             const errEl = document.createElement("div");
@@ -788,7 +1372,34 @@ function render() {
             errEl.textContent = themeState.privacyMode ? maskSensitiveString(acc.lastError, themeState.privacyHidePaths) : acc.lastError;
             card.appendChild(errEl);
         }
-        grid.appendChild(card);
+        orderedCards.push(card);
+    }
+    if (grid) {
+        if (typeof grid.insertBefore === "function") {
+            let gAnchor = grid.firstElementChild || null;
+            for (const cNode of orderedCards) {
+                while (gAnchor && gAnchor.classList && gAnchor.classList.contains("agy-card-exit")) {
+                    gAnchor = gAnchor.nextElementSibling;
+                }
+                if (gAnchor === cNode) {
+                    gAnchor = gAnchor.nextElementSibling;
+                } else {
+                    grid.insertBefore(cNode, gAnchor);
+                }
+            }
+        } else if (typeof grid.replaceChildren === "function") {
+            const exiting = Array.isArray(grid.children) ? grid.children.filter((x) => x?.classList?.contains?.("agy-card-exit")) : [];
+            grid.replaceChildren(...orderedCards, ...exiting);
+        } else {
+            grid.innerHTML = "";
+            for (const cNode of orderedCards) grid.appendChild(cNode);
+        }
+    }
+    render._hasRenderedOnce = true;
+    if (newlyEnteredCards.length && typeof setTimeout === "function") {
+        setTimeout(() => {
+            for (const nc of newlyEnteredCards) nc.classList?.remove?.("agy-card-enter");
+        }, 340);
     }
 }
 
@@ -1066,12 +1677,27 @@ function scheduleUsageStatsRefresh() {
     }, 1200);
 }
 
+let statsDrawerCloseTimer = null;
 function renderStatsDrawer() {
     const drawer = document.getElementById("stats-drawer");
     if (!drawer) return;
+    const wasOpen = Boolean(drawer.classList && drawer.classList.contains("open"));
+    if (statsDrawerCloseTimer) { clearTimeout(statsDrawerCloseTimer); statsDrawerCloseTimer = null; }
     drawer.classList.toggle("open", statsOpen);
     drawer.setAttribute("aria-hidden", statsOpen ? "false" : "true");
-    if (!statsOpen) return;
+    if (!statsOpen) {
+        if (wasOpen && !isPickerReducedMotion() && typeof setTimeout === "function" && typeof document !== "undefined" && document.documentElement?.dataset?.agyBoot === "ready") {
+            drawer.classList?.add("closing");
+            statsDrawerCloseTimer = setTimeout(() => {
+                statsDrawerCloseTimer = null;
+                drawer.classList?.remove("closing");
+            }, 190);
+        } else {
+            drawer.classList?.remove("closing");
+        }
+        return;
+    }
+    drawer.classList?.remove("closing");
 
     const ru = themeState.lang !== "en";
     const s = statsSummary;
@@ -1123,7 +1749,7 @@ function renderStatsDrawer() {
             const pct = weight > 0 ? Math.max(4, Math.round((weight / maxWeight) * 100)) : 2;
             const tip = `${formatDayAxisLabel(d.date, ru)}: ${formatStatsDuration(d.activeMs, ru)}, ${Number(d.prompts) || 0} ${ru ? "запр." : "req"}`;
             const showLbl = days.length <= 10 || i === 0 || i === days.length - 1 || i % 5 === 0;
-            html += `<div class="stats-bar-col" data-agy-tip="${esc(tip)}"><div class="stats-bar-track"><div class="stats-bar-fill${weight === 0 ? " is-zero" : ""}" style="height:${pct}%;"></div></div><div class="stats-bar-lbl">${showLbl ? esc(formatDayAxisLabel(d.date, ru)) : ""}</div></div>`;
+            html += `<div class="stats-bar-col" data-agy-tip="${esc(tip)}"><div class="stats-bar-track"><div class="stats-bar-fill${weight === 0 ? " is-zero" : ""}" style="height:100%;transform:scaleY(${(pct / 100).toFixed(4)});"></div></div><div class="stats-bar-lbl">${showLbl ? esc(formatDayAxisLabel(d.date, ru)) : ""}</div></div>`;
         }
         html += `</div></div>`;
 
@@ -1133,7 +1759,8 @@ function renderStatsDrawer() {
             html += `<div class="q-empty">${esc(ru ? "Пока нет запросов с известной моделью." : "No model requests recorded yet.")}</div>`;
         } else {
             for (const m of models) {
-                html += `<div class="stats-dist-row"><div class="stats-dist-line"><span class="stats-dist-name">${esc(m.model)}</span><span class="stats-dist-val">${m.count} (${m.sharePct}%)</span></div><div class="stats-dist-track"><div class="stats-dist-fill" style="width:${Math.max(2, Math.min(100, m.sharePct))}%;"></div></div></div>`;
+                const mw = Math.max(2, Math.min(100, m.sharePct));
+                html += `<div class="stats-dist-row"><div class="stats-dist-line"><span class="stats-dist-name">${esc(m.model)}</span><span class="stats-dist-val">${m.count} (${m.sharePct}%)</span></div><div class="stats-dist-track"><div class="stats-dist-fill" style="width:100%;transform:scaleX(${(mw / 100).toFixed(4)});"></div></div></div>`;
             }
         }
         html += `</div>`;
@@ -1153,7 +1780,8 @@ function renderStatsDrawer() {
                         ? Math.round(((Number(a.activeMs) || 0) / totalAccMs) * 100)
                         : Math.round(((Number(a.prompts) || 0) / totalAccPrompts) * 100));
                 const safePrompts = Number(a.prompts) || 0;
-                html += `<div class="stats-dist-row"><div class="stats-dist-line"><span class="stats-dist-name${privCls}">${esc(info.text)}</span><span class="stats-dist-val">${esc(formatStatsDuration(a.activeMs, ru))} · ${safePrompts} (${pct}%)</span></div><div class="stats-dist-track"><div class="stats-dist-fill" style="width:${Math.max(2, Math.min(100, pct))}%;"></div></div></div>`;
+                const aw = Math.max(2, Math.min(100, pct));
+                html += `<div class="stats-dist-row"><div class="stats-dist-line"><span class="stats-dist-name${privCls}">${esc(info.text)}</span><span class="stats-dist-val">${esc(formatStatsDuration(a.activeMs, ru))} · ${safePrompts} (${pct}%)</span></div><div class="stats-dist-track"><div class="stats-dist-fill" style="width:100%;transform:scaleX(${(aw / 100).toFixed(4)});"></div></div></div>`;
             }
         }
         html += `</div></div>`;
@@ -1230,9 +1858,10 @@ function renderIsolationDisclaimerModal() {
     const backdrop = document.getElementById("isolation-disclaimer-modal");
     if (!backdrop) return;
     if (!isoModalMode) {
-        backdrop.hidden = true;
+        startHiddenClosingTransition(backdrop, 180);
         return;
     }
+    cancelHiddenClosingTransition(backdrop);
     const ru = themeState.lang !== "en";
     const isConfirm = isoModalMode === "confirm";
     const badge = document.getElementById("iso-modal-badge");
@@ -1289,6 +1918,12 @@ function renderIsolationDisclaimerModal() {
             btn.onclick = () => {
                 isoGuideTab = String(btn.getAttribute("data-iso-tab") || "overview");
                 renderIsolationDisclaimerModal();
+                const gb = document.getElementById("iso-guide-body");
+                if (gb && !gb.hidden) triggerShellSwap(gb, "agy-shell-swap", 180);
+                else {
+                    const cb = document.getElementById("iso-cols-box");
+                    if (cb && !cb.hidden) triggerShellSwap(cb, "agy-shell-swap", 180);
+                }
             };
         });
     }
@@ -1598,6 +2233,25 @@ function computeShellRuleMetrics(text) {
     };
 }
 
+const shellCselectCloseTimers = new WeakMap();
+function finishCloseShellCselectMenu(m) {
+    if (!m) return;
+    const prevTid = shellCselectCloseTimers.get(m);
+    if (prevTid) { clearTimeout(prevTid); shellCselectCloseTimers.delete(m); }
+    const wasOpen = Boolean(m.classList && m.classList.contains("open"));
+    m.classList.remove("open");
+    if (wasOpen && !isPickerReducedMotion() && typeof setTimeout === "function") {
+        m.classList.add("closing");
+        shellCselectCloseTimers.set(m, setTimeout(() => {
+            shellCselectCloseTimers.delete(m);
+            m.classList.remove("closing", "flip-up");
+        }, 150));
+    } else {
+        m.classList.remove("closing", "flip-up");
+    }
+    m.closest?.(".shell-cselect")?.classList?.remove("open");
+}
+
 function openShellCselectMenu(menu, triggerBtn, willOpen) {
     if (!menu) return;
     const wrap = menu.closest(".shell-cselect");
@@ -1620,14 +2274,15 @@ function openShellCselectMenu(menu, triggerBtn, willOpen) {
     }
     closeShellCselectMenus(willOpen ? menu.id : "");
     if (willOpen) {
+        const prevTid = shellCselectCloseTimers.get(menu);
+        if (prevTid) { clearTimeout(prevTid); shellCselectCloseTimers.delete(menu); }
+        menu.classList.remove("closing");
         menu.classList.toggle("flip-up", shouldFlip);
         menu.classList.add("open");
         wrap?.classList?.add("open");
         triggerBtn?.setAttribute("aria-expanded", "true");
     } else {
-        menu.classList.remove("open");
-        menu.classList.remove("flip-up");
-        wrap?.classList?.remove("open");
+        finishCloseShellCselectMenu(menu);
         triggerBtn?.setAttribute("aria-expanded", "false");
     }
 }
@@ -1635,9 +2290,7 @@ function openShellCselectMenu(menu, triggerBtn, willOpen) {
 function closeShellCselectMenus(exceptMenuId = "") {
     for (const m of document.querySelectorAll(".shell-cselect-menu.open")) {
         if (exceptMenuId && m.id === exceptMenuId) continue;
-        m.classList.remove("open");
-        m.classList.remove("flip-up");
-        m.closest(".shell-cselect")?.classList?.remove("open");
+        finishCloseShellCselectMenu(m);
     }
     for (const b of document.querySelectorAll(".shell-cselect-btn[aria-expanded='true']")) {
         const wrap = b.closest(".shell-cselect");
@@ -1782,7 +2435,7 @@ function openVaultHubModal(tab = "skills") {
 function closeVaultHubModal() {
     vaultHubState.open = false;
     const bd = document.getElementById("vault-hub-modal");
-    if (bd) bd.hidden = true;
+    if (bd) startHiddenClosingTransition(bd, 180);
 }
 
 function formatVaultAccountLabel(accId, ru) {
@@ -1905,8 +2558,12 @@ function renderVaultHubModal() {
     const backdrop = document.getElementById("vault-hub-modal");
     const card = document.getElementById("vault-hub-card");
     if (!backdrop || !card) return;
-    backdrop.hidden = !vaultHubState.open;
-    if (!vaultHubState.open) return;
+    if (!vaultHubState.open) {
+        startHiddenClosingTransition(backdrop, 180);
+        return;
+    }
+    cancelHiddenClosingTransition(backdrop);
+    backdrop.hidden = false;
 
     const ru = themeState.lang !== "en";
     const t = vaultHubState.tab;
@@ -1968,7 +2625,7 @@ function renderVaultHubModal() {
                 <div class="shell-cselect-menu" id="vh-rule-menu" role="listbox">${ruleFileOpts.map((o, idx) => `<button type="button" class="shell-cselect-opt${activeRuleOpt === o ? " active" : ""}" data-vh-file-idx="${idx}">${o.lblHtml || esc(o.lbl)}</button>`).join("")}</div>
             </div>
             <div class="vault-meter-wrap">
-                <div class="vault-meter-track"><div class="vault-meter-fill ${fillCls}" id="vh-meter-fill" style="width:${fillPct}%;"></div></div>
+                <div class="vault-meter-track"><div class="vault-meter-fill ${fillCls}" id="vh-meter-fill" style="width:100%;transform:scaleX(${(fillPct / 100).toFixed(4)});"></div></div>
                 <span id="vh-rule-meter" class="vault-muted">${ruleMetrics.byteLength} / 24000 ${ru ? "байт" : "B"}</span>
             </div>
         </div>`;
@@ -2244,9 +2901,13 @@ function renderVaultHubModal() {
                     vaultHubState.ruleRelPath = targetScope === "shared" ? "rules/GEMINI.md" : "GEMINI.md";
                 }
                 renderVaultHubModal();
+                const vb = card.querySelector?.(".vault-body");
+                if (vb) triggerShellSwap(vb, "agy-shell-swap", 180);
                 void loadVaultRuleFile(vaultHubState.ruleScope, vaultHubState.ruleProfileId, vaultHubState.ruleRelPath, vaultHubState.ruleProjectRoot);
             } else {
                 renderVaultHubModal();
+                const vb = card.querySelector?.(".vault-body");
+                if (vb) triggerShellSwap(vb, "agy-shell-swap", 180);
             }
         });
     });
@@ -2416,7 +3077,8 @@ function renderVaultHubModal() {
         const fill = document.getElementById("vh-meter-fill");
         if (fill) {
             const pct = Math.min(100, Math.round((m.byteLength / 24000) * 100));
-            fill.style.width = pct + "%";
+            fill.style.width = "100%";
+            fill.style.transform = "scaleX(" + (pct / 100).toFixed(4) + ")";
             fill.className = "vault-meter-fill" + ((m.overByteLimit || m.overTokenBudget) ? " over" : (pct > 80 ? " warn" : ""));
         }
     };
@@ -2777,12 +3439,251 @@ document.getElementById("btn-lang").onclick = () => {
 const INITIAL_CONFIG = __boot.initialConfig || {};
 const INITIAL_EXTRAS = __boot.initialExtras || {};
 const INITIAL_ACCOUNTS = __boot.initialAccounts || {};
+const INITIAL_FONTS = Array.isArray(__boot.initialFonts) ? __boot.initialFonts : [];
+const INITIAL_VIDEOS = Array.isArray(__boot.initialVideos) ? __boot.initialVideos : [];
+const INITIAL_WP_METRICS = __boot.initialWallpaperMetrics && typeof __boot.initialWallpaperMetrics === "object" ? __boot.initialWallpaperMetrics : null;
+if (INITIAL_FONTS.length && typeof registerShellCustomFonts === "function") {
+    registerShellCustomFonts(INITIAL_FONTS);
+}
+if (INITIAL_VIDEOS.length) {
+    videosList = INITIAL_VIDEOS.slice();
+}
 hydrateTheme(INITIAL_CONFIG, INITIAL_EXTRAS);
+if (INITIAL_WP_METRICS) {
+    if (typeof INITIAL_WP_METRICS.adaptiveRgb === "string" && INITIAL_WP_METRICS.adaptiveRgb) {
+        themeState.accentRgb = INITIAL_WP_METRICS.adaptiveRgb;
+    }
+    if (INITIAL_WP_METRICS.brightLuma !== null && INITIAL_WP_METRICS.brightLuma !== undefined && Number.isFinite(Number(INITIAL_WP_METRICS.brightLuma))) {
+        themeState.wallpaperBrightLuma = Math.max(0, Math.min(255, Math.round(Number(INITIAL_WP_METRICS.brightLuma))));
+    }
+    if (INITIAL_WP_METRICS.darkLuma !== null && INITIAL_WP_METRICS.darkLuma !== undefined && Number.isFinite(Number(INITIAL_WP_METRICS.darkLuma))) {
+        themeState.wallpaperDarkLuma = Math.max(0, Math.min(255, Math.round(Number(INITIAL_WP_METRICS.darkLuma))));
+    }
+    if (INITIAL_WP_METRICS.lumaBoost !== null && INITIAL_WP_METRICS.lumaBoost !== undefined && Number.isFinite(Number(INITIAL_WP_METRICS.lumaBoost))) {
+        themeState.lumaBoost = Math.max(0, Math.min(0.92, Number(INITIAL_WP_METRICS.lumaBoost)));
+    }
+}
 applySharedThemeVars();
 if (INITIAL_ACCOUNTS && Array.isArray(INITIAL_ACCOUNTS.accounts)) snapshot = INITIAL_ACCOUNTS;
 let lastConfigSig = computeShellConfigSig();
 let lastAccountsSig = computeAccountsSnapSig(snapshot);
 render();
+applyWallpaper();
+
+// ===== Picker First-Frame Paint Gate & Two-Phase Compositor-Only Cold-Start Reveal =====
+// Phase 1 (READY): hold data-agy-boot="pending" until render + first wallpaper frame, then POST /ui/ready.
+// Phase 2 (REVEAL): wait for host agy-reveal (sent AFTER BaseWindow.show()) + VSync rAF, then animate opacity/transform.
+const PICKER_MEDIA_WAIT_MS = 220;
+const PICKER_BOOT_FALLBACK_MS = 650;
+const PICKER_HOST_REVEAL_FALLBACK_MS = 550;
+const PICKER_REVEAL_DURATION_MS = 680;
+const pickerBoot = {
+    phase: "pending",
+    uiReadySent: false,
+    hostRevealReceived: false,
+    pendingFirstReveal: !isVisible,
+    hasRevealedOnce: false,
+    reason: "",
+    mediaTimer: null,
+    fallbackTimer: null,
+    hostRevealTimer: null,
+    revealFrameTimer: null,
+    revealTimer: null,
+    disposed: false,
+};
+function isPickerReducedMotion() {
+    if (themeState.reduceMotion) return true;
+    if (typeof document !== "undefined" && document.documentElement?.dataset?.agyReduceMotion === "1") return true;
+    try {
+        if (typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            return true;
+        }
+    } catch {}
+    return false;
+}
+function clearPickerBootTimers() {
+    for (const k of ["mediaTimer", "fallbackTimer", "hostRevealTimer", "revealFrameTimer", "revealTimer"]) {
+        if (pickerBoot[k]) { clearTimeout(pickerBoot[k]); pickerBoot[k] = null; }
+    }
+}
+function notifyPickerUiReady(reason) {
+    if (pickerBoot.uiReadySent || pickerBoot.disposed) return;
+    pickerBoot.uiReadySent = true;
+    try {
+        window.dispatchEvent(new CustomEvent("agy-ui-ready", { detail: { view: "picker", reason } }));
+    } catch {}
+    if (typeof apiFetch === "function") {
+        apiFetch("/ui/ready", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ view: "picker", reason }),
+        }).catch(() => {});
+    }
+}
+function schedulePickerRevealFrame(fn) {
+    if (pickerBoot.disposed) return;
+    let ran = false;
+    const run = () => {
+        if (ran || pickerBoot.disposed) return;
+        ran = true;
+        if (pickerBoot.revealFrameTimer) { clearTimeout(pickerBoot.revealFrameTimer); pickerBoot.revealFrameTimer = null; }
+        fn();
+    };
+    if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+            if (pickerBoot.disposed) return;
+            requestAnimationFrame(run);
+        });
+        if (typeof setTimeout === "function") {
+            pickerBoot.revealFrameTimer = setTimeout(run, 64);
+        }
+    } else {
+        run();
+    }
+}
+function startPickerRevealAnimation(reason = "ready", opts = {}) {
+    if (pickerBoot.disposed) return;
+    if (pickerBoot.hostRevealTimer) { clearTimeout(pickerBoot.hostRevealTimer); pickerBoot.hostRevealTimer = null; }
+    if (pickerBoot.revealTimer) { clearTimeout(pickerBoot.revealTimer); pickerBoot.revealTimer = null; }
+    syncPickerParallaxVars(pickerLastNx, pickerLastNy);
+    pickerBoot.pendingFirstReveal = false;
+    pickerBoot.hasRevealedOnce = true;
+    pickerBoot.everVisiblyRevealed = Boolean(isVisible && !(typeof document !== "undefined" && document.hidden));
+    pickerBoot.reason = reason;
+    const docEl = typeof document !== "undefined" ? document.documentElement : null;
+    if (isPickerReducedMotion()) {
+        pickerBoot.phase = "ready";
+        if (docEl) docEl.setAttribute?.("data-agy-boot", "ready");
+        return;
+    }
+    const enterRevealing = () => {
+        if (pickerBoot.disposed) return;
+        pickerBoot.everVisiblyRevealed = Boolean(isVisible && !(typeof document !== "undefined" && document.hidden));
+        pickerBoot.phase = "revealing";
+        if (docEl) docEl.setAttribute?.("data-agy-boot", "revealing");
+        if (typeof setTimeout === "function") {
+            pickerBoot.revealTimer = setTimeout(() => {
+                pickerBoot.revealTimer = null;
+                if (pickerBoot.disposed) return;
+                pickerBoot.phase = "ready";
+                if (docEl) docEl.setAttribute?.("data-agy-boot", "ready");
+            }, PICKER_REVEAL_DURATION_MS);
+        } else {
+            pickerBoot.phase = "ready";
+            if (docEl) docEl.setAttribute?.("data-agy-boot", "ready");
+        }
+    };
+    if (opts && opts.immediateFrame) enterRevealing();
+    else schedulePickerRevealFrame(enterRevealing);
+}
+function revealPickerNow(reason = "ready", opts = {}) {
+    if (pickerBoot.disposed) return;
+    if (pickerBoot.mediaTimer) { clearTimeout(pickerBoot.mediaTimer); pickerBoot.mediaTimer = null; }
+    if (pickerBoot.fallbackTimer) { clearTimeout(pickerBoot.fallbackTimer); pickerBoot.fallbackTimer = null; }
+    syncPickerParallaxVars(pickerLastNx, pickerLastNy);
+    notifyPickerUiReady(reason);
+    const docEl = typeof document !== "undefined" ? document.documentElement : null;
+    if (!isVisible) {
+        pickerBoot.phase = "pending";
+        pickerBoot.pendingFirstReveal = true;
+        pickerBoot.reason = reason;
+        if (docEl) docEl.setAttribute?.("data-agy-boot", "pending");
+        return;
+    }
+    pickerBoot.reason = reason;
+    if (isPickerReducedMotion()) {
+        startPickerRevealAnimation(reason, { immediateFrame: true });
+        return;
+    }
+    if (opts.forceShow || pickerBoot.hostRevealReceived) {
+        startPickerRevealAnimation(reason, { immediateFrame: Boolean(opts.immediateFrame) });
+        return;
+    }
+    // Hold at data-agy-boot="pending" until BaseWindow.show() dispatches agy-reveal, with local safety fallback
+    pickerBoot.phase = "pending";
+    if (docEl) docEl.setAttribute?.("data-agy-boot", "pending");
+    if (typeof setTimeout === "function") {
+        if (pickerBoot.hostRevealTimer) clearTimeout(pickerBoot.hostRevealTimer);
+        pickerBoot.hostRevealTimer = setTimeout(() => {
+            pickerBoot.hostRevealTimer = null;
+            if (!pickerBoot.hasRevealedOnce && isVisible && !pickerBoot.disposed) {
+                startPickerRevealAnimation(reason + ":host-fallback", { immediateFrame: true });
+            }
+        }, PICKER_HOST_REVEAL_FALLBACK_MS);
+    } else {
+        startPickerRevealAnimation(reason, { immediateFrame: true });
+    }
+}
+function handlePickerFirstVisibleReveal(reason = "tab-visible") {
+    if (pickerBoot.disposed || !isVisible) return;
+    pickerBoot.hostRevealReceived = true;
+    if (!pickerBoot.pendingFirstReveal && pickerBoot.hasRevealedOnce) return;
+    revealPickerNow(reason, { forceShow: true });
+}
+window.addEventListener("agy-reveal", (e) => {
+    const det = e && e.detail ? e.detail : {};
+    pickerBoot.hostRevealReceived = true;
+    if (pickerBoot.hostRevealTimer) { clearTimeout(pickerBoot.hostRevealTimer); pickerBoot.hostRevealTimer = null; }
+    if (!isVisible) return;
+    if (det && det.fromTabSwitch && pickerBoot.everVisiblyRevealed) return;
+    if (pickerBoot.pendingFirstReveal) {
+        handlePickerFirstVisibleReveal(det.cold ? "host-cold-reveal" : "host-reveal");
+        return;
+    }
+    const canReplayUnseen = pickerBoot.hasRevealedOnce && !pickerBoot.everVisiblyRevealed && Boolean(det.cold || det.firstReveal || det.replayReveal);
+    if ((pickerBoot.uiReadySent && !pickerBoot.hasRevealedOnce) || canReplayUnseen) {
+        if (canReplayUnseen && !isPickerReducedMotion() && typeof document !== "undefined" && document.documentElement) {
+            document.documentElement.setAttribute?.("data-agy-boot", "pending");
+            if (typeof document.documentElement.offsetWidth === "number") void document.documentElement.offsetWidth;
+        }
+        startPickerRevealAnimation(det.reason || "host-reveal");
+    }
+});
+window.__agyPickerBootApi = {
+    getBootState: () => ({
+        phase: pickerBoot.phase,
+        uiReadySent: pickerBoot.uiReadySent,
+        hostRevealReceived: pickerBoot.hostRevealReceived,
+        pendingFirstReveal: pickerBoot.pendingFirstReveal,
+        hasRevealedOnce: pickerBoot.hasRevealedOnce,
+        reason: pickerBoot.reason,
+        bootAttr: (typeof document !== "undefined" && document.documentElement?.getAttribute?.("data-agy-boot")) || "",
+    }),
+    forceRevealForTest: (reason = "test") => revealPickerNow(reason, { forceShow: true, immediateFrame: true }),
+};
+(() => {
+    if (!isVisible) {
+        revealPickerNow("boot-hidden");
+        return;
+    }
+    const bgMode = resolvePickerBgMode();
+    const waitImg = bgMode === "wallpaper" && themeState.wallpaperEnabled !== false && bgImg && bgImg.style?.display === "block" && Boolean(bgImg.src) && !(bgImg.complete && Number(bgImg.naturalWidth || 0) > 0);
+    const waitVid = bgMode === "wallpaper" && themeState.wallpaperEnabled !== false && bgVideo && bgVideo.style?.display === "block" && Boolean(bgVideo.src) && Number(bgVideo.readyState || 0) < 2;
+    if (!waitImg && !waitVid) {
+        revealPickerNow("immediate");
+        return;
+    }
+    let settled = false;
+    const done = (r) => {
+        if (settled || pickerBoot.disposed) return;
+        settled = true;
+        revealPickerNow(r);
+    };
+    if (waitImg && typeof bgImg.addEventListener === "function") {
+        bgImg.addEventListener("load", () => done("img-load"), { once: true });
+        bgImg.addEventListener("error", () => done("img-error"), { once: true });
+    } else if (waitVid && typeof bgVideo.addEventListener === "function") {
+        bgVideo.addEventListener("loadeddata", () => done("video-loadeddata"), { once: true });
+        bgVideo.addEventListener("canplay", () => done("video-canplay"), { once: true });
+        bgVideo.addEventListener("error", () => done("video-error"), { once: true });
+    }
+    if (typeof setTimeout === "function") {
+        pickerBoot.mediaTimer = setTimeout(() => done("media-timeout"), PICKER_MEDIA_WAIT_MS);
+        pickerBoot.fallbackTimer = setTimeout(() => done("timeout-fallback"), PICKER_BOOT_FALLBACK_MS);
+    } else {
+        done("sync-fallback");
+    }
+})();
 
 function refreshAll() {
     Promise.all([
@@ -2815,7 +3716,19 @@ function refreshAll() {
     });
 }
 
-refreshAll();
+let pickerDeferredRefreshTimer = null;
+const hasSyncPickerBootstrap = Boolean(
+    INITIAL_ACCOUNTS && Array.isArray(INITIAL_ACCOUNTS.accounts) && INITIAL_ACCOUNTS.accounts.length > 0 &&
+    (INITIAL_VIDEOS.length > 0 || resolvePickerBgMode() !== "wallpaper" || themeState.wallpaperEnabled === false)
+);
+if (hasSyncPickerBootstrap && typeof setTimeout === "function") {
+    pickerDeferredRefreshTimer = setTimeout(() => {
+        pickerDeferredRefreshTimer = null;
+        if (!pickerBoot.disposed) refreshAll();
+    }, 1200);
+} else {
+    refreshAll();
+}
 const pickerPeriodicRenderTimer = setInterval(() => { if (!document.hidden && !confirmDefaultIso) { if (isVisible && !editingId && !confirmDelId) render(); } }, 30000);
 
 // Custom tooltips in Picker view (replaces native OS title popups)
@@ -2824,7 +3737,9 @@ const pickerPeriodicRenderTimer = setInterval(() => { if (!document.hidden && !c
     tipEl.setAttribute("role", "tooltip");
     tipEl.style.cssText = [
         "position:fixed", "z-index:2147483647", "pointer-events:none", "contain:layout style",
-        "opacity:0", "transition:opacity 0.12s ease", "visibility:hidden",
+        "opacity:0", "transform:translate3d(0, 4px, 0) scale3d(0.97, 0.97, 1)",
+        "transition:opacity var(--agy-dur-fast, 130ms) cubic-bezier(0.16, 1, 0.3, 1), transform var(--agy-dur-fast, 130ms) cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear var(--agy-dur-fast, 130ms)",
+        "visibility:hidden",
         "padding:5px 9px", "max-width:min(320px,85vw)", "line-height:1.35",
         "border-radius:var(--agy-radius-sm,7px)",
         "background:var(--agy-surface-popover,rgba(var(--agy-tint-rgb,14,17,24),var(--agy-surface-modal-alpha,0.92)))",
@@ -2846,6 +3761,8 @@ const pickerPeriodicRenderTimer = setInterval(() => { if (!document.hidden && !c
         activeEl = null;
         tabTipShown = false;
         tipEl.style.opacity = "0";
+        tipEl.style.transform = "translate3d(0, 4px, 0) scale3d(0.97, 0.97, 1)";
+        tipEl.style.transition = "opacity var(--agy-dur-fast, 130ms) cubic-bezier(0.4, 0, 1, 1), transform var(--agy-dur-fast, 130ms) cubic-bezier(0.4, 0, 1, 1), visibility 0s linear var(--agy-dur-fast, 130ms)";
         tipEl.style.visibility = "hidden";
     };
     const showTipFor = (el) => {
@@ -2865,8 +3782,10 @@ const pickerPeriodicRenderTimer = setInterval(() => { if (!document.hidden && !c
         }
         tipEl.style.left = Math.round(left) + "px";
         tipEl.style.top = Math.round(top) + "px";
+        tipEl.style.transition = "opacity var(--agy-dur-fast, 130ms) cubic-bezier(0.16, 1, 0.3, 1), transform var(--agy-dur-fast, 130ms) cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0s";
         tipEl.style.visibility = "visible";
         tipEl.style.opacity = "1";
+        tipEl.style.transform = "translate3d(0, 0, 0) scale3d(1, 1, 1)";
     };
     window.__agyHandleTabTooltip = (msg) => {
         if (!msg || !msg.show || !msg.text || !isVisible || document.hidden) {
@@ -2961,16 +3880,68 @@ try {
             }
         } catch {}
     });
+    const applyPickerWallpaperMetrics = (m) => {
+        if (!m || !m.id || (currentVideoId && m.id !== currentVideoId)) return false;
+        let changed = false;
+        if (typeof m.adaptiveRgb === "string" && m.adaptiveRgb && themeState.adaptiveAccent && themeState.accentRgb !== m.adaptiveRgb) {
+            themeState.accentRgb = m.adaptiveRgb;
+            changed = true;
+        }
+        if (m.brightLuma !== null && m.brightLuma !== undefined && Number.isFinite(Number(m.brightLuma))) {
+            const bl = Math.max(0, Math.min(255, Math.round(Number(m.brightLuma))));
+            if (themeState.wallpaperBrightLuma !== bl) {
+                themeState.wallpaperBrightLuma = bl;
+                changed = true;
+            }
+        }
+        if (m.darkLuma !== null && m.darkLuma !== undefined && Number.isFinite(Number(m.darkLuma))) {
+            const dl = Math.max(0, Math.min(255, Math.round(Number(m.darkLuma))));
+            if (themeState.wallpaperDarkLuma !== dl) {
+                themeState.wallpaperDarkLuma = dl;
+                changed = true;
+            }
+        }
+        if (m.lumaBoost !== null && m.lumaBoost !== undefined && Number.isFinite(Number(m.lumaBoost))) {
+            const nextLb = Math.max(0, Math.min(0.92, Number(m.lumaBoost)));
+            if (Math.abs((themeState.lumaBoost || 0) - nextLb) > 0.002) {
+                themeState.lumaBoost = nextLb;
+                changed = true;
+            }
+        }
+        if (changed) {
+            lastConfigSig = computeShellConfigSig();
+            applySharedThemeVars();
+        }
+        return changed;
+    };
     es.addEventListener("config", (ev) => {
         try {
             const cfg = JSON.parse(ev.data);
+            const prevId = themeState.currentId;
             const prevSig = [themeState.lang, themeState.privacyMode, themeState.privacyHideStyle, themeState.privacyRevealMode, themeState.privacyHidePaths].join("|");
             hydrateTheme(cfg, null);
+            const wpIdChanged = Boolean(themeState.currentId && themeState.currentId !== prevId);
+            if (wpIdChanged) {
+                themeState.lumaBoost = 0;
+                themeState.wallpaperBrightLuma = null;
+                themeState.wallpaperDarkLuma = null;
+            }
             const nextCfgSig = computeShellConfigSig();
             if (nextCfgSig === lastConfigSig) return;
             lastConfigSig = nextCfgSig;
             applySharedThemeVars();
             applyWallpaper();
+            if (wpIdChanged && BASE_URL && typeof apiFetch === "function") {
+                const wantId = themeState.currentId;
+                apiFetch("/wallpaper/metrics?id=" + encodeURIComponent(wantId))
+                    .then((r) => (r && r.ok ? r.json() : null))
+                    .then((d) => {
+                        if (d && d.metrics && themeState.currentId === wantId) {
+                            applyPickerWallpaperMetrics(d.metrics);
+                        }
+                    })
+                    .catch(() => {});
+            }
             const nextSig = [themeState.lang, themeState.privacyMode, themeState.privacyHideStyle, themeState.privacyRevealMode, themeState.privacyHidePaths].join("|");
             if (nextSig !== prevSig) {
                 if (!isVisible || document.hidden || editingId || confirmDelId || confirmDefaultIso) deferredAccountsRender = true;
@@ -2991,6 +3962,24 @@ try {
             if (themeState.lang !== prevLang) {
                 if (!isVisible || document.hidden || editingId || confirmDelId || confirmDefaultIso) deferredAccountsRender = true;
                 else render();
+            }
+        } catch {}
+    });
+    es.addEventListener("wallpaper-metrics", (ev) => {
+        try {
+            const m = JSON.parse(ev.data);
+            applyPickerWallpaperMetrics(m);
+        } catch {}
+    });
+    es.addEventListener("video-proxy-ready", (ev) => {
+        try {
+            const payload = JSON.parse(ev.data);
+            if (!payload || !payload.id) return;
+            const match = videosList.find((v) => v && v.id === payload.id);
+            if (match) match.proxyBakedFilter = payload.bakedFilter || null;
+            if (payload.id === currentVideoId && resolvePickerBgMode() === "wallpaper") {
+                pickerActiveBakedFilter = payload.bakedFilter || null;
+                applyPickerVideoFilter(match || null);
             }
         } catch {}
     });
@@ -3044,7 +4033,10 @@ try {
                 pVol.volume = v;
                 pVol.muted = isMuted;
                 const dv = isMuted ? 0 : v;
-                if (pVol.fill && pVol.fill.style) pVol.fill.style.height = dv + "%";
+                if (pVol.fill && pVol.fill.style) {
+                    pVol.fill.style.height = "100%";
+                    pVol.fill.style.transform = "scaleY(" + (dv / 100).toFixed(3) + ")";
+                }
                 if (pVol.track && pVol.track.setAttribute) pVol.track.setAttribute("aria-valuenow", String(dv));
             };
             const pushVol = (vol, muted) => {
@@ -3059,12 +4051,30 @@ try {
                     }).catch(() => {});
                 }, 35);
             };
+            let popExitTimer = null;
             const setOpen = (open) => {
                 clearTimeout(pVol.closeTimer);
                 pVol.closeTimer = null;
+                if (popExitTimer) { clearTimeout(popExitTimer); popExitTimer = null; }
                 const next = Boolean(open);
                 const wasOpen = Boolean(pop.classList && pop.classList.contains("open"));
-                if (pop.classList) pop.classList.toggle("open", next);
+                if (pop.classList) {
+                    if (next) {
+                        pop.classList.remove("closing");
+                        pop.classList.add("open");
+                    } else {
+                        pop.classList.remove("open");
+                        if (wasOpen && !isPickerReducedMotion() && typeof setTimeout === "function") {
+                            pop.classList.add("closing");
+                            popExitTimer = setTimeout(() => {
+                                popExitTimer = null;
+                                pop.classList?.remove?.("closing");
+                            }, 150);
+                        } else {
+                            pop.classList.remove("closing");
+                        }
+                    }
+                }
                 if (wasOpen !== next) {
                     apiFetch("/media/ui", {
                         method: "POST",
@@ -3213,6 +4223,12 @@ try {
         } catch {}
     });
     window.addEventListener("pagehide", () => {
+        pickerBoot.disposed = true;
+        if (bannerCloseTimer) { clearTimeout(bannerCloseTimer); bannerCloseTimer = null; }
+        if (statsDrawerCloseTimer) { clearTimeout(statsDrawerCloseTimer); statsDrawerCloseTimer = null; }
+        if (pickerDeferredRefreshTimer) { clearTimeout(pickerDeferredRefreshTimer); pickerDeferredRefreshTimer = null; }
+        clearPickerBootTimers();
+        clearPickerVideoDetachTimer();
         clearInterval(pickerPeriodicRenderTimer);
         try { es.close(); } catch {}
     });

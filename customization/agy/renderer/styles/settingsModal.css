@@ -43,8 +43,8 @@
   --m-menu-bg: rgba(255, 255, 255, 0.99);
 }
 :host([data-agy-reduce-motion="1"]) * {
-  transition-duration: 0.001ms !important;
-  animation-duration: 0.001ms !important;
+  transition-duration: 0ms !important;
+  animation-duration: 0ms !important;
 }
 :host([data-agy-surface="light"]) .preview-card {
   background: var(--m-preview-grad);
@@ -92,25 +92,45 @@
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 [hidden] { display: none !important; }
+[hidden][data-agy-closing="1"] {
+  display: block !important;
+  pointer-events: none !important;
+}
+.glsl-modal-backdrop[hidden][data-agy-closing="1"],
+.reset-pop[hidden][data-agy-closing="1"],
+.info-banner[hidden][data-agy-closing="1"] {
+  display: flex !important;
+  pointer-events: none !important;
+}
 
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 2147483000;
   display: flex; align-items: center; justify-content: center;
-  background: var(--m-backdrop);
+  background: transparent;
   opacity: 1; visibility: hidden; pointer-events: none;
   transition: none;
 }
+.modal-backdrop::before {
+  content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background: var(--m-backdrop);
+}
 .modal-backdrop.no-blur { background: var(--m-backdrop); }
+.modal-backdrop.no-blur::before { display: none; }
 .modal-backdrop.open { opacity: 1; visibility: visible; pointer-events: auto; }
+.modal-backdrop.closing { opacity: 1; visibility: visible; pointer-events: none !important; }
+.modal-backdrop.open::before { animation: agyModalBackdropIn var(--agy-dur-modal, 190ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1)); }
+.modal-backdrop.closing::before { animation: agyModalBackdropOut var(--agy-dur-ui, 155ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards; }
+.modal-backdrop.no-blur.open { animation: agyModalBackdropIn var(--agy-dur-modal, 190ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1)); }
+.modal-backdrop.no-blur.closing { animation: agyModalBackdropOut var(--agy-dur-ui, 155ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards; }
 
 .panel {
-  position: relative;
+  position: relative; z-index: 1;
   width: min(940px, 92vw); height: min(690px, 86vh);
   display: grid; grid-template-columns: 232px 1fr;
   border-radius: calc(var(--agy-radius, 10px) + 6px);
   background: transparent;
-  border: 1px solid var(--m-border-strong);
-  box-shadow: var(--m-shadow);
+  border: none;
+  box-shadow: none;
   color: var(--m-fg);
   font-size: var(--agy-base-font-size, 14px);
 }
@@ -118,8 +138,22 @@
   content: ""; position: absolute; inset: 0; z-index: 0;
   border-radius: inherit; pointer-events: none;
   background: var(--m-panel-bg, var(--agy-surface-modal, rgba(12, 14, 20, 0.92)));
-  backdrop-filter: blur(var(--agy-panel-blur, 20px)) !important;
-  -webkit-backdrop-filter: blur(var(--agy-panel-blur, 20px)) !important;
+  border: 1px solid var(--m-border-strong);
+  box-shadow: var(--m-shadow);
+  backdrop-filter: blur(var(--m-panel-blur, var(--agy-panel-blur, 20px))) !important;
+  -webkit-backdrop-filter: blur(var(--m-panel-blur, var(--agy-panel-blur, 20px))) !important;
+}
+.modal-backdrop.open .panel::before {
+  animation: agyModalBackdropIn var(--agy-dur-modal, 195ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.modal-backdrop.open .panel > :is(.sidebar, .main) {
+  animation: agyModalPanelIn var(--agy-dur-modal, 205ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.modal-backdrop.closing .panel::before {
+  animation: agyModalBackdropOut var(--agy-dur-ui, 155ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards;
+}
+.modal-backdrop.closing .panel > :is(.sidebar, .main) {
+  animation: agyModalPanelOut var(--agy-dur-ui, 155ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards;
 }
 :host([data-agy-no-blur="1"]) .panel::before,
 :host([data-agy-blur-skip="1"]) .panel::before,
@@ -260,6 +294,12 @@
   box-shadow: 0 18px 46px rgba(0, 0, 0, 0.56);
   display: flex; flex-direction: column; gap: 10px;
 }
+.reset-pop:not([hidden]) {
+  animation: agyModalPopIn var(--agy-dur-ui, 155ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.reset-pop[hidden][data-agy-closing="1"] {
+  animation: agyModalPopOut var(--agy-dur-fast, 125ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards;
+}
 .reset-pop-title { font-size: 13px; font-weight: 700; color: var(--m-fg); }
 .reset-pop-sub { font-size: 11px; color: var(--m-fg-muted); margin-top: 2px; line-height: 1.35; }
 .reset-pop-actions { display: flex; flex-direction: column; gap: 6px; }
@@ -322,13 +362,21 @@
 .card-box:has(.cselect.open),
 .card-box:has(.reset-pop) { z-index: 80; }
 
-/* Instant zero-ping Progressive Disclosure Container */
+/* Smooth 60 FPS Progressive Disclosure Container */
 .dep-group { display: block; }
 .dep-group > .dep-inner {
   display: flex; flex-direction: column; gap: 12px;
 }
-.dep-group[data-collapsed="true"] {
+.dep-group[data-collapsed="true"]:not([data-agy-collapsing="1"]) {
   display: none !important;
+}
+.dep-group[data-agy-expanding="1"] > .dep-inner {
+  animation: agyModalPaneIn var(--agy-dur-ui, 155ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.dep-group[data-agy-collapsing="1"] {
+  display: block !important;
+  pointer-events: none !important;
+  animation: agyModalPaneOut var(--agy-dur-fast, 120ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards;
 }
 .dep-indent {
   border-left: 2px solid rgba(var(--agy-accent-rgb, 96, 165, 250), 0.34);
@@ -444,7 +492,15 @@
   border: 1px solid var(--m-border-strong); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.52);
   z-index: 40; display: none; flex-direction: column; gap: 10px;
 }
-.popover.open { display: flex; }
+.popover.open {
+  display: flex;
+  animation: agyModalPopIn var(--agy-dur-ui, 155ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.popover.closing {
+  display: flex;
+  pointer-events: none !important;
+  animation: agyModalPopOut var(--agy-dur-fast, 125ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards;
+}
 .pop-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--m-fg-muted); }
 .pop-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .pop-lbl { font-size: 12.5px; color: var(--m-fg-sec); }
@@ -495,7 +551,15 @@
   border-radius: var(--agy-radius-sm, 8px); background: var(--m-listbox-bg);
   border: 1px dashed var(--m-border-strong);
 }
-.hidden-drawer.open { display: flex; }
+.hidden-drawer.open {
+  display: flex;
+  animation: agyModalPaneIn var(--agy-dur-ui, 160ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.hidden-drawer.closing {
+  display: flex;
+  pointer-events: none !important;
+  animation: agyModalPaneOut var(--agy-dur-fast, 125ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards;
+}
 .hidden-drawer-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--m-fg-sec); }
 .hidden-list { display: flex; flex-direction: column; gap: 4px; max-height: 140px; overflow-y: auto; }
 .hid-item {
@@ -546,14 +610,14 @@ input[type=range]::-webkit-slider-thumb:hover { transform: scale(1.12); }
   border-radius: calc(var(--agy-radius, 10px) * 0.62);
   background: var(--m-subtle-strong);
   border: 1px solid var(--m-border); cursor: pointer;
-  transition: background-color .14s, border-color .14s, border-radius .14s;
+  transition: background-color .14s, border-color .14s;
 }
 .switch::after {
   content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
   border-radius: calc(var(--agy-radius, 10px) * 0.45);
   background: var(--m-slider-thumb-bg);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
-  transition: transform .14s cubic-bezier(.22, 1, .36, 1), border-radius .14s;
+  transition: transform .15s var(--agy-ease-swap, cubic-bezier(.22, 1, .36, 1));
 }
 .switch.on {
   background: rgba(var(--agy-accent-rgb, 96, 165, 250), 0.78);
@@ -568,7 +632,7 @@ input[type=range]::-webkit-slider-thumb:hover { transform: scale(1.12); }
   width: 26px; height: 26px;
   border-radius: calc(var(--agy-radius, 10px) * 1.4);
   border: 2px solid transparent;
-  cursor: pointer; transition: transform .1s, border-color .12s, box-shadow .12s;
+  cursor: pointer; transition: transform .1s, border-color .12s;
 }
 .swatch:hover { transform: scale(1.12); }
 .swatch.active {
@@ -600,7 +664,15 @@ input[type=range]::-webkit-slider-thumb:hover { transform: scale(1.12); }
   border: 1px solid var(--m-border-strong);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
 }
-.cpicker-pop.open { display: flex; }
+.cpicker-pop.open {
+  display: flex;
+  animation: agyModalPaneIn var(--agy-dur-ui, 160ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.cpicker-pop.closing {
+  display: flex;
+  pointer-events: none !important;
+  animation: agyModalPaneOut var(--agy-dur-fast, 125ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards;
+}
 .cp-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--m-fg-sec); }
 .cp-sv {
   position: relative; width: 100%; height: 130px;
@@ -655,7 +727,7 @@ input[type=range]::-webkit-slider-thumb:hover { transform: scale(1.12); }
 .cselect-btn svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2; opacity: 0.7; flex-shrink: 0; }
 .cselect.open { z-index: 210; }
 .cselect-menu {
-  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 220; isolation: isolate;
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 220;
   border-radius: var(--agy-radius, 10px);
   background: var(--m-menu-bg, var(--agy-surface-dropdown, var(--m-popover-bg))) !important;
   backdrop-filter: blur(var(--agy-panel-blur, 20px)) !important;
@@ -668,6 +740,21 @@ input[type=range]::-webkit-slider-thumb:hover { transform: scale(1.12); }
 .cselect-menu.flip-up {
   top: auto;
   bottom: calc(100% + 4px);
+}
+.cselect-menu.open {
+  display: flex;
+  animation: agyModalPopIn var(--agy-dur-ui, 145ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.cselect-menu.flip-up.open {
+  animation: agyModalPopUpIn var(--agy-dur-ui, 145ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.cselect-menu.closing {
+  display: flex;
+  pointer-events: none !important;
+  animation: agyModalPopOut var(--agy-dur-fast, 120ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards;
+}
+.cselect-menu.flip-up.closing {
+  animation: agyModalPopUpOut var(--agy-dur-fast, 120ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards;
 }
 :host([data-agy-surface="light"]) .cselect-menu {
   box-shadow: 0 16px 38px rgba(15, 23, 42, 0.20), 0 0 0 1px rgba(15, 23, 42, 0.08);
@@ -777,6 +864,12 @@ kbd {
   border: 1px solid var(--m-border-strong); color: var(--m-fg);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
+.io-toast:not([hidden]) {
+  animation: agyModalPaneIn var(--agy-dur-ui, 160ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.io-toast[hidden][data-agy-closing="1"] {
+  animation: agyModalPaneOut var(--agy-dur-fast, 130ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards;
+}
 .io-toast.ok { border-color: rgba(52, 211, 153, 0.55); color: var(--m-ok-fg); }
 .io-toast.warn { border-color: rgba(251, 191, 36, 0.55); color: var(--m-warn-fg); }
 
@@ -799,6 +892,12 @@ kbd {
   border: 1px solid var(--m-border-strong);
   box-shadow: 0 16px 42px rgba(0, 0, 0, 0.55);
   color: var(--m-fg); overflow: hidden;
+}
+.dev-dock:not([hidden]) {
+  animation: agyModalPopUpIn var(--agy-dur-ui, 165ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.dev-dock[hidden][data-agy-closing="1"] {
+  animation: agyModalPopUpOut var(--agy-dur-fast, 130ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards;
 }
 .dev-dock-head {
   display: flex; align-items: center; justify-content: space-between;
@@ -884,11 +983,22 @@ kbd {
   -webkit-backdrop-filter: none;
   display: flex; align-items: center; justify-content: center; padding: 20px;
 }
-.glsl-modal-backdrop[hidden] { display: none !important; pointer-events: none !important; }
+.glsl-modal-backdrop[hidden]:not([data-agy-closing="1"]) { display: none !important; pointer-events: none !important; }
+.glsl-modal-backdrop:not([hidden]) {
+  animation: agyModalBackdropIn var(--agy-dur-modal, 180ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.glsl-modal-backdrop:not([hidden]) .glsl-modal-box {
+  animation: agyModalPanelIn var(--agy-dur-modal, 195ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.glsl-modal-backdrop[hidden][data-agy-closing="1"] {
+  animation: agyModalBackdropOut var(--agy-dur-ui, 145ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards;
+}
+.glsl-modal-backdrop[hidden][data-agy-closing="1"] .glsl-modal-box {
+  animation: agyModalPanelOut var(--agy-dur-ui, 145ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards;
+}
 .glsl-modal-box {
   width: min(720px, 92vw); max-height: 86vh; display: flex; flex-direction: column; gap: 10px; padding: 18px;
   border-radius: calc(var(--agy-radius, 12px) + 2px);
-  isolation: isolate;
   background: var(--m-menu-bg, var(--m-popover-bg, rgba(14, 17, 26, 0.99)));
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -925,3 +1035,79 @@ kbd {
   border: 1px solid var(--m-border-strong); color: var(--m-fg-muted); flex-shrink: 0;
 }
 .preset-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+/* ===== 60 FPS Compositor-Only Settings Modal Entrance & Micro-Interactions ===== */
+@keyframes agyModalBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes agyModalBackdropOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes agyModalPanelIn {
+  from { opacity: 0; transform: translate3d(0, 10px, 0) scale3d(0.976, 0.976, 1); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes agyModalPanelOut {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+  to { opacity: 0; transform: translate3d(0, 8px, 0) scale3d(0.978, 0.978, 1); }
+}
+@keyframes agyModalPaneIn {
+  from { opacity: 0; transform: translate3d(0, 6px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes agyModalPaneOut {
+  from { opacity: 1; transform: translate3d(0, 0, 0); }
+  to { opacity: 0; transform: translate3d(0, 4px, 0); }
+}
+@keyframes agyModalPopIn {
+  from { opacity: 0; transform: translate3d(0, -6px, 0) scale3d(0.97, 0.97, 1); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes agyModalPopOut {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+  to { opacity: 0; transform: translate3d(0, -4px, 0) scale3d(0.97, 0.97, 1); }
+}
+@keyframes agyModalPopUpIn {
+  from { opacity: 0; transform: translate3d(0, 6px, 0) scale3d(0.97, 0.97, 1); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes agyModalPopUpOut {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+  to { opacity: 0; transform: translate3d(0, 4px, 0) scale3d(0.97, 0.97, 1); }
+}
+/* Avoid transform/opacity fill-mode Backdrop Roots on .modal-backdrop, .panel, and frosted popovers/menus */
+:host(:not([data-agy-reduce-motion="1"])) .modal-backdrop.open .panel > .sidebar .nav-item,
+:host(:not([data-agy-reduce-motion="1"])) .pane.active {
+  animation: agyModalPaneIn var(--agy-dur-ui, 155ms) var(--agy-ease-swap, cubic-bezier(0.22, 1, 0.36, 1));
+}
+:host(:not([data-agy-reduce-motion="1"])) .panel-head-left.agy-head-swap {
+  animation: agyModalPaneIn var(--agy-dur-ui, 145ms) var(--agy-ease-swap, cubic-bezier(0.22, 1, 0.36, 1));
+}
+:host(:not([data-agy-reduce-motion="1"])) :is(.nav-item, .btn-outline, .btn-primary, .btn-inline, .btn-close, .segmented button, .preset-item, .ctrl-btn, .ftab, .cselect-btn, .cselect-opt, .color-btn, .wp-item, .swatch) {
+  transition: transform 80ms cubic-bezier(0.16, 1, 0.3, 1), background-color 90ms ease, border-color 90ms ease, color 90ms ease, opacity 90ms ease;
+}
+:host(:not([data-agy-reduce-motion="1"])) :is(.nav-item, .btn-outline, .btn-primary, .btn-inline, .btn-close, .segmented button, .ctrl-btn, .ftab, .cselect-btn):active {
+  transform: scale3d(0.96, 0.96, 1);
+}
+:host(:not([data-agy-reduce-motion="1"])) .swatch:hover {
+  transform: scale3d(1.10, 1.10, 1);
+}
+:host(:not([data-agy-reduce-motion="1"])) .swatch:active {
+  transform: scale3d(0.94, 0.94, 1);
+}
+:host([data-agy-reduce-motion="1"]) *,
+:host([data-agy-reduce-motion="1"]) *::before,
+:host([data-agy-reduce-motion="1"]) *::after {
+  animation: none !important;
+  transition: none !important;
+  will-change: auto !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    will-change: auto !important;
+  }
+}

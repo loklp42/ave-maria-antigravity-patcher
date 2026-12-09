@@ -1681,6 +1681,83 @@ pub fn fetch_https_json_with_timeout(
     Err("offline_or_request_failed".to_string())
 }
 
+pub fn download_https_file_with_timeout(
+    url: &str,
+    dest: &Path,
+    user_agent: &str,
+    timeout_secs: u64,
+) -> Result<u64, String> {
+    if !url.starts_with("https://") {
+        return Err("Only HTTPS URLs are permitted".to_string());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create download dir: {e}"))?;
+    }
+    let timeout_str = timeout_secs.clamp(15, 300).to_string();
+    let dest_str = dest.to_string_lossy().to_string();
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "--proto",
+        "=https",
+        "--tlsv1.2",
+        "--max-time",
+        &timeout_str,
+        "--connect-timeout",
+        "15",
+        "--max-filesize",
+        "262144000",
+        "-fsSL",
+        "-H",
+        &format!("User-Agent: {user_agent}"),
+        "-o",
+        &dest_str,
+        url,
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            if let Ok(meta) = fs::metadata(dest) {
+                if meta.len() > 0 {
+                    return Ok(meta.len());
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let ps_cmd = format!(
+            "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+             $ProgressPreference = 'SilentlyContinue'; \
+             Invoke-WebRequest -Uri '{}' -Headers @{{'User-Agent'='{}'}} -OutFile '{}' -TimeoutSec {}",
+            url.replace('\'', "''"),
+            user_agent.replace('\'', "''"),
+            dest_str.replace('\'', "''"),
+            timeout_secs.clamp(15, 300)
+        );
+        if let Ok(out) = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if out.status.success() {
+                if let Ok(meta) = fs::metadata(dest) {
+                    if meta.len() > 0 {
+                        return Ok(meta.len());
+                    }
+                }
+            }
+        }
+    }
+    Err("download_failed".to_string())
+}
+
 #[derive(serde::Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeHint {

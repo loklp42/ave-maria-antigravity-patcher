@@ -65,6 +65,8 @@ const themeState = {
     adaptiveAccent: true,
     autoContrast: true,
     lumaBoost: 0,
+    wallpaperBrightLuma: null,
+    wallpaperDarkLuma: null,
     panelAlpha: 0.68,
     panelBlurPx: 20,
     dim: 0.36,
@@ -76,8 +78,9 @@ const themeState = {
     fontSizePx: 14,
     radiusPx: 10,
     uiFontChoice: "system",
-    reduceBackdropBlur: true,
+    reduceBackdropBlur: false,
     reduceMotion: false,
+    pauseVideoOnBlur: true,
     privacyMode: false,
     privacyRevealMode: "modifier",
     privacyHideStyle: "blur",
@@ -228,11 +231,34 @@ if (typeof window.addEventListener === "function") {
         }
         syncModHeld(Boolean(e && e.detail && e.detail.held));
     });
+    let shellHostFocused = typeof window !== "undefined" && window.__agyHostFocusSync ? (window.__agyHostWindowFocused !== false) : true;
+    const syncShellBlurAttr = (focused) => {
+        shellHostFocused = Boolean(focused);
+        if (typeof document !== "undefined" && document.documentElement && document.documentElement.dataset) {
+            const val = shellHostFocused ? "0" : "1";
+            if (typeof shellDataCache !== "undefined") setShellData(document.documentElement.dataset, "agyWindowBlurred", val);
+            else document.documentElement.dataset.agyWindowBlurred = val;
+        }
+    };
+    window.__agySyncShellBlurAttr = syncShellBlurAttr;
+    if (typeof document !== "undefined" && document.documentElement && document.documentElement.dataset) {
+        document.documentElement.dataset.agyWindowBlurred = shellHostFocused ? "0" : "1";
+    }
     window.addEventListener("agy-host-focus", (e) => {
-        if (e && e.detail && e.detail.focused === false) syncModHeld(false);
+        const focused = Boolean(e && e.detail && e.detail.focused);
+        if (e && e.detail && e.detail.source === "host") {
+            window.__agyHostFocusSync = true;
+            window.__agyHostWindowFocused = focused;
+        }
+        syncShellBlurAttr(focused);
+        if (!focused) syncModHeld(false);
     });
     window.addEventListener("blur", () => {
         if (!window.__agyHostModSync || window.__agyHostWindowFocused !== true) syncModHeld(false);
+        if (!window.__agyHostFocusSync) syncShellBlurAttr(false);
+    });
+    window.addEventListener("focus", () => {
+        if (!window.__agyHostFocusSync) syncShellBlurAttr(true);
     });
     if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
         document.addEventListener("visibilitychange", () => {
@@ -277,7 +303,7 @@ function hydrateTheme(cfg, extras) {
         if (cfg.lang === "en" || cfg.lang === "ru") themeState.lang = cfg.lang;
         if (cfg.themeMode === "dark" || cfg.themeMode === "light" || cfg.themeMode === "system") themeState.themeMode = cfg.themeMode;
         if (cfg.uiContrast === "default" || cfg.uiContrast === "high") themeState.uiContrast = cfg.uiContrast;
-        for (const bk of ["darkUseCustomBg", "darkUseCustomText", "lightUseCustomBg", "lightUseCustomText", "reduceBackdropBlur", "reduceMotion", "adaptiveAccent", "autoContrast", "privacyMode", "privacyHidePaths"]) {
+        for (const bk of ["darkUseCustomBg", "darkUseCustomText", "lightUseCustomBg", "lightUseCustomText", "reduceBackdropBlur", "reduceMotion", "pauseVideoOnBlur", "adaptiveAccent", "autoContrast", "privacyMode", "privacyHidePaths"]) {
             if (typeof cfg[bk] === "boolean") themeState[bk] = cfg[bk];
         }
         if (cfg.privacyRevealMode === "never" || cfg.privacyRevealMode === "modifier" || cfg.privacyRevealMode === "hover") {
@@ -398,6 +424,18 @@ function applySharedThemeVars() {
         ? themeState.bgMode
         : (themeState.wallpaperEnabled === false ? "solid" : "wallpaper");
     const plainBg = resolvedBgMode === "solid";
+    let effectiveLumaBoost = 0;
+    if (resolvedBgMode === "wallpaper" && themeState.autoContrast !== false) {
+        const hasDark = themeState.wallpaperDarkLuma !== null && Number.isFinite(Number(themeState.wallpaperDarkLuma));
+        const hasBright = themeState.wallpaperBrightLuma !== null && Number.isFinite(Number(themeState.wallpaperBrightLuma));
+        if (effMode === "light" && hasDark && typeof getContrastBoost === "function") {
+            effectiveLumaBoost = getContrastBoost(255 - Number(themeState.wallpaperDarkLuma), themeState.dim);
+        } else if (effMode !== "light" && hasBright && typeof getContrastBoost === "function") {
+            effectiveLumaBoost = getContrastBoost(Number(themeState.wallpaperBrightLuma), themeState.dim);
+        } else if (Number.isFinite(Number(themeState.lumaBoost))) {
+            effectiveLumaBoost = Math.max(0, Math.min(0.92, Number(themeState.lumaBoost)));
+        }
+    }
     const useWallpaperAccent = resolvedBgMode === "wallpaper" && themeState.adaptiveAccent && themeState.accentRgb;
     const accentRgb = useWallpaperAccent
         ? themeState.accentRgb
@@ -421,7 +459,7 @@ function applySharedThemeVars() {
         customTextHex: textHex,
         useCustomBg: useBg,
         dim: plainBg ? 0 : themeState.dim,
-        lumaBoost: plainBg ? 0 : (themeState.lumaBoost || 0),
+        lumaBoost: effectiveLumaBoost,
     });
     const layers = tok.layers;
     const r = Math.round(themeState.radiusPx);
@@ -458,6 +496,15 @@ function applySharedThemeVars() {
     setShellVar(rs, "--agy-base-font-size", "14px");
     setShellVar(rs, "--agy-radius", r + "px");
     setShellVar(rs, "--agy-radius-sm", rSm + "px");
+    const sysReduced = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)")?.matches;
+    const motionZero = Boolean(themeState.reduceMotion || sysReduced);
+    setShellVar(rs, "--agy-ease-out", "cubic-bezier(0.16, 1, 0.3, 1)");
+    setShellVar(rs, "--agy-ease-in", "cubic-bezier(0.4, 0, 1, 1)");
+    setShellVar(rs, "--agy-ease-swap", "cubic-bezier(0.22, 1, 0.36, 1)");
+    setShellVar(rs, "--agy-dur-fast", motionZero ? "0ms" : "130ms");
+    setShellVar(rs, "--agy-dur-ui", motionZero ? "0ms" : "170ms");
+    setShellVar(rs, "--agy-dur-modal", motionZero ? "0ms" : "220ms");
+    setShellVar(rs, "--agy-dur-enter", motionZero ? "0ms" : "260ms");
     setShellVar(rs, "--agy-panel-alpha", String(layers.panelAlpha));
     setShellVar(rs, "--agy-panel-blur", (blurSkip ? 0 : panelBlur) + "px");
     setShellVar(rs, "--agy-surface-base-alpha", layers.baseAlpha.toFixed(3));
@@ -547,7 +594,8 @@ function computeShellConfigSig() {
         themeState.darkUseCustomText ? 1 : 0, themeState.darkCustomTextHex, themeState.darkCustomAccentHex,
         themeState.lightUseCustomBg ? 1 : 0, themeState.lightCustomBgHex,
         themeState.lightUseCustomText ? 1 : 0, themeState.lightCustomTextHex, themeState.lightCustomAccentHex,
-        themeState.accentRgb, themeState.tintRgb, themeState.adaptiveAccent ? 1 : 0,
+        themeState.accentRgb, themeState.tintRgb, themeState.adaptiveAccent ? 1 : 0, themeState.autoContrast ? 1 : 0,
+        themeState.lumaBoost, themeState.wallpaperBrightLuma ?? "", themeState.wallpaperDarkLuma ?? "",
         themeState.panelAlpha, themeState.panelBlurPx, themeState.dim,
         themeState.videoBlur, themeState.videoSat, themeState.videoContrast, themeState.videoFit,
         themeState.fontSizePx, themeState.radiusPx, themeState.uiFontChoice,

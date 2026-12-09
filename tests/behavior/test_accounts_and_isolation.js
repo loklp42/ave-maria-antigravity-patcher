@@ -1699,7 +1699,7 @@ async function run() {
 
                 const lsSrc = applyHostHooks("dist/languageServer.js") + "\n" + fs.readFileSync(path.join(ROOT, "customization/agy/host/lsPool.js"), "utf8");
                 assert(lsSrc.includes("isDefaultProfileIsolated"), "lsPool.js must support isolated default LS launch");
-                assert(lsSrc.includes("await proxyForwarding.resolveExternalProxy({ force: true })"), "LS startup must discover external OS / port proxy");
+                assert(lsSrc.includes("await proxyForwarding.resolveExternalProxy(") && !lsSrc.includes("resolveExternalProxy({ force: true })"), "LS startup must discover external OS / port proxy without forcing warm cache flush");
                 assert(lsSrc.includes("proxy: launchProxy"), "isolated LS runner must receive the resolved proxy snapshot");
                 assert(lsSrc.includes("!useWinIsolation && launchProxy"), "native & non-Windows LS must also receive external proxy routing");
                 assert(lsSrc.includes("proxyForwarding.applyProxyEnv(env, launchProxy)"), "native default LS must export proxy variables to the Go server");
@@ -3675,6 +3675,1845 @@ async function run() {
                 assert(wiSrc47.includes('if ($inPending.Contains("__AGY_STOP__"))'), "winIsolation.js runner must still honor __AGY_STOP__ control signal");
                 assert(wiSrc47.includes("if ($bytesRead -le 0)"), "winIsolation.js runner must terminate child tree on stdin EOF");
             }
+            {
+                console.log("[48/48] Testing opaque WebContentsView, hidden curtainView, dynamic backgroundThrottling & delayed hidden VRAM view detach...");
+                const tmPath48 = path.join(ROOT, "customization/agy/services/tabManager.js");
+                const winReg48 = require(path.join(ROOT, "customization/agy/host/windowRegistry.js"));
+                const prevLoad48 = Module._load;
+                const views48 = [];
+                let nextWcId48 = 9100;
+                const origSetTimeout48 = global.setTimeout;
+                const origClearTimeout48 = global.clearTimeout;
+                const scheduled48 = [];
+                let nextFakeTid48 = 1;
+
+                class MockWcv48 {
+                    constructor(opts) {
+                        const myId = ++nextWcId48;
+                        this.opts = opts || {};
+                        this.visible = true;
+                        this.bgColor = "";
+                        this.bounds = null;
+                        this.throttlingHistory = [];
+                        this.webContents = {
+                            id: myId,
+                            _destroyed: false,
+                            isDestroyed() { return this._destroyed; },
+                            destroy() { this._destroyed = true; },
+                            on() {}, once() {}, off() {},
+                            setMaxListeners() {},
+                            focus() {},
+                            getURL: () => "https://127.0.0.1:55488/",
+                            loadURL: async () => {},
+                            send() {},
+                            executeJavaScript: async () => {},
+                            setWindowOpenHandler() {},
+                            setBackgroundThrottling: (v) => { this.throttlingHistory.push(Boolean(v)); },
+                            session: { setProxy: async () => {}, on() {}, webRequest: { onHeadersReceived() {}, onBeforeRequest() {} } },
+                        };
+                        views48.push(this);
+                    }
+                    setVisible(v) { this.visible = Boolean(v); }
+                    setBounds(b) { this.bounds = b; }
+                    setBackgroundColor(c) { this.bgColor = c; }
+                }
+                class MockBaseWin48 extends EventEmitter {
+                    constructor() {
+                        super();
+                        const children = [];
+                        const counters = { addCalls: 0, removeCalls: 0 };
+                        this._childOps = counters;
+                        this.contentView = {
+                            children,
+                            addChildView(v, idx) {
+                                counters.addCalls += 1;
+                                const existing = children.indexOf(v);
+                                if (existing >= 0) children.splice(existing, 1);
+                                if (typeof idx === "number" && idx >= 0 && idx <= children.length) children.splice(idx, 0, v);
+                                else children.push(v);
+                            },
+                            removeChildView(v) {
+                                counters.removeCalls += 1;
+                                const i = children.indexOf(v);
+                                if (i >= 0) children.splice(i, 1);
+                            },
+                            setBounds() {},
+                        };
+                    }
+                    isDestroyed() { return false; }
+                    isMinimized() { return false; }
+                    isMaximized() { return false; }
+                    isFullScreen() { return false; }
+                    isVisible() { return true; }
+                    isFocused() { return true; }
+                    show() {} focus() {} close() {} destroy() {}
+                    setTitle() {} setBackgroundColor() {} setTitleBarOverlay() {}
+                    setMenuBarVisibility() {} setAutoHideMenuBar() {}
+                    setMaximizable() {} setMinimizable() {}
+                    getContentSize() { return [1920, 1080]; }
+                    getContentBounds() { return { x: 0, y: 0, width: 1920, height: 1080 }; }
+                    getBounds() { return { width: 1920, height: 1080 }; }
+                    setBounds() {}
+                }
+                Module._load = function (request, parent, isMain) {
+                    if (request === "electron") {
+                        return {
+                            BaseWindow: MockBaseWin48,
+                            WebContentsView: MockWcv48,
+                            app: { getName: () => "Antigravity", getPath: () => os.tmpdir(), getAppPath: () => ROOT, isPackaged: false, on() {}, whenReady: async () => {}, quit() {} },
+                            ipcMain: { handle() {}, on() {}, removeHandler() {} },
+                            nativeTheme: { shouldUseDarkColors: true, themeSource: "dark", on() {} },
+                            screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1920, height: 1080 } }) },
+                            Menu: { buildFromTemplate: () => ({}), setApplicationMenu() {} },
+                            session: {
+                                defaultSession: { setProxy: async () => {}, on() {}, webRequest: { onHeadersReceived() {}, onBeforeRequest() {} } },
+                                fromPartition: () => ({ setProxy: async () => {}, on() {}, webRequest: { onHeadersReceived() {}, onBeforeRequest() {} } }),
+                            },
+                            globalShortcut: { register: () => true, unregister() {}, unregisterAll() {}, isRegistered: () => false },
+                            desktopCapturer: null,
+                        };
+                    }
+                    return prevLoad48.apply(this, arguments);
+                };
+                global.setTimeout = (fn, ms, ...args) => {
+                    if (ms === 15000) {
+                        const entry = { id: nextFakeTid48++, fn: () => fn(...args), ms, cleared: false };
+                        scheduled48.push(entry);
+                        return { _fake48: entry.id, unref() {} };
+                    }
+                    return origSetTimeout48(fn, ms, ...args);
+                };
+                global.clearTimeout = (handle) => {
+                    if (handle && typeof handle === "object" && handle._fake48) {
+                        const item = scheduled48.find((x) => x.id === handle._fake48);
+                        if (item) item.cleared = true;
+                        return;
+                    }
+                    return origClearTimeout48(handle);
+                };
+                delete require.cache[tmPath48];
+                const tm48 = require(tmPath48);
+                try {
+                    let curThemeColor48 = "#0c0e14";
+                    tm48.setHostDeps({
+                        accounts: {
+                            getAccountsSnapshot: () => ({ accounts: [] }),
+                            getRawAccountById: (id) => ({ id, isolationMode: "legacy", isolationReady: true, partition: "persist:agy_acc_" + id }),
+                            getAccountById: (id) => ({ id, isolationMode: "legacy", isolationReady: true, partition: "persist:agy_acc_" + id }),
+                            repairAccountIsolation: async () => ({ ok: true }),
+                            loadRawAccounts: () => [{ id: "default" }, { id: "a1" }, { id: "a2" }],
+                            loadAccounts: () => [],
+                            updateRuntimeState() {}, emitAccountsChanged() {}, recordUsageEvent() {},
+                        },
+                        paths: { getUserDataDir: () => os.tmpdir(), isDefaultProfileIsolated: () => false, resolveAccountPaths: () => ({ userDataDir: os.tmpdir(), lsStateDir: os.tmpdir() }) },
+                        constants: { URL_MAIN: "http://127.0.0.1:0", WINDOW_ORIGIN: "https://127.0.0.1", DEFAULT_TITLE: "Antigravity" },
+                        windowState: { MIN_WINDOW_WIDTH: 800, MIN_WINDOW_HEIGHT: 600, resolveInitialWindowState: () => ({ width: 1920, height: 1080 }), trackWindowState() {} },
+                        utils: {
+                            isMacOS: () => false, isWindows: () => true, getLocalHubWindows: () => [], getAllHubWebContents: () => [],
+                            getHubCurtainColor: () => curThemeColor48, buildHubCurtainDataUrl: () => "data:text/html,",
+                            registerTabHostWindow() {}, registerWindowWebContents() {}, unregisterWindowWebContents() {}, registerAccountTabWebContents() {},
+                            setActiveHubViewForWindow() {}, clearActiveHubViewForWindow() {}, setTabBarHeightForWindow() {}, setShowQuitConfirmation() {},
+                            setHubSurfaceTransparent() {}, isHubSurfaceTransparent: () => false,
+                            buildAppUrl: () => "https://127.0.0.1:55488/", createMenu: () => ({}),
+                        },
+                        authBootstrap: { mintBootstrapTokenForInstance: async () => "btok48", withBootstrapTokenFragment: (u) => u, redactUrlTokens: (u) => u, buildBootstrapEntryUrl: (u) => u, buildAuthenticatedWindowUrl: (u) => u, buildLsRestartWindowUrl: (u) => u },
+                        customScheme: { registerCustomSchemeHandlersForSession() {} },
+                        externalUrl: { isSameOrigin: () => true, openExternalSafely: async () => {} },
+                        debugConsole: { isDebugConsoleEnabled: () => false },
+                        keybindings: { registerKeybindings() {} },
+                        previewViewers: { registerPreviewViewer() {} },
+                        wsl: { getActiveWslDistro: () => "" },
+                        mainActuator: { startMainActuatorClient() {}, stopMainActuatorClient() {} },
+                        wallpaperEngine: { readAppearanceConfig: () => ({ themeMode: curThemeColor48 === "#fafbfe" ? "light" : "dark" }), ensureLocalServer() {}, getLocalServerPort: () => 12345, getLocalServerToken: () => "tok48", attachWallpaperCspToSession() {}, injectWallpaperUi() {}, broadcastSseEvent() {} },
+                        languageServer: { setupLocalCertTrustForSession() {}, setActiveProfileServer() {}, clearActiveProfileServer() {}, ensureProfileServer: async () => ({ port: 55488, csrf: "c48" }), stopProfileServer: async () => ({ ok: true }) },
+                        proxyForwarding: { resolveExternalProxy: async () => null },
+                    });
+
+                    const win48 = await tm48.createMainTabWindow(null);
+                    const curtain48 = views48[0];
+                    const picker48 = views48[1];
+                    assert.strictEqual(curtain48.visible, false, "Curtain view must be hidden when opaque Picker is active");
+
+                    await tm48.openOrActivateAccount("a1", { activate: true });
+                    await tm48.openOrActivateAccount("a2", { activate: false });
+                    const tabA1 = views48.find((v) => v.webContents === tm48.getTabWebContents("a1"));
+                    const tabA2 = views48.find((v) => v.webContents === tm48.getTabWebContents("a2"));
+                    assert(tabA1 && tabA2, "Both a1 and a2 views must be created");
+                    assert.strictEqual(tabA1.bgColor, "#0c0e14", "Account tab must initialize opaque curtainColor instead of transparent #00000000");
+                    assert.strictEqual(tabA2.opts.webPreferences.backgroundThrottling, true, "Background-restored tab must start with backgroundThrottling: true");
+                    assert(win48.contentView.children.includes(tabA2), "Cold background-restored tab a2 must attach once stably behind active view so later switches trigger 0 DWM SwapChain rebuilds");
+                    assert.strictEqual(tabA2.visible, false, "Cold background-restored tab a2 (activate: false) must remain hidden (visible: false)");
+                    assert.strictEqual(tabA1.throttlingHistory.slice(-1)[0], false, "Active tab must disable background throttling");
+                    assert.strictEqual(picker48.throttlingHistory.slice(-1)[0], true, "Hidden picker must enable background throttling");
+                    assert.strictEqual(curtain48.visible, false, "Curtain view must stay hidden when opaque account tab has no browser hole");
+
+                    const addCallsAfterBoot = win48._childOps.addCalls;
+                    const removeCallsAfterBoot = win48._childOps.removeCalls;
+
+                    // Fire delayed timers -> zero removeChildView calls for live tabs/Picker (no DWM black frames on re-switch)
+                    for (const item of scheduled48.slice()) {
+                        if (!item.cleared) item.fn();
+                    }
+                    assert.strictEqual(win48._childOps.removeCalls, removeCallsAfterBoot, "Delayed maintenance timer must NEVER removeChildView on live background tabs or Picker");
+                    assert(win48.contentView.children.includes(tabA1), "Active tab a1 must stay attached to contentView");
+                    assert(win48.contentView.children.includes(tabA2), "Hidden tab a2 must remain attached in contentView with visible:false + backgroundThrottling:true");
+                    assert(win48.contentView.children.includes(picker48), "Hidden Picker must remain attached in contentView with visible:false + backgroundThrottling:true");
+                    assert.strictEqual(tabA2.visible, false, "Hidden tab a2 must stay visible:false after timer");
+                    assert.strictEqual(picker48.visible, false, "Hidden Picker must stay visible:false after timer");
+
+                    // Switching to background tab a2 or Picker raises via setVisible(true) + zero addChildView/removeChildView calls
+                    await tm48.activateTabView("a2");
+                    assert.strictEqual(win48._childOps.addCalls, addCallsAfterBoot, "Activating attached tab a2 must perform 0 addChildView calls");
+                    assert.strictEqual(win48._childOps.removeCalls, removeCallsAfterBoot, "Activating attached tab a2 must perform 0 removeChildView calls");
+                    assert.strictEqual(tabA2.visible, true, "Activated tab a2 must become visible");
+                    assert.strictEqual(tabA2.throttlingHistory.slice(-1)[0], false, "Activated tab a2 must unthrottle");
+                    assert.strictEqual(tabA1.throttlingHistory.slice(-1)[0], true, "Previously active tab a1 must enable throttling");
+
+                    // Closing a closed tab still detaches and destroys it
+                    await tm48.closeAccountTab("a1");
+                    assert(!win48.contentView.children.includes(tabA1), "Closing account tab a1 must removeChildView from contentView");
+                    assert.strictEqual(tabA1.webContents.isDestroyed(), true, "Closing account tab a1 must destroy its webContents");
+
+                    // Theme chrome update propagates new opaque background color to account tabs
+                    curThemeColor48 = "#fafbfe";
+                    tm48.updateThemeChrome();
+                    assert.strictEqual(tabA2.bgColor, "#fafbfe", "updateThemeChrome must sync opaque light background to account tabs");
+
+                    // windowRegistry toggles curtain visibility when browser-hole transparency turns on/off
+                    const hubViewMap48 = new WeakMap([[win48, tabA2]]);
+                    const hubTransMap48 = new WeakMap([[win48, false]]);
+                    const curtainMap48 = new WeakMap([[win48, curtain48]]);
+                    winReg48.bindUtilsState({ hubCurtainViewByWindow: curtainMap48 });
+                    winReg48.setHubSurfaceTransparentForWindow(win48, true, { hubViewByWindow: hubViewMap48, hubSurfaceTransparentByWindow: hubTransMap48, getHubCurtainColor: () => "#0c0e14" });
+                    assert.strictEqual(curtain48.visible, true, "Enabling transparent browser hole must reveal curtainView");
+                    assert.strictEqual(tabA2.bgColor, "#00000000", "Transparent browser hole must set active tab background to #00000000");
+                    winReg48.setHubSurfaceTransparentForWindow(win48, false, { hubViewByWindow: hubViewMap48, hubSurfaceTransparentByWindow: hubTransMap48, getHubCurtainColor: () => "#0c0e14" });
+                    assert.strictEqual(curtain48.visible, false, "Closing transparent browser hole must re-hide curtainView");
+                    assert.strictEqual(tabA2.bgColor, "#0c0e14", "Closing browser hole must restore opaque tab background");
+                    winReg48.bindUtilsState(null);
+                } finally {
+                    global.setTimeout = origSetTimeout48;
+                    global.clearTimeout = origClearTimeout48;
+                    delete require.cache[tmPath48];
+                    Module._load = prevLoad48;
+                    try { bootstrap.registerService?.("tabManager", null); } catch {}
+                }
+            }
+
+            // === [49/49] Main-Process Cold-Start Ready Barrier (POST /ui/ready, show:false + deferred maximize, cold all_open agy-reveal & single-window paint gate) ===
+            {
+                console.log("[49/49] Testing POST /ui/ready auth binding, tabManager synchronized reveal/failsafe & windowRegistry single-window paint gate...");
+                // 1) POST /ui/ready authentication & profile-binding contract in bootstrap.js
+                const http49 = require("http");
+                await bootstrap.ensureLocalServer();
+                const port49 = bootstrap.getLocalServerPort();
+                const shellTok49 = bootstrap.getShellServerToken();
+                const tabTokA1 = bootstrap.getProfileServerToken("acc_a1");
+                const uiReadyReceived49 = [];
+                const unsub49 = bootstrap.on("ui-ready", (ev) => uiReadyReceived49.push(ev));
+                const postUiReady = (token, bodyObj) => new Promise((resolve, reject) => {
+                    const data = JSON.stringify(bodyObj);
+                    const req = http49.request({
+                        hostname: "127.0.0.1",
+                        port: port49,
+                        path: "/ui/ready",
+                        method: "POST",
+                        headers: {
+                            "Content-Type": "application/json",
+                            "Content-Length": Buffer.byteLength(data),
+                            "X-Agy-Token": token,
+                        },
+                    }, (res) => {
+                        let raw = "";
+                        res.on("data", (c) => { raw += c; });
+                        res.on("end", () => resolve({ status: res.statusCode, body: raw }));
+                    });
+                    req.on("error", reject);
+                    req.write(data);
+                    req.end();
+                });
+                try {
+                    const rTabbarOk = await postUiReady(shellTok49, { view: "tabbar", reason: "boot" });
+                    assert.strictEqual(rTabbarOk.status, 200, "Shell token must be allowed to signal tabbar ui-ready");
+                    const rTabSpoof = await postUiReady(tabTokA1, { view: "picker", reason: "spoof" });
+                    assert.strictEqual(rTabSpoof.status, 403, "Tab token must NOT be allowed to spoof shell view 'picker'");
+                    const rTabOk = await postUiReady(tabTokA1, { view: "tab", profile: "acc_other", reason: "synced" });
+                    assert.strictEqual(rTabOk.status, 200, "Tab token must succeed for view='tab'");
+                    const lastEv = uiReadyReceived49[uiReadyReceived49.length - 1];
+                    assert.strictEqual(lastEv.view, "tab");
+                    assert.strictEqual(lastEv.profile, "acc_a1", "Tab token /ui/ready must bind profile strictly to authenticated tab profile, ignoring spoofed body.profile");
+                } finally {
+                    unsub49();
+                }
+
+                // 2) tabManager.js: BaseWindow({ show: false }), deferred maximize(), synchronized reveal on tabbar+picker ui-ready, failsafe fallback & cold all_open agy-reveal
+                const tmPath49 = path.join(ROOT, "customization/agy/services/tabManager.js");
+                const winReg49 = require(path.join(ROOT, "customization/agy/host/windowRegistry.js"));
+                const prevLoad49 = Module._load;
+                const origSetTimeout49 = global.setTimeout;
+                const origClearTimeout49 = global.clearTimeout;
+                const scheduled49 = [];
+                let tid49 = 1;
+                const runTabManagerRevealCase = async ({ emitReady }) => {
+                    scheduled49.length = 0;
+                    let winCtorOpts49 = null;
+                    let showCalls49 = 0;
+                    let maxCalls49 = 0;
+                    const views49 = [];
+                    class FakeWcv49 {
+                        constructor(opts = {}) {
+                            this.opts = opts;
+                            this.visible = true;
+                            this.execLog = [];
+                            const listeners = new Map();
+                            this.webContents = {
+                                isDestroyed: () => false,
+                                loadURL: async () => {},
+                                setBackgroundThrottling() {},
+                                setZoomFactor() {},
+                                setWindowOpenHandler() {},
+                                executeJavaScript: (code) => { this.execLog.push(String(code || "")); return Promise.resolve(); },
+                                on: (ev, fn) => { if (!listeners.has(ev)) listeners.set(ev, []); listeners.get(ev).push(fn); },
+                                once: (ev, fn) => { if (!listeners.has(ev)) listeners.set(ev, []); listeners.get(ev).push(fn); },
+                                emit: (ev, ...args) => { for (const fn of (listeners.get(ev) || []).slice()) fn(...args); },
+                                session: { setProxy: async () => {}, on() {}, webRequest: { onHeadersReceived() {}, onBeforeRequest() {} } },
+                            };
+                            views49.push(this);
+                        }
+                        setBackgroundColor() {}
+                        setVisible(v) { this.visible = Boolean(v); }
+                        setBounds() {}
+                    }
+                    class FakeBaseWindow49 {
+                        constructor(opts = {}) {
+                            winCtorOpts49 = opts;
+                            this._evs = new Map();
+                            this.contentView = {
+                                children: [],
+                                addChildView: (v) => { if (!this.contentView.children.includes(v)) this.contentView.children.push(v); },
+                                removeChildView: (v) => { this.contentView.children = this.contentView.children.filter((x) => x !== v); },
+                                setBounds() {},
+                            };
+                        }
+                        on(ev, fn) { if (!this._evs.has(ev)) this._evs.set(ev, []); this._evs.get(ev).push(fn); }
+                        once(ev, fn) { this.on(ev, fn); }
+                        emit(ev, ...args) { for (const fn of (this._evs.get(ev) || []).slice()) fn(...args); }
+                        isDestroyed() { return false; }
+                        isVisible() { return showCalls49 > 0; }
+                        isMaximized() { return maxCalls49 > 0; }
+                        isFullScreen() { return false; }
+                        isMinimized() { return false; }
+                        isFocused() { return true; }
+                        show() { showCalls49++; }
+                        maximize() { maxCalls49++; }
+                        focus() {}
+                        close() {}
+                        destroy() {}
+                        setTitle() {}
+                        setBackgroundColor() {}
+                        setTitleBarOverlay() {}
+                        setMenuBarVisibility() {}
+                        setAutoHideMenuBar() {}
+                        setMaximizable() {}
+                        setMinimizable() {}
+                        getContentSize() { return [1280, 800]; }
+                        getContentBounds() { return { x: 0, y: 0, width: 1280, height: 800 }; }
+                        getBounds() { return { x: 0, y: 0, width: 1280, height: 800 }; }
+                        setBounds() {}
+                        getTitle() { return "Antigravity"; }
+                    }
+                    global.setTimeout = (fn, ms) => {
+                        const item = { id: tid49++, fn, ms: Number(ms) || 0, cleared: false };
+                        scheduled49.push(item);
+                        return item.id;
+                    };
+                    global.clearTimeout = (id) => { for (const item of scheduled49) if (item.id === id) item.cleared = true; };
+                    Module._load = function (request) {
+                        if (request === "electron") {
+                            return {
+                                app: { getName: () => "Antigravity", getPath: () => os.tmpdir(), getAppPath: () => ROOT, isPackaged: false, on() {}, whenReady: async () => {}, quit() {} },
+                                BaseWindow: FakeBaseWindow49,
+                                WebContentsView: FakeWcv49,
+                                ipcMain: { handle() {}, on() {}, removeHandler() {} },
+                                nativeTheme: { shouldUseDarkColors: true, themeSource: "dark", on() {} },
+                                screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1280, height: 800 } }) },
+                                Menu: { buildFromTemplate: () => ({}), setApplicationMenu() {} },
+                                session: {
+                                    defaultSession: { setProxy: async () => {}, on() {}, webRequest: { onHeadersReceived() {}, onBeforeRequest() {} } },
+                                    fromPartition: () => ({ setProxy: async () => {}, on() {}, webRequest: { onHeadersReceived() {}, onBeforeRequest() {} } }),
+                                },
+                                shell: { openExternal() {} },
+                                globalShortcut: { register: () => true, unregister() {}, unregisterAll() {}, isRegistered: () => false },
+                                nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
+                            };
+                        }
+                        return prevLoad49.apply(this, arguments);
+                    };
+                    delete require.cache[tmPath49];
+                    const tm49 = require(tmPath49);
+                    try {
+                        tm49.setHostDeps({
+                            accounts: {
+                                getAccountsSnapshot: () => ({ accounts: [] }),
+                                getRawAccountById: (id) => ({ id, isolationMode: "legacy", isolationReady: true, partition: "persist:agy_acc_" + id }),
+                                getAccountById: (id) => ({ id, isolationMode: "legacy", isolationReady: true, partition: "persist:agy_acc_" + id }),
+                                repairAccountIsolation: async () => ({ ok: true }),
+                                loadRawAccounts: () => [{ id: "default" }, { id: "a1" }, { id: "a2" }],
+                                loadAccounts: () => [],
+                                updateRuntimeState() {}, emitAccountsChanged() {}, recordUsageEvent() {},
+                            },
+                            paths: { getUserDataDir: () => os.tmpdir(), isDefaultProfileIsolated: () => false, resolveAccountPaths: () => ({ userDataDir: os.tmpdir(), lsStateDir: os.tmpdir() }) },
+                            constants: { URL_MAIN: "http://127.0.0.1:0", WINDOW_ORIGIN: "https://127.0.0.1", DEFAULT_TITLE: "Antigravity" },
+                            windowState: { MIN_WINDOW_WIDTH: 800, MIN_WINDOW_HEIGHT: 600, resolveInitialWindowState: () => ({ width: 1280, height: 800, isMaximized: true }), trackWindowState() {} },
+                            utils: {
+                                isMacOS: () => false, isWindows: () => true, getLocalHubWindows: () => [], getAllHubWebContents: () => [],
+                                getHubCurtainColor: () => "#0c0e14", buildHubCurtainDataUrl: () => "data:text/html,",
+                                registerTabHostWindow() {}, registerWindowWebContents() {}, unregisterWindowWebContents() {}, registerAccountTabWebContents() {},
+                                setActiveHubViewForWindow() {}, clearActiveHubViewForWindow() {}, setTabBarHeightForWindow() {}, setShowQuitConfirmation() {},
+                                setHubSurfaceTransparent() {}, isHubSurfaceTransparent: () => false,
+                                buildAppUrl: () => "https://127.0.0.1:55499/", createMenu: () => ({}),
+                            },
+                            authBootstrap: { mintBootstrapTokenForInstance: async () => "btok49", withBootstrapTokenFragment: (u) => u, redactUrlTokens: (u) => u, buildBootstrapEntryUrl: (u) => u, buildAuthenticatedWindowUrl: (u) => u, buildLsRestartWindowUrl: (u) => u },
+                            customScheme: { registerCustomSchemeHandlersForSession() {} },
+                            externalUrl: { isSameOrigin: () => true, openExternalSafely: async () => {} },
+                            debugConsole: { isDebugConsoleEnabled: () => false },
+                            keybindings: { registerKeybindings() {} },
+                            previewViewers: { registerPreviewViewer() {} },
+                            wsl: { getActiveWslDistro: () => "" },
+                            mainActuator: { startMainActuatorClient() {}, stopMainActuatorClient() {} },
+                            wallpaperEngine: {
+                                readAppearanceConfig: () => ({ themeMode: "dark", showTopTabBar: true, uiScalePct: 100 }),
+                                ensureLocalServer() {},
+                                getLocalServerPort: () => port49,
+                                getLocalServerToken: () => tabTokA1,
+                                getShellServerToken: () => shellTok49,
+                                attachWallpaperCspToSession() {},
+                                injectWallpaperUi() {},
+                                broadcastSseEvent() {},
+                            },
+                            languageServer: { setupLocalCertTrustForSession() {}, setActiveProfileServer() {}, clearActiveProfileServer() {}, ensureProfileServer: async () => ({ port: 55499, csrf: "c49" }), stopProfileServer: async () => ({ ok: true }) },
+                            proxyForwarding: { resolveExternalProxy: async () => null },
+                        });
+                        const w = await tm49.createMainTabWindow(null, emitReady ? {} : { initialAccountId: "a1", initialOpenIds: ["a1", "a2"] });
+                        assert.strictEqual(winCtorOpts49.show, false, "Main BaseWindow must be constructed with show: false to avoid raw frame flash");
+                        assert.strictEqual(showCalls49, 0, "Main BaseWindow must remain hidden before shell views signal ui-ready");
+                        assert.strictEqual(maxCalls49, 0, "maximize() must be deferred until revealMainWindow() so Win32 does not unhide the window prematurely");
+                        assert.strictEqual(tm49.isMainWindowRevealed(), false);
+                        if (!emitReady) {
+                            assert.deepStrictEqual(tm49.getDisplayTabOrder(), ["a1", "a2"], "createMainTabWindow must pre-seed initialOpenIds BEFORE loading tabbar.html so frame 0 renders exact tabs without placeholder flash");
+                            assert.strictEqual(tm49.getViewMode(), "tab");
+                            assert.strictEqual(tm49.getActiveAccountId(), "a1");
+                        }
+
+                        if (emitReady) {
+                            bootstrap.emit("ui-ready", { view: "tabbar", reason: "boot" });
+                            assert.strictEqual(showCalls49, 0, "TabBar alone must wait for Picker ui-ready before showing window");
+                            bootstrap.emit("ui-ready", { view: "picker", reason: "boot" });
+                            assert.strictEqual(showCalls49, 1, "Window must show once both TabBar and Picker report ui-ready");
+                            assert.strictEqual(maxCalls49, 1, "Deferred maximize() must execute synchronously with revealMainWindow()");
+                            assert.strictEqual(tm49.isMainWindowRevealed(), true);
+                            const pickerView49 = views49[1];
+                            assert(
+                                pickerView49.execLog.some((c) => c.includes("agy-reveal")),
+                                "Revealing Picker must dispatch agy-reveal choreography event"
+                            );
+
+                            // Cold all_open tab opened in background (activate: false), then clicked for the first time
+                            await tm49.openOrActivateAccount("a2", { activate: false });
+                            const tabA2View = views49.find((v) => v.webContents === tm49.getTabWebContents("a2"));
+                            assert(tabA2View, "Background cold tab a2 view must exist");
+                            assert(!tabA2View.execLog.some((c) => c.includes("agy-reveal")), "Background cold tab must not fire agy-reveal before first activation");
+                            tm49.activateTabView("a2");
+                            assert(
+                                tabA2View.execLog.some((c) => c.includes("agy-reveal") && c.includes('"firstReveal":true') && c.includes('"cold":true')),
+                                "First activation of cold all_open background tab must dispatch agy-reveal with cold:true & firstReveal:true"
+                            );
+                        } else {
+                            // Failsafe fallback when neither ready-to-show nor ui-ready fires
+                            const fb = scheduled49.find((t) => !t.cleared && t.ms === 1400);
+                            assert(fb, "Main window must arm 1400ms hard reveal failsafe timer");
+                            fb.fn();
+                            assert.strictEqual(showCalls49, 1, "Failsafe timeout must reveal main window even if views stall");
+                            assert.strictEqual(maxCalls49, 1, "Failsafe reveal must still apply deferred maximize()");
+                        }
+                        w.emit("closed");
+                    } finally {
+                        global.setTimeout = origSetTimeout49;
+                        global.clearTimeout = origClearTimeout49;
+                        delete require.cache[tmPath49];
+                        Module._load = prevLoad49;
+                        try { bootstrap.registerService?.("tabManager", null); } catch {}
+                    }
+                };
+                await runTabManagerRevealCase({ emitReady: true });
+                await runTabManagerRevealCase({ emitReady: false });
+
+                // 3) windowRegistry.js: single-window paint gate hides hubView during load and reveals on ui-ready
+                const singleVisLog49 = [];
+                const singleExecLog49 = [];
+                const singleWcListeners49 = new Map();
+                const singleWinListeners49 = new Map();
+                let injectCount49 = 0;
+                const fakeSingleWin49 = {
+                    isDestroyed: () => false,
+                    on: (ev, fn) => { if (!singleWinListeners49.has(ev)) singleWinListeners49.set(ev, []); singleWinListeners49.get(ev).push(fn); },
+                    emit: (ev, ...args) => { for (const fn of (singleWinListeners49.get(ev) || []).slice()) fn(...args); },
+                };
+                const fakeSingleHubView49 = {
+                    setVisible: (v) => singleVisLog49.push(Boolean(v)),
+                    webContents: {
+                        isDestroyed: () => false,
+                        on: (ev, fn) => { if (!singleWcListeners49.has(ev)) singleWcListeners49.set(ev, []); singleWcListeners49.get(ev).push(fn); },
+                        emit: (ev, ...args) => { for (const fn of (singleWcListeners49.get(ev) || []).slice()) fn(...args); },
+                        executeJavaScript: (code) => { singleExecLog49.push(String(code || "")); return Promise.resolve(); },
+                    },
+                };
+                const origGetInj49 = bootstrap.getRegisteredInjectors;
+                const origInjHub49 = bootstrap.injectRendererIntoHub;
+                bootstrap.getRegisteredInjectors = () => [{ priority: 10, inject: () => {} }];
+                bootstrap.injectRendererIntoHub = async () => { injectCount49++; };
+                winReg49.bindUtilsState({ hubViewByWindow: new WeakMap([[fakeSingleWin49, fakeSingleHubView49]]) });
+                try {
+                    winReg49.attachSingleWindowInjector(fakeSingleWin49, fakeSingleHubView49.webContents);
+                    assert.strictEqual(singleVisLog49[0], false, "Single-window paint gate must hide hubView initially before inject + ui-ready");
+                    fakeSingleHubView49.webContents.emit("dom-ready");
+                    await new Promise((r) => setTimeout(r, 15));
+                    assert.strictEqual(injectCount49, 1, "Single-window dom-ready must run renderer injectors");
+                    bootstrap.emit("ui-ready", { view: "tab", profile: "default", reason: "synced" });
+                    assert.strictEqual(singleVisLog49[singleVisLog49.length - 1], true, "Single-window hubView must become visible as soon as ui-ready arrives");
+                    assert(singleExecLog49.some((c) => c.includes("agy-reveal")), "Single-window reveal must dispatch agy-reveal");
+                    fakeSingleWin49.emit("closed");
+                } finally {
+                    winReg49.bindUtilsState(null);
+                    bootstrap.getRegisteredInjectors = origGetInj49;
+                    bootstrap.injectRendererIntoHub = origInjHub49;
+                }
+            }
+        }
+
+        // [50/50] Active-tab-first sequential restoreAccountTabs (zero boot thundering herd) & immediate wallpaper visibility + deferred agy-reveal
+        {
+            console.log("[50/50] Testing active-tab-first sequential restoreAccountTabs & zero-black-screen wallpaper show before ui-ready...");
+            const tmSrc50 = fs.readFileSync(path.join(ROOT, "customization/agy/services/tabManager.js"), "utf8");
+            assert(
+                tmSrc50.includes("const [primaryId, ...bgIds] = orderedLaunch;") &&
+                tmSrc50.includes("await launchOne(primaryId, true);"),
+                "restoreAccountTabs must launch active foreground tab FIRST and hydrate background tabs sequentially"
+            );
+            assert(
+                tmSrc50.includes("const canDispatchRevealNow = Boolean(tab.uiReady || tab.bgRestore);") &&
+                !tmSrc50.includes("const waitUiReady = () => {"),
+                "tabManager must reveal seamless wallpaper tab immediately after injectAll() without holding a 900ms black screen, then dispatch agy-reveal when ui-ready arrives"
+            );
+
+            // Real behavioral verification of sequential active-tab-first launch order in restoreAccountTabs
+            const launchEvents50 = [];
+            const tmPath50 = require.resolve(path.join(ROOT, "customization/agy/services/tabManager.js"));
+            delete require.cache[tmPath50];
+            const prevLoad50 = Module._load;
+            let nextWcId50 = 9500;
+            const makeMockWc50 = () => {
+                const listeners = new Map();
+                return {
+                    id: nextWcId50++,
+                    isDestroyed: () => false,
+                    getURL: () => "https://127.0.0.1:55500/",
+                    setWindowOpenHandler() {},
+                    setBackgroundThrottling() {},
+                    executeJavaScript: () => Promise.resolve(),
+                    focus() {},
+                    close() {},
+                    session: {
+                        setPermissionRequestHandler() {},
+                        setPermissionCheckHandler() {},
+                        setCertificateVerifyProc() {},
+                        setProxy: () => Promise.resolve(),
+                        webRequest: { onHeadersReceived() {} },
+                    },
+                    on(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, []); listeners.get(ev).push(fn); },
+                    once(ev, fn) {
+                        const w = (...a) => {
+                            const arr = listeners.get(ev) || [];
+                            const idx = arr.indexOf(w);
+                            if (idx >= 0) arr.splice(idx, 1);
+                            fn(...a);
+                        };
+                        this.on(ev, w);
+                    },
+                    removeListener() {},
+                    emit(ev, ...a) { for (const fn of (listeners.get(ev) || []).slice()) fn(...a); },
+                    async loadURL() {
+                        this.emit("dom-ready");
+                        this.emit("did-finish-load");
+                    },
+                };
+            };
+            class MockWcv50 {
+                constructor() { this.webContents = makeMockWc50(); this._vis = true; }
+                setBackgroundColor() {}
+                setBounds() {}
+                setVisible(v) { this._vis = Boolean(v); }
+            }
+            class MockBaseWin50 {
+                constructor() {
+                    this._destroyed = false;
+                    this._listeners = new Map();
+                    this.contentView = { _children: [], addChildView(v) { this._children.push(v); }, removeChildView() {} };
+                }
+                isDestroyed() { return this._destroyed; }
+                isFocused() { return true; }
+                isMaximized() { return false; }
+                isFullScreen() { return false; }
+                getContentBounds() { return { width: 1280, height: 800 }; }
+                setTitle() {}
+                setTitleBarOverlay() {}
+                show() {}
+                once(ev, fn) { if (!this._listeners.has(ev)) this._listeners.set(ev, []); this._listeners.get(ev).push(fn); }
+                on(ev, fn) { this.once(ev, fn); }
+                removeListener() {}
+            }
+                Module._load = function (request, parent, isMain) {
+                if (request === "electron") {
+                    return {
+                        BaseWindow: MockBaseWin50,
+                        WebContentsView: MockWcv50,
+                        session: {
+                            defaultSession: { setCertificateVerifyProc() {}, setProxy: () => Promise.resolve(), on() {}, webRequest: { onHeadersReceived() {}, onBeforeRequest() {} } },
+                            fromPartition: () => ({ setCertificateVerifyProc() {}, setProxy: () => Promise.resolve(), on() {}, webRequest: { onHeadersReceived() {}, onBeforeRequest() {} } }),
+                        },
+                        nativeTheme: { shouldUseDarkColors: true },
+                        screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1920, height: 1080 } }) },
+                        Menu: { getApplicationMenu: () => null, buildFromTemplate: () => ({}), setApplicationMenu() {} },
+                        shell: { openExternal() {} },
+                        globalShortcut: { register: () => true, unregister() {}, unregisterAll() {}, isRegistered: () => false },
+                        nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
+                        app: { getName: () => "Antigravity" },
+                    };
+                }
+                return prevLoad50.apply(this, arguments);
+            };
+            try {
+                const tm50 = require(tmPath50);
+                const accMap50 = new Map([
+                    ["acc1", { id: "acc1", displayName: "One", isolationReady: true, isolationMode: "legacy", partition: "persist:agy_acc_acc1" }],
+                    ["acc2", { id: "acc2", displayName: "Two", isolationReady: true, isolationMode: "legacy", partition: "persist:agy_acc_acc2" }],
+                    ["acc3", { id: "acc3", displayName: "Three", isolationReady: true, isolationMode: "legacy", partition: "persist:agy_acc_acc3" }],
+                ]);
+                tm50.setHostDeps({
+                    accounts: {
+                        getAccountsSnapshot: () => ({ accounts: [...accMap50.values()] }),
+                        getRawAccountById: (id) => accMap50.get(id) || null,
+                        getAccountById: (id) => accMap50.get(id) || null,
+                        repairAccountIsolation: async () => ({ ok: true }),
+                        loadRawAccounts: () => [...accMap50.values()],
+                        loadAccounts: () => [...accMap50.values()],
+                        updateRuntimeState() {},
+                        emitAccountsChanged() {},
+                        saveTabSessionState() {},
+                        recordUsageEvent() {},
+                    },
+                    paths: { getUserDataDir: () => os.tmpdir(), isDefaultProfileIsolated: () => false, resolveAccountPaths: () => ({ userDataDir: os.tmpdir(), lsStateDir: os.tmpdir() }) },
+                    constants: { URL_MAIN: "http://127.0.0.1:0", WINDOW_ORIGIN: "https://127.0.0.1", DEFAULT_TITLE: "Antigravity" },
+                    windowState: { MIN_WINDOW_WIDTH: 800, MIN_WINDOW_HEIGHT: 600, resolveInitialWindowState: () => ({ width: 1280, height: 800, isMaximized: false, isFullScreen: false }), trackWindowState() {} },
+                    utils: {
+                        isMacOS: () => false, isWindows: () => true, getLocalHubWindows: () => [], getAllHubWebContents: () => [],
+                        getHubCurtainColor: () => "#0c0e14", buildHubCurtainDataUrl: () => "data:text/html,",
+                        registerTabHostWindow() {}, registerWindowWebContents() {}, unregisterWindowWebContents() {}, registerAccountTabWebContents() {},
+                        setActiveHubViewForWindow() {}, clearActiveHubViewForWindow() {}, setTabBarHeightForWindow() {}, setShowQuitConfirmation() {},
+                        setHubSurfaceTransparent() {}, isHubSurfaceTransparent: () => false,
+                        buildAppUrl: () => "https://127.0.0.1:55500/", createMenu: () => ({}),
+                    },
+                    authBootstrap: {
+                        mintBootstrapTokenForInstance: async () => "btok",
+                        withBootstrapTokenFragment: (u) => u,
+                        redactUrlTokens: (u) => u,
+                        buildBootstrapEntryUrl: (u) => u,
+                        buildAuthenticatedWindowUrl: (u) => u,
+                        buildLsRestartWindowUrl: (u) => u,
+                    },
+                    customScheme: { registerCustomSchemeHandlersForSession() {} },
+                    externalUrl: { isSameOrigin: () => true, openExternalSafely: async () => {} },
+                    debugConsole: { isDebugConsoleEnabled: () => false },
+                    keybindings: { registerKeybindings() {} },
+                    previewViewers: { registerPreviewViewer() {} },
+                    wsl: { getActiveWslDistro: () => "" },
+                    mainActuator: { startMainActuatorClient() {}, stopMainActuatorClient() {} },
+                    wallpaperEngine: {
+                        readAppearanceConfig: () => ({ themeMode: "dark", showTopTabBar: true, uiScalePct: 100 }),
+                        ensureLocalServer() {},
+                        getLocalServerPort: () => 55500,
+                        getLocalServerToken: () => "tok50",
+                        getShellServerToken: () => "stok50",
+                        attachWallpaperCspToSession() {},
+                        injectWallpaperUi: () => Promise.resolve(),
+                        invalidateInjectedCssForWebContents() {},
+                    },
+                    languageServer: {
+                        setupLocalCertTrustForSession() {},
+                        clearActiveProfileServer() {},
+                        stopProfileServer: async () => ({ ok: true }),
+                        ensureProfileServer: async (id) => {
+                            launchEvents50.push("start:" + id);
+                            await new Promise((r) => setTimeout(r, id === "acc1" ? 25 : 5));
+                            launchEvents50.push("done:" + id);
+                            return { port: 55500, csrf: "csrf_" + id };
+                        },
+                        setActiveProfileServer() {},
+                        mintBootstrapTokenForInstance: async () => "btok",
+                    },
+                    proxyForwarding: { resolveExternalProxy: async () => null },
+                    wcvRegistry: { entries: new Map() },
+                });
+                await tm50.createMainTabWindow(null, { initialAccountId: "acc1", initialOpenIds: ["acc2", "acc1", "acc3"], show: true });
+                const res50 = await tm50.restoreAccountTabs(["acc2", "acc1", "acc3"], { activeId: "acc1" });
+                assert.strictEqual(res50.ok, true);
+                assert.deepStrictEqual(tm50.getOpenAccountIds(), ["acc2", "acc1", "acc3"], "Tab order must remain preserved");
+                assert.strictEqual(tm50.getActiveAccountId(), "acc1", "Active tab must remain acc1");
+                assert(
+                    launchEvents50.indexOf("done:acc1") < launchEvents50.indexOf("start:acc2") &&
+                    launchEvents50.indexOf("done:acc2") < launchEvents50.indexOf("start:acc3"),
+                    `Primary tab acc1 must finish launching before background tabs start (got ${launchEvents50.join(",")})`
+                );
+                await tm50.closeAllViewsForQuit();
+            } finally {
+                Module._load = prevLoad50;
+                delete require.cache[tmPath50];
+            }
+        }
+
+        // [51/51] Pure-CSS /shell/splash cold start, lazy Picker load, parallel proxy+LS boot, FX Continuity Bus, cross-tab zoom sync & single host-focus broadcast
+        {
+            console.log("[51/51] Testing /shell/splash immediate reveal, lazy Picker, parallel proxy+LS, FX Continuity Bus, zoom sync & unified curtain...");
+            const bootstrap51 = require(path.join(ROOT, "customization/agy/core/bootstrap.js"));
+            const tmPath51 = require.resolve(path.join(ROOT, "customization/agy/services/tabManager.js"));
+            delete require.cache[tmPath51];
+            const prevLoad51 = Module._load;
+            let nextWcId51 = 9800;
+            let showCalls51 = 0;
+            let regHostOpts51 = null;
+            let cursorPt51 = { x: 960, y: 230 }; // relative to contentBounds (0,0,1280,800) with barH=40 => bodyH=760
+            const views51 = [];
+            const makeMockWc51 = () => {
+                const listeners = new Map();
+                let zoomFactor = 1.0;
+                const wc = {
+                    id: nextWcId51++,
+                    _loadedUrls: [],
+                    _execLog: [],
+                    isDestroyed: () => false,
+                    getURL: () => wc._loadedUrls[wc._loadedUrls.length - 1] || "",
+                    setWindowOpenHandler() {},
+                    setBackgroundThrottling() {},
+                    setZoomFactor(z) { zoomFactor = Number(z); },
+                    getZoomFactor: () => zoomFactor,
+                    setZoomLevel(l) { zoomFactor = Math.pow(1.2, Number(l)); },
+                    getZoomLevel: () => Math.log(zoomFactor) / Math.log(1.2),
+                    executeJavaScript: (code) => { wc._execLog.push(String(code || "")); return Promise.resolve(true); },
+                    focus() {},
+                    close() {},
+                    destroy() {},
+                    session: {
+                        setPermissionRequestHandler() {},
+                        setPermissionCheckHandler() {},
+                        setCertificateVerifyProc() {},
+                        setProxy: () => Promise.resolve(),
+                        webRequest: { onHeadersReceived() {} },
+                    },
+                    on(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, []); listeners.get(ev).push(fn); },
+                    once(ev, fn) {
+                        const w = (...a) => {
+                            const arr = listeners.get(ev) || [];
+                            const idx = arr.indexOf(w);
+                            if (idx >= 0) arr.splice(idx, 1);
+                            fn(...a);
+                        };
+                        this.on(ev, w);
+                    },
+                    off(ev, fn) {
+                        const arr = listeners.get(ev) || [];
+                        const idx = arr.indexOf(fn);
+                        if (idx >= 0) arr.splice(idx, 1);
+                    },
+                    removeListener(ev, fn) { this.off(ev, fn); },
+                    emit(ev, ...a) { for (const fn of (listeners.get(ev) || []).slice()) fn(...a); },
+                    async loadURL(u) {
+                        wc._loadedUrls.push(String(u || ""));
+                        this.emit("dom-ready");
+                        this.emit("did-finish-load");
+                    },
+                };
+                return wc;
+            };
+            class MockWcv51 {
+                constructor(opts) {
+                    this.opts = opts;
+                    this.webContents = makeMockWc51();
+                    this._vis = true;
+                    this._bounds = null;
+                    views51.push(this);
+                }
+                setBackgroundColor() {}
+                setBounds(b) { this._bounds = b; }
+                setVisible(v) { this._vis = Boolean(v); }
+            }
+            class MockBaseWin51 {
+                constructor() {
+                    this._destroyed = false;
+                    this._listeners = new Map();
+                    this.contentView = {
+                        children: [],
+                        addChildView(v) { if (!this.children.includes(v)) this.children.push(v); },
+                        removeChildView(v) { const i = this.children.indexOf(v); if (i >= 0) this.children.splice(i, 1); },
+                        on() {}, off() {},
+                    };
+                }
+                isDestroyed() { return this._destroyed; }
+                isFocused() { return true; }
+                isMaximized() { return false; }
+                isFullScreen() { return false; }
+                isMinimized() { return false; }
+                getContentSize() { return [1280, 800]; }
+                getContentBounds() { return { x: 0, y: 0, width: 1280, height: 800 }; }
+                setTitle() {}
+                setTitleBarOverlay() {}
+                setBackgroundColor() {}
+                show() { showCalls51++; }
+                focus() {}
+                on(ev, fn) { if (!this._listeners.has(ev)) this._listeners.set(ev, []); this._listeners.get(ev).push(fn); }
+                once(ev, fn) { this.on(ev, fn); }
+                off() {}
+                removeListener() {}
+            }
+            Module._load = function (request) {
+                if (request === "electron") {
+                    return {
+                        BaseWindow: MockBaseWin51,
+                        WebContentsView: MockWcv51,
+                        session: {
+                            defaultSession: { setCertificateVerifyProc() {}, setProxy: () => Promise.resolve(), on() {}, webRequest: { onHeadersReceived() {}, onBeforeRequest() {} } },
+                            fromPartition: () => ({ setCertificateVerifyProc() {}, setProxy: () => Promise.resolve(), on() {}, webRequest: { onHeadersReceived() {}, onBeforeRequest() {} } }),
+                        },
+                        nativeTheme: { shouldUseDarkColors: true },
+                        screen: {
+                            getPrimaryDisplay: () => ({ workAreaSize: { width: 1920, height: 1080 } }),
+                            getCursorScreenPoint: () => ({ ...cursorPt51 }),
+                        },
+                        Menu: { getApplicationMenu: () => null, buildFromTemplate: () => ({}), setApplicationMenu() {} },
+                        shell: { openExternal() {} },
+                        globalShortcut: { register: () => true, unregister() {}, unregisterAll() {}, isRegistered: () => false },
+                        nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
+                        app: { getName: () => "Antigravity" },
+                    };
+                }
+                return prevLoad51.apply(this, arguments);
+            };
+            try {
+                const tm51 = require(tmPath51);
+                const accMap51 = new Map([
+                    ["a1", { id: "a1", displayName: "One", isolationReady: true, isolationMode: "legacy", isolated: true, partition: "persist:agy_a1" }],
+                    ["a2", { id: "a2", displayName: "Two", isolationReady: true, isolationMode: "legacy", isolated: true, partition: "persist:agy_a2" }],
+                ]);
+                const overlapLog51 = [];
+                tm51.setHostDeps({
+                    accounts: {
+                        getAccountsSnapshot: () => ({ accounts: [...accMap51.values()] }),
+                        getRawAccountById: (id) => accMap51.get(id) || null,
+                        getAccountById: (id) => accMap51.get(id) || null,
+                        repairAccountIsolation: async () => ({ ok: true }),
+                        loadRawAccounts: () => [...accMap51.values()],
+                        loadAccounts: () => [...accMap51.values()],
+                        updateRuntimeState() {}, emitAccountsChanged() {}, saveTabSessionState() {}, recordUsageEvent() {},
+                    },
+                    paths: { getUserDataDir: () => os.tmpdir(), isDefaultProfileIsolated: () => false, resolveAccountPaths: () => ({ userDataDir: os.tmpdir(), lsStateDir: os.tmpdir() }) },
+                    constants: { URL_MAIN: "http://127.0.0.1:0", WINDOW_ORIGIN: "https://127.0.0.1", DEFAULT_TITLE: "Antigravity" },
+                    windowState: { MIN_WINDOW_WIDTH: 800, MIN_WINDOW_HEIGHT: 600, resolveInitialWindowState: () => ({ width: 1280, height: 800 }), trackWindowState() {} },
+                    utils: {
+                        isMacOS: () => false, isWindows: () => true, getLocalHubWindows: () => [], getAllHubWebContents: () => [],
+                        getHubCurtainColor: () => "#0c0e14", buildHubCurtainDataUrl: (c) => `data:text/html,curtain:${c}`,
+                        registerTabHostWindow(_w, o) { regHostOpts51 = o; },
+                        registerWindowWebContents() {}, unregisterWindowWebContents() {}, registerAccountTabWebContents() {},
+                        setActiveHubViewForWindow() {}, clearActiveHubViewForWindow() {}, setTabBarHeightForWindow() {}, setShowQuitConfirmation() {},
+                        setHubSurfaceTransparent() {}, isHubSurfaceTransparent: () => false,
+                        buildAppUrl: () => "https://127.0.0.1:55511/", createMenu: () => ({}),
+                    },
+                    authBootstrap: {
+                        mintBootstrapTokenForInstance: async () => "btok51",
+                        withBootstrapTokenFragment: (u) => u, redactUrlTokens: (u) => u,
+                        buildBootstrapEntryUrl: (u) => u, buildAuthenticatedWindowUrl: (u) => u, buildLsRestartWindowUrl: (u) => u,
+                    },
+                    customScheme: { registerCustomSchemeHandlersForSession() {} },
+                    externalUrl: { isSameOrigin: () => true, openExternalSafely: async () => {} },
+                    debugConsole: { isDebugConsoleEnabled: () => false },
+                    keybindings: { registerKeybindings() {} },
+                    previewViewers: { registerPreviewViewer() {} },
+                    wsl: { getActiveWslDistro: () => "" },
+                    mainActuator: { startMainActuatorClient() {}, stopMainActuatorClient() {} },
+                    wallpaperEngine: {
+                        readAppearanceConfig: () => ({ themeMode: "dark", showTopTabBar: true, fontSizePx: 14 }),
+                        ensureLocalServer() {}, getLocalServerPort: () => 55511,
+                        getLocalServerToken: () => "tok51", getShellServerToken: () => "stok51",
+                        attachWallpaperCspToSession() {}, injectWallpaperUi: () => Promise.resolve(),
+                        invalidateInjectedCssForWebContents() {},
+                        getFxEpochs: () => ({ videoEpochMs: 1700000000000, weatherEpochMs: 1700000000500 }),
+                    },
+                    languageServer: {
+                        setupLocalCertTrustForSession() {}, clearActiveProfileServer() {},
+                        stopProfileServer: async () => ({ ok: true }), setActiveProfileServer() {},
+                        mintBootstrapTokenForInstance: async () => "btok51",
+                        ensureProfileServer: async (id) => {
+                            overlapLog51.push("ls-start:" + id);
+                            await new Promise((r) => setTimeout(r, 15));
+                            overlapLog51.push("ls-end:" + id);
+                            return { port: 55511, csrf: "csrf_" + id };
+                        },
+                    },
+                    proxyForwarding: {
+                        resolveExternalProxy: async () => {
+                            overlapLog51.push("proxy-start");
+                            await new Promise((r) => setTimeout(r, 15));
+                            overlapLog51.push("proxy-end");
+                            return null;
+                        },
+                    },
+                    wcvRegistry: { entries: new Map() },
+                });
+
+                await tm51.createMainTabWindow(null, { initialAccountId: "a1", initialOpenIds: ["a1", "a2"] });
+                const curtainView51 = views51[0];
+                const pickerView51 = views51[1];
+                assert.strictEqual(curtainView51.opts.webPreferences.javascript, false, "Splash _curtainView must keep javascript: false");
+                assert(curtainView51.webContents._loadedUrls.some((u) => u.includes("/shell/splash")), "Cold tab startup must load pure-CSS /shell/splash into _curtainView");
+                assert.strictEqual(pickerView51.webContents._loadedUrls.length, 0, "Cold tab startup must defer _pickerView loadURL until needed");
+                assert.strictEqual(tm51.getColdStartState().curtainShowingSplash, true);
+                assert.strictEqual(tm51.getColdStartState().pickerUrlLoaded, false);
+                assert.strictEqual(regHostOpts51?.skipHostFocusBroadcast, true, "tabManager must disable duplicate windowRegistry host-focus broadcasts");
+                assert.strictEqual(typeof regHostOpts51?.setCurtainVisible, "function", "tabManager must supply unified setCurtainVisible to windowRegistry");
+
+                // BaseWindow reveals IMMEDIATELY on TabBar ui-ready while splash covers LS boot (0ms 1050ms dark delay!)
+                assert.strictEqual(showCalls51, 0);
+                bootstrap51.emit("ui-ready", { view: "tabbar", reason: "boot" });
+                assert.strictEqual(showCalls51, 1, "BaseWindow must reveal immediately on TabBar ui-ready with pure-CSS /shell/splash");
+
+                // Parallel proxy + LS boot & splash handoff on primary tab activation
+                await tm51.openOrActivateAccount("a1");
+                assert(
+                    overlapLog51.indexOf("ls-start:a1") < overlapLog51.indexOf("proxy-end"),
+                    `ensureProfileServer must start in parallel with applyAccountSessionProxy (log=${overlapLog51.join(",")})`
+                );
+                assert.strictEqual(tm51.getColdStartState().curtainShowingSplash, false, "Activating first tab must dismiss boot splash");
+                assert(
+                    curtainView51.webContents._loadedUrls[curtainView51.webContents._loadedUrls.length - 1].startsWith("data:text/html,curtain:"),
+                    "Dismissing boot splash must revert _curtainView to lightweight data: URL to free splash memory"
+                );
+
+                // FX Continuity Bus: computeHostCursorNorm subtracts barH=40 and injects parallax + epochs on tab activation
+                cursorPt51 = { x: 960, y: 230 }; // nx = (960/1280 - 0.5)*2 = 0.5; ny = ((230-40)/760 - 0.5)*2 = -0.5
+                const norm51 = tm51.computeHostCursorNorm();
+                assert.strictEqual(norm51.nx, 0.5);
+                assert.strictEqual(norm51.ny, -0.5);
+
+                await tm51.openOrActivateAccount("a2", { activate: false });
+                const wcA1 = tm51.getTabWebContents("a1");
+                const wcA2 = tm51.getTabWebContents("a2");
+                wcA2._execLog.length = 0;
+                tm51.activateTabView("a2");
+                const visCallA2 = wcA2._execLog.find((s) => s.includes("agy-tab-visibility") && s.includes('"visible":true'));
+                assert(visCallA2 && visCallA2.includes('"nx":0.5') && visCallA2.includes('"ny":-0.5') && visCallA2.includes("1700000000000"), `activateTabView must pass host cursor parallax & shared epochs (got ${visCallA2})`);
+
+                // Cross-tab zoom synchronization: zoom-changed in a2 updates a1 immediately
+                wcA2.setZoomFactor(1.44);
+                wcA2.emit("zoom-changed");
+                assert(Math.abs(wcA1.getZoomFactor() - 1.44) < 0.01, `zoom-changed in a2 must sync zoom factor to a1 (got ${wcA1.getZoomFactor()})`);
+
+                // Lazy Picker loads on first showPicker() and receives FX Continuity Bus payload + re-syncs on did-finish-load
+                pickerView51.webContents._execLog.length = 0;
+                tm51.showPicker();
+                assert.strictEqual(tm51.getColdStartState().pickerUrlLoaded, true, "showPicker() must lazily load _pickerView URL");
+                assert(pickerView51.webContents._loadedUrls.some((u) => u.includes("/shell/picker")));
+                const pickerVis51 = pickerView51.webContents._execLog.find((s) => s.includes("agy-tab-visibility") && s.includes('"visible":true'));
+                assert(pickerVis51 && pickerVis51.includes('"nx":0.5') && pickerVis51.includes('"ny":-0.5'), "showPicker() must pass host cursor parallax into Picker");
+                // Simulate async did-finish-load arriving AFTER showPicker() (real Electron lazy load): must re-send parallax + agy-reveal
+                pickerView51.webContents._execLog.length = 0;
+                pickerView51.webContents.emit("did-finish-load");
+                const pickerPostLoadVis = pickerView51.webContents._execLog.find((s) => s.includes("agy-tab-visibility") && s.includes('"visible":true') && s.includes('"nx":0.5'));
+                const pickerPostLoadReveal = pickerView51.webContents._execLog.find((s) => s.includes("agy-reveal"));
+                assert(pickerPostLoadVis, "Lazy Picker did-finish-load while in picker viewMode must re-send host parallax + epochs");
+                assert(pickerPostLoadReveal, "Lazy Picker did-finish-load while revealed must dispatch agy-reveal");
+
+                // Regression (Bug #2c): activateNow() guard prevents duplicate __agyWaitFirstMediaFrame execution per tab
+                const mediaFrameCallsA1 = wcA1._execLog.filter((s) => s.includes("__agyWaitFirstMediaFrame")).length;
+                assert(mediaFrameCallsA1 <= 1, `createAccountTabView must invoke __agyWaitFirstMediaFrame at most once (got ${mediaFrameCallsA1})`);
+
+                await tm51.closeAllViewsForQuit();
+            } finally {
+                Module._load = prevLoad51;
+                delete require.cache[tmPath51];
+                try { bootstrap51.registerService?.("tabManager", null); } catch {}
+            }
+        }
+
+        // === [52/52] Recording #4 regressions: outgoing parallax handoff on new account creation, TAB_SPLASH_MEDIA_GRACE_MS >= 1000, getLastParallaxNorm(), wallpaperPlugin initialParallax & appLifecycle active-profile pre-spawn order ===
+        {
+            console.log("[52/52] Testing Recording #4 regressions (new-account parallax handoff, getLastParallaxNorm, initialParallax & appLifecycle pre-spawn ordering)...");
+            const tmPath52 = path.join(ROOT, "customization/agy/services/tabManager.js");
+            const appLifecyclePath52 = path.join(ROOT, "customization/agy/host/appLifecycle.js");
+            const prevLoad52 = Module._load;
+            delete require.cache[tmPath52];
+            delete require.cache[appLifecyclePath52];
+            const views52 = [];
+            class MockWcv52 {
+                constructor(opts) {
+                    this.opts = opts || {};
+                    this.visible = true;
+                    this.bgColor = "#0c0e14";
+                    const wcEv = new EventEmitter();
+                    wcEv.id = views52.length + 700;
+                    wcEv._destroyed = false;
+                    wcEv._execLog = [];
+                    wcEv.isDestroyed = () => wcEv._destroyed;
+                    wcEv.destroy = () => { wcEv._destroyed = true; };
+                    wcEv.setMaxListeners = () => {};
+                    wcEv.focus = () => {};
+                    wcEv.getZoomFactor = () => 1;
+                    wcEv.setZoomFactor = () => {};
+                    wcEv.getURL = () => "https://127.0.0.1:55520/";
+                    wcEv._loadedUrls = [];
+                    wcEv.loadURL = async (u) => {
+                        wcEv._loadedUrls.push(String(u || ""));
+                        wcEv.emit("dom-ready");
+                        wcEv.emit("did-finish-load");
+                    };
+                    wcEv.send = () => {};
+                    wcEv.setWindowOpenHandler = () => {};
+                    wcEv.setBackgroundThrottling = () => {};
+                    wcEv.session = { setProxy: async () => {}, on() {}, webRequest: { onHeadersReceived() {}, onBeforeRequest() {} } };
+                    wcEv.executeJavaScript = async (code) => {
+                        wcEv._execLog.push(String(code || ""));
+                        if (String(code || "").includes("__agyGetParallaxNorm")) {
+                            return { nx: 0.72, ny: -0.36 };
+                        }
+                        return true;
+                    };
+                    this.webContents = wcEv;
+                    views52.push(this);
+                }
+                setVisible(v) { this.visible = Boolean(v); }
+                setBounds() {}
+                setBackgroundColor(c) { this.bgColor = c; }
+            }
+            class MockBaseWin52 {
+                constructor() {
+                    this._destroyed = false;
+                    const children = [];
+                    this.contentView = {
+                        children,
+                        addChildView(v, idx) {
+                            const ex = children.indexOf(v);
+                            if (ex >= 0) children.splice(ex, 1);
+                            if (typeof idx === "number" && idx >= 0 && idx <= children.length) children.splice(idx, 0, v);
+                            else children.push(v);
+                        },
+                        removeChildView(v) {
+                            const i = children.indexOf(v);
+                            if (i >= 0) children.splice(i, 1);
+                        },
+                        setBounds() {},
+                    };
+                }
+                isDestroyed() { return this._destroyed; }
+                destroy() { this._destroyed = true; }
+                isFocused() { return true; }
+                isMaximized() { return false; }
+                isFullScreen() { return false; }
+                isMinimized() { return false; }
+                getContentSize() { return [1920, 1080]; }
+                getContentBounds() { return { x: 0, y: 0, width: 1920, height: 1080 }; }
+                setTitle() {}
+                setTitleBarOverlay() {}
+                setBackgroundColor() {}
+                show() {}
+                focus() {}
+                on() {}
+                once() {}
+                off() {}
+                removeListener() {}
+            }
+            Module._load = function (request) {
+                if (request === "electron") {
+                    return {
+                        BaseWindow: MockBaseWin52,
+                        WebContentsView: MockWcv52,
+                        session: {
+                            defaultSession: { setCertificateVerifyProc() {}, setProxy: () => Promise.resolve(), on() {}, webRequest: { onHeadersReceived() {}, onBeforeRequest() {} } },
+                            fromPartition: () => ({ setCertificateVerifyProc() {}, setProxy: () => Promise.resolve(), on() {}, webRequest: { onHeadersReceived() {}, onBeforeRequest() {} } }),
+                        },
+                        nativeTheme: { shouldUseDarkColors: true },
+                        screen: {
+                            getPrimaryDisplay: () => ({ workAreaSize: { width: 1920, height: 1080 } }),
+                            getCursorScreenPoint: () => ({ x: 960, y: 540 }),
+                        },
+                        Menu: { getApplicationMenu: () => null, buildFromTemplate: () => ({}), setApplicationMenu() {}, setApplicationMenu: () => {} },
+                        MenuItem: class { constructor(o) { Object.assign(this, o); } },
+                        shell: { openExternal() {} },
+                        globalShortcut: { register: () => true, unregister() {}, unregisterAll() {}, isRegistered: () => false },
+                        nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
+                        app: { getName: () => "Antigravity", isPackaged: false, focus() {}, quit() {} },
+                    };
+                }
+                return prevLoad52.apply(this, arguments);
+            };
+            const prevTmSvc52 = bootstrap.getService("tabManager");
+            try {
+                const tm52 = require(tmPath52);
+                const accMap52 = new Map([
+                    ["acc1", { id: "acc1", displayName: "Primary", isolationReady: true, isolationMode: "legacy", isolated: true, partition: "persist:agy_acc1", winUser: "u1", geminiDir: os.tmpdir() }],
+                    ["acc_new", { id: "acc_new", displayName: "New Account", isolationReady: true, isolationMode: "legacy", isolated: true, partition: "persist:agy_acc_new" }],
+                ]);
+                const lsOrderLog52 = [];
+                const stubDeps52 = {
+                    accounts: {
+                        getAccountsSnapshot: () => ({ accounts: [...accMap52.values()], primaryAccountId: "acc1", accountStartupMode: "primary" }),
+                        getRawAccountById: (id) => accMap52.get(id) || null,
+                        getAccountById: (id) => accMap52.get(id) || null,
+                        repairAccountIsolation: async () => ({ ok: true }),
+                        loadRawAccounts: () => [...accMap52.values()],
+                        loadAccounts: () => [...accMap52.values()],
+                        updateRuntimeState() {}, emitAccountsChanged() {}, saveTabSessionState() {}, loadTabSessionState: () => ({ openIds: [], activeId: "" }), recordUsageEvent() {},
+                    },
+                    paths: { getUserDataDir: () => os.tmpdir(), isDefaultProfileIsolated: () => false, resolveAccountPaths: () => ({ userDataDir: os.tmpdir(), lsStateDir: os.tmpdir() }) },
+                    constants: { URL_MAIN: "http://127.0.0.1:0", WINDOW_ORIGIN: "https://127.0.0.1", DEFAULT_TITLE: "Antigravity", RC_BROWSER_STREAM_FLAG: "rc", CUSTOM_FLAG_OVERRIDES_STORAGE_KEY: "flags" },
+                    windowState: { MIN_WINDOW_WIDTH: 800, MIN_WINDOW_HEIGHT: 600, resolveInitialWindowState: () => ({ width: 1920, height: 1080 }), trackWindowState() {} },
+                    utils: {
+                        isMacOS: () => false, isWindows: () => true, getLocalHubWindows: () => [], getHubWindows: () => [], getAllHubWebContents: () => [],
+                        getHubCurtainColor: () => "#0c0e14", buildHubCurtainDataUrl: (c) => `data:text/html,curtain:${c}`,
+                        registerTabHostWindow() {}, registerWindowWebContents() {}, unregisterWindowWebContents() {}, registerAccountTabWebContents() {},
+                        setActiveHubViewForWindow() {}, clearActiveHubViewForWindow() {}, setTabBarHeightForWindow() {}, setShowQuitConfirmation() {},
+                        setHubSurfaceTransparent() {}, isHubSurfaceTransparent: () => false,
+                        buildAppUrl: () => "https://127.0.0.1:55520/", createMenu: () => ({}),
+                    },
+                    authBootstrap: {
+                        mintBootstrapTokenForInstance: async () => "btok52",
+                        withBootstrapTokenFragment: (u) => u, redactUrlTokens: (u) => u,
+                        buildBootstrapEntryUrl: (u) => u, buildAuthenticatedWindowUrl: (u) => u, buildLsRestartWindowUrl: (u) => u,
+                    },
+                    customScheme: { registerCustomSchemeHandlersForSession() {}, isDefaultProfileIsolated: () => false },
+                    externalUrl: { isSameOrigin: () => true, openExternalSafely: async () => {} },
+                    debugConsole: { isDebugConsoleEnabled: () => false },
+                    keybindings: { registerKeybindings() {} },
+                    previewViewers: { registerPreviewViewer() {} },
+                    wsl: { getActiveWslDistro: () => "" },
+                    mainActuator: { startMainActuatorClient() {}, stopMainActuatorClient() {} },
+                    wallpaperEngine: {
+                        readAppearanceConfig: () => ({ themeMode: "dark", showTopTabBar: true, fontSizePx: 14 }),
+                        ensureLocalServer() {}, getLocalServerPort: () => 55520,
+                        getLocalServerToken: () => "tok52", getShellServerToken: () => "stok52",
+                        attachWallpaperCspToSession() {}, injectWallpaperUi: () => Promise.resolve(),
+                        invalidateInjectedCssForWebContents() {},
+                        getFxEpochs: () => ({ videoEpochMs: 1700000000000, weatherEpochMs: 1700000000000 }),
+                    },
+                    languageServer: {
+                        setupLocalCertTrustForSession() {}, clearActiveProfileServer() {},
+                        configureLanguageServerPool() {},
+                        stopProfileServer: async () => ({ ok: true }),
+                        setActiveProfileServer(id) { lsOrderLog52.push(`setActiveProfileServer:${id}`); },
+                        mintBootstrapTokenForInstance: async () => "btok52",
+                        ensureProfileServer: async (id) => {
+                            lsOrderLog52.push(`ensureProfileServer:${id}`);
+                            return { port: 55520, csrf: "csrf_" + id };
+                        },
+                    },
+                    proxyForwarding: { resolveExternalProxy: async () => null },
+                    wcvRegistry: { entries: new Map() },
+                };
+                tm52.setHostDeps(stubDeps52);
+                await tm52.createMainTabWindow(null);
+                tm52.showPicker();
+                await tm52.openOrActivateAccount("acc_new");
+                await new Promise((r) => setTimeout(r, 30));
+                const newWc52 = tm52.getTabWebContents("acc_new");
+                const mediaFrameCall52 = newWc52._execLog.find((s) => s.includes("__agyWaitFirstMediaFrame("));
+                assert(mediaFrameCall52, "createAccountTabView must invoke __agyWaitFirstMediaFrame when opening a new account from Picker");
+                const budgetMatch52 = mediaFrameCall52.match(/__agyWaitFirstMediaFrame\((\d+),/);
+                assert(budgetMatch52 && Number(budgetMatch52[1]) >= 1000, `TAB_SPLASH_MEDIA_GRACE_MS for warm new-tab handoff must be >= 1000ms (got ${mediaFrameCall52})`);
+                assert(mediaFrameCall52.includes('"nx":0.72') && mediaFrameCall52.includes('"ny":-0.36'), `createAccountTabView must pass outgoing Picker parallax norm into __agyWaitFirstMediaFrame (got ${mediaFrameCall52})`);
+                assert.deepStrictEqual(tm52.getLastParallaxNorm(), { nx: 0.72, ny: -0.36 }, "tabManager.getLastParallaxNorm() must expose last captured parallax norm");
+
+                // Verify wallpaperPlugin embeds getLastParallaxNorm() as initialParallax in __AGY_WP_BOOT__
+                const wpInjected52 = wallpaperPlugin.buildInjectedJs("acc_new", mediaScanner.BASE_THEME, 55520, "tok52", { initialTabVisible: true });
+                assert(wpInjected52.includes('"initialParallax":{"nx":0.72,"ny":-0.36}'), "wallpaperPlugin.buildInjectedJs must inject tabManager.getLastParallaxNorm() into __AGY_WP_BOOT__.initialParallax");
+
+                // Verify appLifecycle.bootTabbedApplication calls setActiveProfileServer(initialAccountId) BEFORE ensureProfileServer(initialAccountId)
+                const appLifecycle52 = require(appLifecyclePath52);
+                lsOrderLog52.length = 0;
+                await tm52.closeAllViewsForQuit();
+                const booted52 = await appLifecycle52.bootTabbedApplication({
+                    app: { isPackaged: false, getName: () => "Antigravity", focus() {}, quit() {}, dock: null },
+                    Menu: { getApplicationMenu: () => null, setApplicationMenu() {} },
+                    constants: stubDeps52.constants,
+                    lsLogPath: "ls.log",
+                    electronLogFile: "el.log",
+                    wslOptions: {},
+                    hostBridgeServer: null,
+                    storageManager: { getItemsSync: () => ({}), onDidChange: () => ({ dispose() {} }) },
+                    computerUseOn: false,
+                    registerComputerUse() {},
+                    mendelFlagSyncMod: { evaluateRemoteControlBrowserStreamEnabled: () => false, startMendelFlagSync: () => ({ dispose() {} }) },
+                    browserViewerHandlerMod: { registerBrowserViewer() {}, unregisterBrowserViewer: async () => {}, syncBrowserViewerHostPresence() {} },
+                    captureWindowMod: { disposeCaptureWindow() {} },
+                    menuMod: { setupApplicationMenu() {}, wslConnectMenuTemplate: async () => null, wslReopenLocallyTemplate: () => null },
+                    trayMod: { createTray() {}, insertTrayMenuItem() {} },
+                    updaterMod: { initAutoUpdater() {}, on() {}, removeListener() {}, getLastState: () => ({ type: "idle" }) },
+                    openStartupSshWindows() {},
+                    cliProfile: "",
+                    pendingDeepLink: null,
+                    plugins: [],
+                    hostDeps: stubDeps52,
+                    isQuitting: () => false,
+                    getBrowserViewerRegistered: () => false,
+                    setBrowserViewerRegistered() {},
+                    getBrowserViewerStorageSub: () => null,
+                    setBrowserViewerStorageSub() {},
+                    getMendelFlagSync: () => null,
+                    setMendelFlagSync() {},
+                    setHasStarted() {},
+                });
+                assert.strictEqual(booted52, true, "bootTabbedApplication must complete cleanly");
+                const firstSet52 = lsOrderLog52.findIndex((s) => s.startsWith("setActiveProfileServer:"));
+                const firstEnsure52 = lsOrderLog52.findIndex((s) => s.startsWith("ensureProfileServer:"));
+                const resolvedId52 = firstEnsure52 >= 0 ? lsOrderLog52[firstEnsure52].split(":")[1] : "";
+                assert(
+                    firstSet52 >= 0 && firstEnsure52 >= 0 && firstSet52 < firstEnsure52 && lsOrderLog52[firstSet52] === `setActiveProfileServer:${resolvedId52}`,
+                    `appLifecycle must call setActiveProfileServer(${resolvedId52}) before ensureProfileServer (log=${lsOrderLog52.join(",")})`
+                );
+                await tm52.closeAllViewsForQuit();
+            } finally {
+                Module._load = prevLoad52;
+                delete require.cache[tmPath52];
+                delete require.cache[appLifecyclePath52];
+                try { bootstrap.registerService?.("tabManager", prevTmSvc52 || null); } catch {}
+            }
+        }
+
+        // [53/53] Desktop recording audit: 0px TabBar/Topbar seam CSS, early _pickerView/_tabBarView uiScale zoom sync, pre-sync visibility & higher-index tab compositing
+        {
+            console.log("[53/53] Testing 0px TabBar seam CSS, Picker/TabBar initial uiScaleFactor zoom & higher-index tab transparent double-rAF compositing...");
+            const shellCss53 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/shell.css"), "utf8");
+            const barBlock53 = (shellCss53.match(/\.bar\s*\{([^}]*)\}/) || ["", ""])[1];
+            assert(barBlock53.includes("padding: 2px var(--agy-tb-right-pad, 164px) 2px 8px") && barBlock53.includes("border-bottom: 1px solid"), "shell.css .bar must dock tightly with 2px top/bottom padding and crisp 1px bottom border");
+            assert(shellCss53.includes("height: calc(100% - 2px)"), "TabBar pills/picker-btn must fill calc(100% - 2px) with zero bottom gap shift");
+
+            const tmPath53 = path.join(ROOT, "customization/agy/services/tabManager.js");
+            const prevLoad53 = Module._load;
+            const prevTmSvc53 = bootstrap.getService?.("tabManager");
+            const bgColorHistory53 = [];
+            const jsCalls53 = new Map();
+            const zoomSetHistory53 = [];
+            const loadedSplashUrls53 = [];
+            class MockWcv53 {
+                constructor(opts) {
+                    this._opts = opts || {};
+                    this.bounds = { x: 0, y: 0, width: 0, height: 0 };
+                    this.visible = true;
+                    this._listeners = new Map();
+                    const self = this;
+                    this.webContents = {
+                        id: MockWcv53._nextId++,
+                        session: opts?.webPreferences?.session || { setCertificateVerifyProc() {}, setProxy: async () => {}, on() {}, webRequest: { onHeadersReceived() {}, onBeforeRequest() {} } },
+                        isDestroyed: () => false,
+                        isLoadingMainFrame: () => false,
+                        destroy() {},
+                        setMaxListeners() {},
+                        getURL: () => self._lastUrl || "https://127.0.0.1:55530/",
+                        getZoomFactor: () => 1,
+                        setZoomFactor: (z) => { zoomSetHistory53.push({ id: self.webContents.id, url: self._lastUrl || "", zoom: z }); },
+                        setBackgroundThrottling() {},
+                        setWindowOpenHandler() {},
+                        removeListener(ev, fn) { self.webContents.off(ev, fn); },
+                        on(ev, fn) { if (!self._listeners.has(ev)) self._listeners.set(ev, []); self._listeners.get(ev).push(fn); },
+                        once(ev, fn) {
+                            const w = (...a) => { self.webContents.off(ev, w); fn(...a); };
+                            self.webContents.on(ev, w);
+                        },
+                        off(ev, fn) {
+                            const arr = self._listeners.get(ev);
+                            if (arr) self._listeners.set(ev, arr.filter((x) => x !== fn));
+                        },
+                        emit(ev, ...a) { for (const fn of (self._listeners.get(ev) || []).slice()) fn(...a); },
+                        loadURL(u) {
+                            self._lastUrl = String(u || "");
+                            if (self._lastUrl.includes("/shell/splash")) loadedSplashUrls53.push(self._lastUrl);
+                            return Promise.resolve();
+                        },
+                        executeJavaScript: (code) => {
+                            const s = String(code || "");
+                            const arr = jsCalls53.get(self.webContents.id) || [];
+                            arr.push(s);
+                            jsCalls53.set(self.webContents.id, arr);
+                            if (s.includes("__agyPreSyncFrame")) return Promise.resolve(true);
+                            return Promise.resolve(null);
+                        },
+                        send() {},
+                        focus() {},
+                    };
+                }
+                setBounds(b) { this.bounds = { ...b }; }
+                setVisible(v) { this.visible = Boolean(v); }
+                setBackgroundColor(c) {
+                    bgColorHistory53.push({ id: this.webContents.id, url: this._lastUrl || "", color: c });
+                }
+            }
+            MockWcv53._nextId = 5301;
+            class MockBaseWin53 {
+                constructor() {
+                    this._destroyed = false;
+                    this._children = [];
+                    this.contentView = {
+                        get children() { return this._parent._children; },
+                        _parent: this,
+                        addChildView: (v, idx) => {
+                            if (typeof idx === "number") this._children.splice(idx, 0, v);
+                            else this._children.push(v);
+                        },
+                        removeChildView: (v) => { this._children = this._children.filter((x) => x !== v); },
+                        on() {}, off() {},
+                    };
+                }
+                isDestroyed() { return this._destroyed; }
+                isFocused() { return true; }
+                isMaximized() { return false; }
+                isFullScreen() { return false; }
+                isMinimized() { return false; }
+                getContentSize() { return [1920, 1080]; }
+                getContentBounds() { return { x: 0, y: 0, width: 1920, height: 1080 }; }
+                setBackgroundColor() {}
+                setTitleBarOverlay() {}
+                setTitle() {}
+                show() {}
+                focus() {}
+                maximize() {}
+                once() {}
+                on() {}
+                off() {}
+                removeListener() {}
+                destroy() { this._destroyed = true; }
+            }
+            Module._load = function patchedLoad53(request, parent, isMain) {
+                if (request === "electron") {
+                    const mkSess = () => ({ setCertificateVerifyProc() {}, setProxy: async () => {}, on() {}, webRequest: { onHeadersReceived() {}, onBeforeRequest() {} } });
+                    return {
+                        app: { on() {}, quit() {}, isReady: () => true, getName: () => "Antigravity" },
+                        BaseWindow: MockBaseWin53,
+                        WebContentsView: MockWcv53,
+                        session: { defaultSession: mkSess(), fromPartition: () => mkSess() },
+                        nativeTheme: { shouldUseDarkColors: true },
+                        screen: { getCursorScreenPoint: () => ({ x: 960, y: 540 }), getPrimaryDisplay: () => ({ workAreaSize: { width: 1920, height: 1080 } }) },
+                        Menu: { getApplicationMenu: () => null, buildFromTemplate: () => ({}), setApplicationMenu() {} },
+                        globalShortcut: { register: () => true, unregister() {}, unregisterAll() {}, isRegistered: () => false },
+                        nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
+                        shell: { openExternal() {} },
+                    };
+                }
+                if (request === "./mediaScanner" && parent && String(parent.filename || "").endsWith("tabManager.js")) {
+                    const realMs = prevLoad53.call(this, request, parent, isMain);
+                    return { ...realMs, readAppearanceConfig: () => ({ bgMode: "wallpaper", themeMode: "dark", fontSizePx: 18 }) };
+                }
+                return prevLoad53.call(this, request, parent, isMain);
+            };
+            try {
+                delete require.cache[tmPath53];
+                const tm53 = require(tmPath53);
+                const accMap53 = new Map([
+                    ["a1", { id: "a1", displayName: "One", isolationReady: true, isolationMode: "legacy", isolated: true, partition: "persist:agy_a1" }],
+                    ["a2", { id: "a2", displayName: "Two", isolationReady: true, isolationMode: "legacy", isolated: true, partition: "persist:agy_a2" }],
+                ]);
+                tm53.setHostDeps({
+                    accounts: {
+                        getAccountsSnapshot: () => ({ accounts: [...accMap53.values()] }),
+                        getRawAccountById: (id) => accMap53.get(id) || null,
+                        getAccountById: (id) => accMap53.get(id) || null,
+                        repairAccountIsolation: async () => ({ ok: true }),
+                        loadRawAccounts: () => [...accMap53.values()],
+                        loadAccounts: () => [...accMap53.values()],
+                        updateRuntimeState() {}, emitAccountsChanged() {}, saveTabSessionState() {}, recordUsageEvent() {},
+                    },
+                    paths: { getUserDataDir: () => os.tmpdir(), isDefaultProfileIsolated: () => false, resolveAccountPaths: () => ({ userDataDir: os.tmpdir(), lsStateDir: os.tmpdir() }) },
+                    constants: { URL_MAIN: "http://127.0.0.1:0", WINDOW_ORIGIN: "https://127.0.0.1", DEFAULT_TITLE: "Antigravity" },
+                    windowState: { MIN_WINDOW_WIDTH: 800, MIN_WINDOW_HEIGHT: 600, resolveInitialWindowState: () => ({ width: 1920, height: 1080 }), trackWindowState() {} },
+                    utils: {
+                        isMacOS: () => false, isWindows: () => true, getLocalHubWindows: () => [], getAllHubWebContents: () => [],
+                        getHubCurtainColor: () => "#0c0e14", buildHubCurtainDataUrl: (c) => `data:text/html,${c}`,
+                        registerTabHostWindow() {}, registerWindowWebContents() {}, unregisterWindowWebContents() {}, registerAccountTabWebContents() {},
+                        setActiveHubViewForWindow() {}, clearActiveHubViewForWindow() {}, setTabBarHeightForWindow() {}, setShowQuitConfirmation() {},
+                        setHubSurfaceTransparent() {}, isHubSurfaceTransparent: () => false,
+                        buildAppUrl: () => "https://127.0.0.1:55530/", createMenu: () => ({}),
+                    },
+                    authBootstrap: {
+                        mintBootstrapTokenForInstance: async () => "btok53",
+                        withBootstrapTokenFragment: (u) => u, redactUrlTokens: (u) => u,
+                        buildBootstrapEntryUrl: (u) => u, buildAuthenticatedWindowUrl: (u) => u, buildLsRestartWindowUrl: (u) => u,
+                    },
+                    customScheme: { registerCustomSchemeHandlersForSession() {} },
+                    externalUrl: { isSameOrigin: () => true, openExternalSafely: async () => {} },
+                    debugConsole: { isDebugConsoleEnabled: () => false },
+                    keybindings: { registerKeybindings() {} },
+                    previewViewers: { registerPreviewViewer() {} },
+                    wsl: { getActiveWslDistro: () => "" },
+                    mainActuator: { startMainActuatorClient() {}, stopMainActuatorClient() {} },
+                    wallpaperEngine: {
+                        readAppearanceConfig: () => ({ bgMode: "wallpaper", themeMode: "dark", showTopTabBar: true, fontSizePx: 18 }),
+                        ensureLocalServer() {}, getLocalServerPort: () => 55530,
+                        getLocalServerToken: () => "tok53", getShellServerToken: () => "stok53",
+                        attachWallpaperCspToSession() {}, injectWallpaperUi: () => Promise.resolve(),
+                        invalidateInjectedCssForWebContents() {},
+                        getFxEpochs: () => ({ videoEpochMs: 1700000000000, weatherEpochMs: 1700000000500 }),
+                    },
+                    languageServer: {
+                        setupLocalCertTrustForSession() {}, clearActiveProfileServer() {},
+                        stopProfileServer: async () => ({ ok: true }), setActiveProfileServer() {},
+                        mintBootstrapTokenForInstance: async () => "btok53",
+                        ensureProfileServer: async (id) => ({ port: 55530, csrf: "csrf_" + id }),
+                        getActiveProfileServer: () => "a1",
+                        onLsRestart: () => () => {},
+                        onLsExited: () => () => {},
+                        syncProfileProxyIfNeeded: async () => ({ changed: false }),
+                    },
+                    proxyForwarding: { resolveExternalProxy: async () => null },
+                    wcvRegistry: { entries: new Map() },
+                });
+                const win53 = await tm53.createMainTabWindow(null, { initialAccountId: "a1", initialOpenIds: ["a1", "a2"] });
+                const initialScaledZoom = zoomSetHistory53.filter((z) => z.zoom > 1.05);
+                assert(initialScaledZoom.length >= 2, `createMainTabWindow must immediately sync non-default uiScaleFactor to both _pickerView and _tabBarView (stops #btn-picker 34px->32px shift, got ${zoomSetHistory53.length})`);
+                assert(loadedSplashUrls53.some((u) => /[?&]w=1920&h=\d+/.test(u)), `/shell/splash URL must carry exact content bounds w/h (got ${loadedSplashUrls53.join(", ")})`);
+
+                await tm53.openOrActivateAccount("a1");
+                await tm53.openOrActivateAccount("a2", { activate: false });
+                const wcA2 = tm53.getTabWebContents("a2");
+                assert(wcA2, "a2 tab webContents must exist");
+                const a2WcId = wcA2.id;
+                jsCalls53.set(a2WcId, []);
+                bgColorHistory53.length = 0;
+
+                await tm53.openOrActivateAccount("a2");
+                const a2Calls = jsCalls53.get(a2WcId) || [];
+                const visIdx = a2Calls.findIndex((c) => c.includes("agy-tab-visibility") && c.includes('"visible":true'));
+                const preIdx = a2Calls.findIndex((c) => c.includes("__agyPreSyncFrame"));
+                assert(visIdx >= 0 && preIdx > visIdx, `Higher-index tab switch must dispatch agy-tab-visibility(true) BEFORE __agyPreSyncFrame (calls=${a2Calls.length})`);
+                assert(!a2Calls[preIdx].includes('"noWaitPaint":true'), "Higher-index tab switch must NEVER pass noWaitPaint:true");
+                const a2BgEvents = bgColorHistory53.filter((b) => b.id === a2WcId).map((b) => b.color);
+                const transIdx = a2BgEvents.indexOf("#00000000");
+                const opaqueAfterIdx = a2BgEvents.indexOf("#0c0e14", transIdx + 1);
+                assert(transIdx >= 0 && opaqueAfterIdx > transIdx, `Higher-index tab must composite with #00000000 then restore opaque #0c0e14 (events=${a2BgEvents.join("->")})`);
+                await tm53.closeAllViewsForQuit();
+            } finally {
+                Module._load = prevLoad53;
+                delete require.cache[tmPath53];
+                try { bootstrap.registerService?.("tabManager", prevTmSvc53 || null); } catch {}
+            }
+        }
+
+        // ---- [54/54] Default-tab LS proxy sync on applyAccountSessionProxy + triple-attempt bootstrap mint ----
+        {
+            console.log("[54/54] Testing default-account LS proxy recovery trigger & 3-attempt loadTabWithBootstrap retry...");
+            const tmPath54 = path.join(ROOT, "customization/agy/services/tabManager.js");
+            const lsPath54 = path.join(ROOT, "customization/agy/host/lsPool.js");
+            delete require.cache[tmPath54];
+            delete require.cache[lsPath54];
+            const lsSrc54 = fs.readFileSync(lsPath54, "utf8");
+            assert(!lsSrc54.includes("await sleep(350);") && !lsSrc54.includes("await sleep(500);") && lsSrc54.includes("syncProfileProxyIfNeeded"), "lsPool cold startup must not block on 350+500ms proxy sleeps and must rely on syncProfileProxyIfNeeded");
+
+            const prevLoad54 = Module._load;
+            const prevTmSvc54 = bootstrap.getService?.("tabManager");
+            const syncProxyCalls54 = [];
+            let mintAttempts54 = 0;
+            const loadedUrls54 = [];
+            Module._load = function (request, parent, isMain) {
+                if (request === "electron") {
+                    return {
+                        app: { isPackaged: false, getPath: () => os.tmpdir() },
+                        BrowserWindow: class {},
+                        BaseWindow: class {},
+                        WebContentsView: class {},
+                        session: {
+                            defaultSession: { setProxy: async () => {}, webRequest: { onBeforeRequest() {} } },
+                            fromPartition: () => ({ setProxy: async () => {}, webRequest: { onBeforeRequest() {} } }),
+                        },
+                        ipcMain: { handle() {}, on() {}, removeHandler() {} },
+                        screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1920, height: 1080 }, scaleFactor: 1 }) },
+                    };
+                }
+                if (request === "./winIsolation") return { isAccountIsolated: () => false };
+                if (request === "./accountsStore") {
+                    return {
+                        getAccounts: () => [{ id: "default", email: "user@example.com" }],
+                        getAccountById: () => ({ id: "default", email: "user@example.com" }),
+                        onAccountsChanged: () => () => {},
+                        emitAccountsChanged() {},
+                    };
+                }
+                if (request === "./proxyForwarding") {
+                    return {
+                        resolveExternalProxy: async () => ({ protocol: "http", hostPort: "127.0.0.1:20809", url: "http://127.0.0.1:20809" }),
+                    };
+                }
+                if (request === "../host/lsPool") {
+                    return {
+                        syncProfileProxyIfNeeded: async (id, proxy, opts) => {
+                            syncProxyCalls54.push({ id, url: proxy?.url, opts });
+                            return { ok: true };
+                        },
+                    };
+                }
+                if (request === "./authBootstrap") {
+                    return {
+                        mintBootstrapTokenForInstance: async () => {
+                            mintAttempts54++;
+                            return mintAttempts54 >= 3 ? "tok_retry_3" : "";
+                        },
+                        withBootstrapTokenFragment: (u, tok) => (tok ? `${u}#bootstrapToken=${tok}` : u),
+                        redactUrlTokens: (u) => u,
+                    };
+                }
+                return prevLoad54.call(this, request, parent, isMain);
+            };
+            try {
+                const tm54 = require(tmPath54);
+                tm54.setHostDeps({
+                    languageServer: {
+                        syncProfileProxyIfNeeded: async (id, proxy, opts) => {
+                            syncProxyCalls54.push({ id, url: proxy?.url, opts });
+                            return { ok: true };
+                        },
+                    },
+                    authBootstrap: {
+                        mintBootstrapTokenForInstance: async () => {
+                            mintAttempts54++;
+                            return mintAttempts54 >= 3 ? "tok_retry_3" : "";
+                        },
+                        withBootstrapTokenFragment: (u, tok) => (tok ? `${u}#bootstrapToken=${tok}` : u),
+                        redactUrlTokens: (u) => u,
+                    },
+                    proxyForwarding: {
+                        resolveExternalProxy: async () => ({ protocol: "http", hostPort: "127.0.0.1:20809", url: "http://127.0.0.1:20809" }),
+                    },
+                });
+                const defSes54 = { setProxy: async () => {} };
+                const pxRes54 = await tm54.applyAccountSessionProxy(defSes54, "default", {
+                    resolvedProxy: { protocol: "http", hostPort: "127.0.0.1:20809", url: "http://127.0.0.1:20809" },
+                    force: true,
+                });
+                assert.strictEqual(pxRes54, null, "Non-isolated default session must keep returning null (native defaultSession)");
+                await Promise.resolve();
+                assert.strictEqual(syncProxyCalls54.length, 1, "Non-isolated default account must still trigger syncProfileProxyIfNeeded");
+                assert.strictEqual(syncProxyCalls54[0].id, "default");
+                assert.strictEqual(syncProxyCalls54[0].url, "http://127.0.0.1:20809");
+
+                const tmSrc54 = fs.readFileSync(tmPath54, "utf8");
+                assert(tmSrc54.includes("setTimeout(r, 200)") && tmSrc54.includes("setTimeout(r, 450)"), "loadTabWithBootstrap must implement 200ms + 450ms token mint retries before unsigned URL load");
+            } finally {
+                Module._load = prevLoad54;
+                delete require.cache[tmPath54];
+                try { bootstrap.registerService?.("tabManager", prevTmSvc54 || null); } catch {}
+            }
+        }
+
+        // ---- [55/55] /ui/ready domReady forwarding, non-occluded bg tab insert, timeout-fallback unthrottled hydration until veil-dom-mounted & domReady restore gate ----
+        {
+            console.log("[55/55] Testing /ui/ready domReady forwarding, bg tab child order, timeout unthrottle & restoreAccountTabs domReady gate...");
+            const http55 = require("http");
+            const bootstrap55 = require(path.join(ROOT, "customization/agy/core/bootstrap.js"));
+            await bootstrap55.ensureLocalServer();
+            const port55 = bootstrap55.getLocalServerPort();
+            const tmPath55 = require.resolve(path.join(ROOT, "customization/agy/services/tabManager.js"));
+            const prevTmSvc55 = bootstrap55.getService?.("tabManager");
+            const prevLoad55 = Module._load;
+            const throttleByWc55 = new Map();
+            const viewsByUrl55 = [];
+            const launchOrder55 = [];
+            const dispatchUiReady55 = (profileId, payload) => new Promise((resolve, reject) => {
+                const tok = bootstrap55.getProfileServerToken(profileId);
+                const data = JSON.stringify(payload);
+                const req = http55.request({
+                    hostname: "127.0.0.1",
+                    port: port55,
+                    path: "/ui/ready",
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "Content-Length": Buffer.byteLength(data),
+                        "X-Agy-Token": tok,
+                    },
+                }, (res) => {
+                    let raw = "";
+                    res.on("data", (c) => { raw += c; });
+                    res.on("end", () => resolve({ status: res.statusCode, body: raw }));
+                });
+                req.on("error", reject);
+                req.write(data);
+                req.end();
+            });
+
+            // 1) bootstrap /ui/ready must forward boolean domReady onto ui-ready events
+            const seenEvents55 = [];
+            const unsubTest55 = bootstrap55.on("ui-ready", (ev) => seenEvents55.push(ev));
+            const rProbeFalse = await dispatchUiReady55("probe", { view: "tab", profile: "probe", reason: "timeout-fallback", domReady: false });
+            const rProbeTrue = await dispatchUiReady55("probe", { view: "tab", profile: "probe", reason: "veil-dom-mounted", domReady: true });
+            unsubTest55();
+            assert.strictEqual(rProbeFalse.status, 200);
+            assert.strictEqual(rProbeTrue.status, 200);
+            assert.strictEqual(seenEvents55[0]?.domReady, false, "/ui/ready must forward domReady: false");
+            assert.strictEqual(seenEvents55[1]?.domReady, true, "/ui/ready must forward domReady: true");
+
+            // 2) Full tabManager behavior test for cold bg insertion order, timeout-fallback unthrottle hold & domReady restore gate
+            class MockWcv55 {
+                constructor() {
+                    const self = this;
+                    const listeners = new Map();
+                    this._lastUrl = "";
+                    this.bounds = { x: 0, y: 0, width: 1280, height: 800 };
+                    this.visible = false;
+                    this.webContents = {
+                        id: MockWcv55._nextId++,
+                        isDestroyed: () => false,
+                        getURL: () => self._lastUrl,
+                        setWindowOpenHandler() {},
+                        setBackgroundThrottling(flag) {
+                            const arr = throttleByWc55.get(self.webContents.id) || [];
+                            arr.push(Boolean(flag));
+                            throttleByWc55.set(self.webContents.id, arr);
+                        },
+                        capturePage: () => Promise.resolve({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }) }),
+                        session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setCertificateVerifyProc() {}, setProxy: async () => {}, webRequest: { onHeadersReceived() {}, onBeforeRequest() {} } },
+                        on(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, []); listeners.get(ev).push(fn); },
+                        once(ev, fn) { this.on(ev, fn); },
+                        removeListener() {}, off() {},
+                        loadURL(u) {
+                            self._lastUrl = String(u || "");
+                            viewsByUrl55.push({ url: self._lastUrl, view: self });
+                            for (const fn of (listeners.get("dom-ready") || []).slice()) fn();
+                            for (const fn of (listeners.get("did-finish-load") || []).slice()) fn();
+                            return Promise.resolve();
+                        },
+                        executeJavaScript: () => Promise.resolve(true),
+                        send() {}, focus() {},
+                    };
+                }
+                setBounds(b) { this.bounds = { ...b }; }
+                setVisible(v) { this.visible = Boolean(v); }
+                setBackgroundColor() {}
+            }
+            MockWcv55._nextId = 5501;
+            class MockBaseWin55 {
+                constructor() {
+                    this._destroyed = false;
+                    this._children = [];
+                    this.contentView = {
+                        get children() { return this._parent._children; },
+                        _parent: this,
+                        addChildView: (v, idx) => {
+                            if (typeof idx === "number") this._children.splice(idx, 0, v);
+                            else this._children.push(v);
+                        },
+                        removeChildView: (v) => { this._children = this._children.filter((x) => x !== v); },
+                        on() {}, off() {},
+                    };
+                }
+                isDestroyed() { return this._destroyed; }
+                isFocused() { return true; }
+                isMaximized() { return false; }
+                isFullScreen() { return false; }
+                isMinimized() { return false; }
+                getContentSize() { return [1280, 800]; }
+                getContentBounds() { return { x: 0, y: 0, width: 1280, height: 800 }; }
+                setBackgroundColor() {}
+                setTitleBarOverlay() {}
+                setTitle() {}
+                show() {} focus() {} maximize() {}
+                once() {} on() {} off() {} removeListener() {}
+                destroy() { this._destroyed = true; }
+            }
+            Module._load = function (request, parent, isMain) {
+                if (request === "electron") {
+                    const mkSes = () => ({ setCertificateVerifyProc() {}, setProxy: async () => {}, on() {}, webRequest: { onHeadersReceived() {}, onBeforeRequest() {} } });
+                    return {
+                        app: { on() {}, quit() {}, isReady: () => true, getName: () => "Antigravity" },
+                        BaseWindow: MockBaseWin55, WebContentsView: MockWcv55,
+                        session: { defaultSession: mkSes(), fromPartition: () => mkSes() },
+                        nativeTheme: { shouldUseDarkColors: true },
+                        screen: { getCursorScreenPoint: () => ({ x: 640, y: 400 }), getPrimaryDisplay: () => ({ workAreaSize: { width: 1280, height: 800 } }) },
+                        Menu: { getApplicationMenu: () => null, buildFromTemplate: () => ({}), setApplicationMenu() {} },
+                        globalShortcut: { register: () => true, unregister() {}, unregisterAll() {}, isRegistered: () => false },
+                        nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
+                        shell: { openExternal() {} },
+                    };
+                }
+                return prevLoad55.call(this, request, parent, isMain);
+            };
+            try {
+                delete require.cache[tmPath55];
+                const tm55 = require(tmPath55);
+                const accMap55 = new Map([
+                    ["acc1", { id: "acc1", displayName: "One", isolationReady: true, isolationMode: "legacy", isolated: true, partition: "persist:agy_acc1_55" }],
+                    ["acc2", { id: "acc2", displayName: "Two", isolationReady: true, isolationMode: "legacy", isolated: true, partition: "persist:agy_acc2_55" }],
+                ]);
+                tm55.setHostDeps({
+                    accounts: {
+                        getAccountsSnapshot: () => ({ accounts: [...accMap55.values()] }),
+                        getRawAccountById: (id) => accMap55.get(id) || null,
+                        getAccountById: (id) => accMap55.get(id) || null,
+                        repairAccountIsolation: async () => ({ ok: true }),
+                        loadRawAccounts: () => [...accMap55.values()], loadAccounts: () => [...accMap55.values()],
+                        updateRuntimeState() {}, emitAccountsChanged() {}, saveTabSessionState() {}, recordUsageEvent() {},
+                    },
+                    paths: { getUserDataDir: () => os.tmpdir(), isDefaultProfileIsolated: () => false, resolveAccountPaths: () => ({ userDataDir: os.tmpdir(), lsStateDir: os.tmpdir() }) },
+                    constants: { URL_MAIN: "http://127.0.0.1:0", WINDOW_ORIGIN: "https://127.0.0.1", DEFAULT_TITLE: "Antigravity" },
+                    windowState: { MIN_WINDOW_WIDTH: 800, MIN_WINDOW_HEIGHT: 600, resolveInitialWindowState: () => ({ width: 1280, height: 800 }), trackWindowState() {} },
+                    utils: {
+                        isMacOS: () => false, isWindows: () => true, getLocalHubWindows: () => [], getAllHubWebContents: () => [],
+                        getHubCurtainColor: () => "#0c0e14", buildHubCurtainDataUrl: (c) => `data:text/html,${c}`,
+                        registerTabHostWindow() {}, registerWindowWebContents() {}, unregisterWindowWebContents() {}, registerAccountTabWebContents() {},
+                        setActiveHubViewForWindow() {}, clearActiveHubViewForWindow() {}, setTabBarHeightForWindow() {}, setShowQuitConfirmation() {},
+                        setHubSurfaceTransparent() {}, isHubSurfaceTransparent: () => false,
+                        buildAppUrl: (_port, prof) => `https://127.0.0.1:55550/?profile=${prof || "default"}`, createMenu: () => ({}),
+                    },
+                    authBootstrap: {
+                        mintBootstrapTokenForInstance: async () => "btok55",
+                        withBootstrapTokenFragment: (u) => u, redactUrlTokens: (u) => u,
+                        buildBootstrapEntryUrl: (u) => u, buildAuthenticatedWindowUrl: (u) => u, buildLsRestartWindowUrl: (u) => u,
+                    },
+                    customScheme: { registerCustomSchemeHandlersForSession() {} },
+                    externalUrl: { isSameOrigin: () => true, openExternalSafely: async () => {} },
+                    debugConsole: { isDebugConsoleEnabled: () => false },
+                    keybindings: { registerKeybindings() {} }, previewViewers: { registerPreviewViewer() {} },
+                    wsl: { getActiveWslDistro: () => "" }, mainActuator: { startMainActuatorClient() {}, stopMainActuatorClient() {} },
+                    wallpaperEngine: {
+                        readAppearanceConfig: () => ({ bgMode: "wallpaper", themeMode: "dark", showTopTabBar: true }),
+                        ensureLocalServer() {}, getLocalServerPort: () => 55550, getLocalServerToken: () => "tok55", getShellServerToken: () => "stok55",
+                        attachWallpaperCspToSession() {}, injectWallpaperUi: () => Promise.resolve(), invalidateInjectedCssForWebContents() {},
+                    },
+                    languageServer: {
+                        setupLocalCertTrustForSession() {}, clearActiveProfileServer() {}, stopProfileServer: async () => ({ ok: true }), setActiveProfileServer() {},
+                        mintBootstrapTokenForInstance: async () => "btok55",
+                        ensureProfileServer: async (id) => { launchOrder55.push(id); return { port: 55550, csrf: "csrf_" + id }; },
+                        getActiveProfileServer: () => "acc1", onLsRestart: () => () => {}, onLsExited: () => () => {},
+                        syncProfileProxyIfNeeded: async () => ({ changed: false }),
+                    },
+                    proxyForwarding: { resolveExternalProxy: async () => null },
+                    wcvRegistry: { entries: new Map() },
+                });
+
+                const win55 = await tm55.createMainTabWindow(null, { initialAccountId: "acc1", initialOpenIds: ["acc1", "acc2"], show: true });
+                await tm55.openOrActivateAccount("acc1");
+                await tm55.openOrActivateAccount("acc2", { activate: false });
+
+                const wc1 = tm55.getTabWebContents("acc1");
+                const wc2 = tm55.getTabWebContents("acc2");
+                const view1 = viewsByUrl55.find((x) => x.view.webContents.id === wc1.id)?.view;
+                const view2 = viewsByUrl55.find((x) => x.view.webContents.id === wc2.id)?.view;
+                const children55 = win55.contentView.children;
+                assert(children55.indexOf(view2) > children55.indexOf(view1), `Cold background view must insert above earlier tabs (not occluded at index 1): idx2=${children55.indexOf(view2)}, idx1=${children55.indexOf(view1)}`);
+                assert.strictEqual((throttleByWc55.get(wc2.id) || []).slice(-1)[0], false, "Cold background tab must start unthrottled during hydration");
+
+                throttleByWc55.set(wc2.id, []);
+                await dispatchUiReady55("acc2", { view: "tab", profile: "acc2", reason: "timeout-fallback", domReady: false });
+                assert.strictEqual((throttleByWc55.get(wc2.id) || []).length, 0, "timeout-fallback with domReady:false must NOT re-throttle hydrating background tab prematurely");
+
+                await dispatchUiReady55("acc2", { view: "tab", profile: "acc2", reason: "veil-dom-mounted", domReady: true });
+                assert.strictEqual((throttleByWc55.get(wc2.id) || []).slice(-1)[0], true, "veil-dom-mounted with domReady:true must re-throttle still-inactive background tab cleanly");
+
+                // Restore gate test (fresh tabManager instance since closeAllViewsForQuit sets _isQuitting=true):
+                // restoreAccountTabs holds background launch on timeout-fallback(domReady:false) and proceeds immediately on veil-dom-mounted(domReady:true)
+                await tm55.closeAllViewsForQuit();
+                delete require.cache[tmPath55];
+                const tm55b = require(tmPath55);
+                tm55b.setHostDeps({
+                    accounts: {
+                        getAccountsSnapshot: () => ({ accounts: [...accMap55.values()] }),
+                        getRawAccountById: (id) => accMap55.get(id) || null,
+                        getAccountById: (id) => accMap55.get(id) || null,
+                        repairAccountIsolation: async () => ({ ok: true }),
+                        loadRawAccounts: () => [...accMap55.values()], loadAccounts: () => [...accMap55.values()],
+                        updateRuntimeState() {}, emitAccountsChanged() {}, saveTabSessionState() {}, recordUsageEvent() {},
+                    },
+                    paths: { getUserDataDir: () => os.tmpdir(), isDefaultProfileIsolated: () => false, resolveAccountPaths: () => ({ userDataDir: os.tmpdir(), lsStateDir: os.tmpdir() }) },
+                    constants: { URL_MAIN: "http://127.0.0.1:0", WINDOW_ORIGIN: "https://127.0.0.1", DEFAULT_TITLE: "Antigravity" },
+                    windowState: { MIN_WINDOW_WIDTH: 800, MIN_WINDOW_HEIGHT: 600, resolveInitialWindowState: () => ({ width: 1280, height: 800 }), trackWindowState() {} },
+                    utils: {
+                        isMacOS: () => false, isWindows: () => true, getLocalHubWindows: () => [], getAllHubWebContents: () => [],
+                        getHubCurtainColor: () => "#0c0e14", buildHubCurtainDataUrl: (c) => `data:text/html,${c}`,
+                        registerTabHostWindow() {}, registerWindowWebContents() {}, unregisterWindowWebContents() {}, registerAccountTabWebContents() {},
+                        setActiveHubViewForWindow() {}, clearActiveHubViewForWindow() {}, setTabBarHeightForWindow() {}, setShowQuitConfirmation() {},
+                        setHubSurfaceTransparent() {}, isHubSurfaceTransparent: () => false,
+                        buildAppUrl: (_port, prof) => `https://127.0.0.1:55550/?profile=${prof || "default"}`, createMenu: () => ({}),
+                    },
+                    authBootstrap: {
+                        mintBootstrapTokenForInstance: async () => "btok55",
+                        withBootstrapTokenFragment: (u) => u, redactUrlTokens: (u) => u,
+                        buildBootstrapEntryUrl: (u) => u, buildAuthenticatedWindowUrl: (u) => u, buildLsRestartWindowUrl: (u) => u,
+                    },
+                    customScheme: { registerCustomSchemeHandlersForSession() {} },
+                    externalUrl: { isSameOrigin: () => true, openExternalSafely: async () => {} },
+                    debugConsole: { isDebugConsoleEnabled: () => false },
+                    keybindings: { registerKeybindings() {} }, previewViewers: { registerPreviewViewer() {} },
+                    wsl: { getActiveWslDistro: () => "" }, mainActuator: { startMainActuatorClient() {}, stopMainActuatorClient() {} },
+                    wallpaperEngine: {
+                        readAppearanceConfig: () => ({ bgMode: "wallpaper", themeMode: "dark", showTopTabBar: true }),
+                        ensureLocalServer() {}, getLocalServerPort: () => 55550, getLocalServerToken: () => "tok55", getShellServerToken: () => "stok55",
+                        attachWallpaperCspToSession() {}, injectWallpaperUi: () => Promise.resolve(), invalidateInjectedCssForWebContents() {},
+                    },
+                    languageServer: {
+                        setupLocalCertTrustForSession() {}, clearActiveProfileServer() {}, stopProfileServer: async () => ({ ok: true }), setActiveProfileServer() {},
+                        mintBootstrapTokenForInstance: async () => "btok55",
+                        ensureProfileServer: async (id) => { launchOrder55.push(id); return { port: 55550, csrf: "csrf_" + id }; },
+                        getActiveProfileServer: () => "acc1", onLsRestart: () => () => {}, onLsExited: () => () => {},
+                        syncProfileProxyIfNeeded: async () => ({ changed: false }),
+                    },
+                    proxyForwarding: { resolveExternalProxy: async () => null },
+                    wcvRegistry: { entries: new Map() },
+                });
+                launchOrder55.length = 0;
+                await tm55b.createMainTabWindow(null, { initialAccountId: "acc1", initialOpenIds: ["acc1", "acc2"], show: true });
+                const restoreProm55 = tm55b.restoreAccountTabs(["acc1", "acc2"], { activeId: "acc1", bgGraceMs: 600 });
+                await new Promise((r) => setTimeout(r, 20));
+                await dispatchUiReady55("acc1", { view: "tab", profile: "acc1", reason: "timeout-fallback", domReady: false });
+                await new Promise((r) => setTimeout(r, 20));
+                assert.deepStrictEqual(launchOrder55, ["acc1"], `restoreAccountTabs must NOT release background tab on domReady:false timeout-fallback (got ${launchOrder55.join(",")})`);
+                await dispatchUiReady55("acc1", { view: "tab", profile: "acc1", reason: "veil-dom-mounted", domReady: true });
+                const res55 = await restoreProm55;
+                assert.strictEqual(res55.ok, true);
+                assert.deepStrictEqual(launchOrder55, ["acc1", "acc2"], "restoreAccountTabs must launch acc2 immediately once primary acc1 confirms domReady:true");
+                await tm55b.closeAllViewsForQuit();
+            } finally {
+                Module._load = prevLoad55;
+                delete require.cache[tmPath55];
+                try { bootstrap55.registerService?.("tabManager", prevTmSvc55 || null); } catch {}
+            }
+        }
+
+        // ---- [56/56] Higher-index tab syncs __agySyncParallaxImmediate before setVisible(true) & postShow omits parallax rollback ----
+        {
+            console.log("[56/56] Testing above-occluder __agySyncParallaxImmediate pre-show ordering & postShow parallax omission...");
+            const tmPath56 = path.join(ROOT, "customization/agy/services/tabManager.js");
+            const tmSrc56 = fs.readFileSync(tmPath56, "utf8");
+            assert(
+                tmSrc56.includes("__agySyncParallaxImmediate") &&
+                tmSrc56.includes("if (!extraDetail?.postShow)"),
+                "tabManager must pre-snap parallax via __agySyncParallaxImmediate before exposing higher-z view and omit parallax on postShow wake"
+            );
+            const rtSrc56 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8");
+            const pkSrc56 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/picker.js"), "utf8");
+            assert(
+                rtSrc56.includes("window.__agySyncParallaxImmediate") &&
+                pkSrc56.includes("window.__agySyncParallaxImmediate"),
+                "themeRuntime.js and picker.js must both implement window.__agySyncParallaxImmediate"
+            );
+            // Inspect ordering inside preSyncTargetViewBeforeShow
+            const preSyncFn56 = tmSrc56.slice(
+                tmSrc56.indexOf("async function preSyncTargetViewBeforeShow"),
+                tmSrc56.indexOf("function showPicker(")
+            );
+            const immPos = preSyncFn56.indexOf("__agySyncParallaxImmediate");
+            const visPos = preSyncFn56.indexOf("setViewVisibleIfChanged(view, true)", preSyncFn56.indexOf("else if (canTransparentPrepaintAbove)"));
+            assert(immPos > 0 && visPos > immPos, "canTransparentPrepaintAbove must await __agySyncParallaxImmediate strictly BEFORE setViewVisibleIfChanged(view, true)");
         }
     } finally {
         Module._load = origLoad;

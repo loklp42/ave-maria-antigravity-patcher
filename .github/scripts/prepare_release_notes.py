@@ -65,7 +65,7 @@ def parse_changelog_entry(changelog_text: str, tag: str) -> Optional[Tuple[str, 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Prepare GitHub Release title & notes from CHANGELOG.md")
-    parser.add_argument("--tag", required=True, help="Git tag name, e.g. v2.38.0")
+    parser.add_argument("--tag", required=True, help="Git tag name, e.g. v2.2.0")
     parser.add_argument("--changelog", default="CHANGELOG.md", help="Path to CHANGELOG.md")
     parser.add_argument("--out-body", required=True, help="Where to write extracted markdown body")
     parser.add_argument("--out-title", default="", help="Optional path to write release title in UTF-8")

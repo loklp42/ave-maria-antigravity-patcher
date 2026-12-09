@@ -1,5 +1,7 @@
 /* ===== 6. Titlebar, Modals, Settings, Inputs (Consistent Transparency & Unified Radius) ===== */
 /* Hide duplicate in-app window controls (shell tab bar or no-topbar BaseWindow titleBarOverlay owns native controls) */
+[data-testid="custom-window-controls"],
+[data-window-controls],
 html[data-agy-theme-mode] [data-testid="custom-window-controls"],
 html[data-agy-theme-mode] [data-window-controls] {
     display: none !important;
@@ -46,6 +48,8 @@ html[data-agy-theme-mode] div:has(> div > [data-testid="title-menu-bar"])::befor
     inset: 0 !important;
     z-index: -1 !important;
     pointer-events: none !important;
+    contain: layout style paint !important;
+    transform: translateZ(0) !important;
     background-color: var(--agy-surface-titlebar, var(--agy-surface-editor)) !important;
     backdrop-filter: blur(var(--agy-panel-blur, 20px)) !important;
     -webkit-backdrop-filter: blur(var(--agy-panel-blur, 20px)) !important;
@@ -1097,6 +1101,79 @@ select.bg-background {
     color: var(--agy-fg) !important;
 }
 
+/* Repeating cards inside scrollable chat viewport skip stacked per-card GPU backdrop-filter passes (even on static wallpapers) */
+html[data-agy-theme-mode] body[data-agy-theme] [data-main-content-body] :is(
+    .bg-card,
+    .group\/terminal-card,
+    .group\/run-command
+):not(:where([role="dialog"], [role="menu"], [role="listbox"], [data-agy-surface-panel])) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    contain: layout style;
+}
+/* Cap titlebar backdrop-filter blur radius during cold-start transform reveal to cut GPU pixel-sample cost ~9x */
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]):not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]):not([data-agy-live-video="1"]) div:has(> div > [data-testid="title-menu-bar"])::before {
+    backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 6px)) !important;
+    -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 6px)) !important;
+}
+
+/* Parallax & Live FX GPU budget: skip per-card backdrop-filter passes over moving layers & cap persistent chrome blur to 8px */
+html[data-agy-parallax="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) body[data-agy-theme] :is(
+    .bg-card,
+    .group\/terminal-card,
+    .group\/run-command,
+    .agy-select-trigger
+),
+html[data-agy-fx-budget="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) body[data-agy-theme] :is(
+    .bg-card,
+    .group\/terminal-card,
+    .group\/run-command,
+    .agy-select-trigger
+) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+html[data-agy-parallax="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) div:has(> div > [data-testid="title-menu-bar"])::before,
+html[data-agy-fx-budget="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) div:has(> div > [data-testid="title-menu-bar"])::before,
+html:is([data-agy-parallax="1"], [data-agy-fx-budget="1"]):not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) :is(
+    .agy-titlebar:not([data-testid="title-menu-bar"] .agy-titlebar):not(:has([data-testid="title-menu-bar"])),
+    .tabs-and-actions-container:not([data-testid="title-menu-bar"] .tabs-and-actions-container),
+    [data-testid="settings-sidebar"],
+    [data-testid="tab-file-tree-sidebar"],
+    [data-testid="terminals-and-tasks-sidebar"],
+    [data-testid="subagent-tab-sidebar"],
+    [data-testid="bottom-terminal-panel"],
+    [data-testid="bottom-terminal-panel-sidebar"],
+    [data-testid*="drawer"],
+    [data-testid*="browser-toolbar"],
+    [data-testid*="address-bar"],
+    [data-testid*="url-bar"]
+):not(:where([role="dialog"] *, .agy-dialog *, .settings-modal-container *, [data-testid="settings-modal"] *, [data-agy-surface-panel="modal"] *)) {
+    backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 8px)) !important;
+    -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 8px)) !important;
+}
+html[data-agy-live-video="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) div:has(> div > [data-testid="title-menu-bar"])::before,
+html[data-agy-live-video="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) .agy-titlebar:not([data-testid="title-menu-bar"] .agy-titlebar):not(:has([data-testid="title-menu-bar"])) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+html[data-agy-live-video="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) :is(
+    .tabs-and-actions-container:not([data-testid="title-menu-bar"] .tabs-and-actions-container),
+    [data-testid="settings-sidebar"],
+    [data-testid="tab-file-tree-sidebar"],
+    [data-testid="terminals-and-tasks-sidebar"],
+    [data-testid="subagent-tab-sidebar"],
+    [data-testid="bottom-terminal-panel"],
+    [data-testid="bottom-terminal-panel-sidebar"],
+    [data-testid*="drawer"],
+    [data-testid*="browser-toolbar"],
+    [data-testid*="address-bar"],
+    [data-testid*="url-bar"]
+):not(:where([role="dialog"] *, .agy-dialog *, .settings-modal-container *, [data-testid="settings-modal"] *, [data-agy-surface-panel="modal"] *)) {
+    backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 5px)) !important;
+    -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 5px)) !important;
+}
+
 /* Performance mode & opaque (>=96%) blur-skip: remove heavy GPU backdrop-filter over live video (placed after .bg-card and floating panels to always win cascade) */
 html:is([data-agy-no-blur="1"], [data-agy-blur-skip="1"]) :is(
     [data-testid="title-menu-bar"],
@@ -1648,4 +1725,210 @@ html[data-agy-privacy="1"][data-agy-privacy-reveal="hover"]:not([data-agy-privac
     filter: none !important;
     opacity: 1 !important;
     transition: filter 0.14s ease, opacity 0.14s ease !important;
+}
+
+/* Zero-frame CSS suppression of repeated native telemetry/onboarding modal once accepted (eliminates 1-3 frame flash on tab switch without scanning every .fixed overlay) */
+html[data-agy-onboarding-accepted="1"] :is([role="dialog"], [aria-modal="true"]):has([data-testid="post-onboarding-terms-body"]) {
+    opacity: 0 !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+}
+
+/* ===== 60 FPS Compositor-Only Modal, Popover & Titlebar Micro-Animations ===== */
+@keyframes agyPopoverEnter {
+    from { opacity: 0; transform: translate3d(0, 7px, 0) scale3d(0.972, 0.972, 1); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes agyDialogEnter {
+    from { opacity: 0; transform: translate3d(0, 10px, 0) scale3d(0.975, 0.975, 1); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes agyOverlayFadeOnlyIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+@keyframes agyOverlayFadeOnlyOut {
+    from { opacity: 1; }
+    to { opacity: 0; }
+}
+@keyframes agyPopoverExit {
+    from { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+    to { opacity: 0; transform: translate3d(0, 5px, 0) scale3d(0.972, 0.972, 1); }
+}
+@keyframes agyDialogExit {
+    from { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+    to { opacity: 0; transform: translate3d(0, 8px, 0) scale3d(0.975, 0.975, 1); }
+}
+@keyframes agyToastSlideIn {
+    from { opacity: 0; transform: translate3d(16px, 0, 0) scale3d(0.955, 0.955, 1); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes agyToastSlideOut {
+    from { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+    to { opacity: 0; transform: translate3d(16px, 0, 0) scale3d(0.955, 0.955, 1); }
+}
+/* Floating glass panels keep animation: none on the frosted host so ::before & nested backdrop-filter never break, while Split-Layer ::before fades and inner content glides */
+html[data-agy-theme-mode]:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) body[data-agy-theme] :is(
+    .agy-dialog,
+    .settings-modal-container,
+    [data-testid="settings-modal"],
+    [data-agy-settings-host="1"],
+    [role="dialog"],
+    [role="alertdialog"],
+    [aria-modal="true"],
+    [data-slot="dialog-content"],
+    [data-slot="sheet-content"],
+    [data-radix-dialog-content],
+    [data-agy-surface-panel="modal"],
+    [data-agy-surface-panel="drawer"]
+):not([data-state="closed"]):not([data-ending-style])::before {
+    animation: agyOverlayFadeOnlyIn var(--agy-dur-modal, 200ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+html[data-agy-theme-mode]:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) body[data-agy-theme] :is(
+    .agy-dialog,
+    .settings-modal-container,
+    [data-testid="settings-modal"],
+    [data-agy-settings-host="1"],
+    [role="dialog"],
+    [role="alertdialog"],
+    [aria-modal="true"],
+    [data-slot="dialog-content"],
+    [data-slot="sheet-content"],
+    [data-radix-dialog-content],
+    [data-agy-surface-panel="modal"],
+    [data-agy-surface-panel="drawer"]
+):not([data-state="closed"]):not([data-ending-style]) > :not([role="dialog"]):not([aria-modal="true"]):not([data-slot*="content"]):not([data-agy-surface-panel]) {
+    animation: agyDialogEnter var(--agy-dur-modal, 210ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1)) !important;
+}
+html[data-agy-theme-mode]:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) body[data-agy-theme] :is(
+    [role="dialog"],
+    [role="alertdialog"],
+    [aria-modal="true"],
+    [data-slot="dialog-content"],
+    [data-slot="sheet-content"],
+    [data-radix-dialog-content]
+):is([data-state="closed"], [data-ending-style])::before {
+    animation: agyOverlayFadeOnlyOut var(--agy-dur-ui, 145ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards;
+}
+html[data-agy-theme-mode]:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) body[data-agy-theme] :is(
+    [role="dialog"],
+    [role="alertdialog"],
+    [aria-modal="true"],
+    [data-slot="dialog-content"],
+    [data-slot="sheet-content"],
+    [data-radix-dialog-content]
+):is([data-state="closed"], [data-ending-style]) > :not([role="dialog"]):not([aria-modal="true"]):not([data-slot*="content"]) {
+    animation: agyDialogExit var(--agy-dur-ui, 145ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards !important;
+}
+html[data-agy-theme-mode]:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) body[data-agy-theme] :is(
+    [role="menu"],
+    [role="listbox"],
+    [role="tooltip"],
+    [data-radix-menu-content],
+    [data-radix-select-content],
+    [data-radix-popover-content],
+    [data-radix-hover-card-content],
+    [data-radix-popper-content-wrapper] > *,
+    [data-slot="popover-content"],
+    [data-slot="hover-card-content"],
+    [data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],
+    [data-slot="context-menu-content"],
+    [data-slot="select-content"],
+    [data-slot="tooltip-content"],
+    [data-slot="combobox-content"],
+    [data-agy-surface-panel="popover"],
+    [data-agy-surface-panel="launcher"],
+    [data-testid="title-menu-bar"] [data-browser-occluder="true"]
+):not([data-state="closed"]):not([data-ending-style]) > :not([role="menu"]):not([role="listbox"]):not([role="dialog"]):not([data-radix-menu-content]):not([data-radix-popover-content]):not([data-radix-select-content]):not([data-slot*="content"]):not([data-agy-surface-panel]) {
+    animation: agyPopoverEnter var(--agy-dur-ui, 175ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1)) !important;
+}
+html[data-agy-theme-mode]:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) body[data-agy-theme] :is(
+    [role="menu"],
+    [role="listbox"],
+    [role="tooltip"],
+    [data-radix-menu-content],
+    [data-radix-select-content],
+    [data-radix-popover-content],
+    [data-slot="popover-content"],
+    [data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],
+    [data-slot="context-menu-content"],
+    [data-slot="select-content"],
+    [data-slot="tooltip-content"],
+    [data-slot="combobox-content"]
+):is([data-state="closed"], [data-ending-style]) > :not([role="menu"]):not([role="listbox"]):not([data-radix-menu-content]):not([data-radix-popover-content]):not([data-radix-select-content]):not([data-slot*="content"]) {
+    animation: agyPopoverExit var(--agy-dur-fast, 120ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards !important;
+}
+html[data-agy-theme-mode]:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) body[data-agy-theme] [data-sonner-toast]:not([data-removed="true"]) {
+    animation: agyToastSlideIn var(--agy-dur-ui, 200ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1)) !important;
+}
+html[data-agy-theme-mode]:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) body[data-agy-theme] [data-sonner-toast][data-removed="true"] {
+    animation: agyToastSlideOut var(--agy-dur-fast, 135ms) var(--agy-ease-in, cubic-bezier(0.4, 0, 1, 1)) forwards !important;
+}
+html:not([data-agy-reduce-motion="1"]) [data-testid="title-menu-bar"] [data-testid="title-menu-bar-item"],
+html:not([data-agy-reduce-motion="1"]) [data-testid="title-menu-bar"] [data-testid="title-menu-bar-option"] {
+    transition: background-color 85ms ease, color 85ms ease, transform 75ms cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+html:not([data-agy-reduce-motion="1"]) [data-testid="title-menu-bar"] [data-testid="title-menu-bar-item"]:active,
+html:not([data-agy-reduce-motion="1"]) [data-testid="title-menu-bar"] [data-testid="title-menu-bar-option"]:active {
+    transform: scale3d(0.97, 0.97, 1) !important;
+}
+html[data-agy-reduce-motion="1"] :is(
+    [data-testid="title-menu-bar"] *,
+    [data-testid="title-menu-bar"] [data-browser-occluder="true"],
+    [data-testid="title-menu-bar"] [data-browser-occluder="true"] *,
+    [data-radix-menu-content], [data-radix-menu-content] *,
+    [data-radix-popover-content], [data-radix-popover-content] *,
+    [data-radix-select-content], [data-radix-select-content] *,
+    [data-radix-hover-card-content], [data-radix-hover-card-content] *,
+    [data-radix-popper-content-wrapper] *,
+    [data-slot="popover-content"], [data-slot="popover-content"] *,
+    [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-content"] *,
+    [data-slot="dropdown-menu-sub-content"], [data-slot="dropdown-menu-sub-content"] *,
+    [data-slot="context-menu-content"], [data-slot="context-menu-content"] *,
+    [data-slot="select-content"], [data-slot="select-content"] *,
+    [data-slot="combobox-content"], [data-slot="combobox-content"] *,
+    [data-slot="tooltip-content"], [data-slot="tooltip-content"] *,
+    [role="menu"], [role="menu"] *,
+    [role="listbox"], [role="listbox"] *,
+    [role="tooltip"], [role="tooltip"] *,
+    [role="dialog"], [role="dialog"] *, [role="dialog"]::before,
+    [role="alertdialog"], [role="alertdialog"] *, [role="alertdialog"]::before,
+    [aria-modal="true"], [aria-modal="true"] *, [aria-modal="true"]::before,
+    [data-sonner-toast], [data-sonner-toast] *,
+    .settings-modal-container, .settings-modal-container *
+) {
+    animation: none !important;
+    transition: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+    :is(
+        [data-testid="title-menu-bar"] *,
+        [data-testid="title-menu-bar"] [data-browser-occluder="true"],
+        [data-testid="title-menu-bar"] [data-browser-occluder="true"] *,
+        [data-radix-menu-content], [data-radix-menu-content] *,
+        [data-radix-popover-content], [data-radix-popover-content] *,
+        [data-radix-select-content], [data-radix-select-content] *,
+        [data-radix-hover-card-content], [data-radix-hover-card-content] *,
+        [data-radix-popper-content-wrapper] *,
+        [data-slot="popover-content"], [data-slot="popover-content"] *,
+        [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-content"] *,
+        [data-slot="dropdown-menu-sub-content"], [data-slot="dropdown-menu-sub-content"] *,
+        [data-slot="context-menu-content"], [data-slot="context-menu-content"] *,
+        [data-slot="select-content"], [data-slot="select-content"] *,
+        [data-slot="combobox-content"], [data-slot="combobox-content"] *,
+        [data-slot="tooltip-content"], [data-slot="tooltip-content"] *,
+        [role="menu"], [role="menu"] *,
+        [role="listbox"], [role="listbox"] *,
+        [role="tooltip"], [role="tooltip"] *,
+        [role="dialog"], [role="dialog"] *, [role="dialog"]::before,
+        [role="alertdialog"], [role="alertdialog"] *, [role="alertdialog"]::before,
+        [aria-modal="true"], [aria-modal="true"] *, [aria-modal="true"]::before,
+        [data-sonner-toast], [data-sonner-toast] *,
+        .settings-modal-container, .settings-modal-container *
+    ) {
+        animation: none !important;
+        transition: none !important;
+    }
 }

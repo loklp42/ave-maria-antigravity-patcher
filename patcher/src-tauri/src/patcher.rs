@@ -31,7 +31,7 @@ pub const AGY_IN_ASAR_MANIFEST: &str = "dist/agy_patch_manifest.json";
 pub const LEGACY_MARKER: &str = "dist/wallpaperEngine.js";
 pub const PATCH_MANIFEST_FILENAME: &str = "patch-manifest.json";
 pub const HOST_HOOKS_RELPATH: &str = "hooks/host-hooks.json";
-pub const DEFAULT_TARGET_ANTIGRAVITY_VERSION: &str = "2.38.x";
+pub const DEFAULT_TARGET_ANTIGRAVITY_VERSION: &str = "2.39.x";
 
 fn default_schema_v2() -> u32 {
     2
@@ -856,7 +856,19 @@ fn evaluate_backup_state(asar_path: &Path, orig_path: &Path) -> BackupAction {
     }
 }
 
+#[allow(dead_code)]
 pub fn apply_patch<F>(opts: &ModuleOptions, emit: F) -> Result<(), String>
+where
+    F: Fn(&str, u8, &str),
+{
+    apply_patch_with_display_cap(opts, None, emit)
+}
+
+pub fn apply_patch_with_display_cap<F>(
+    opts: &ModuleOptions,
+    display_cap: Option<(u32, u32)>,
+    emit: F,
+) -> Result<(), String>
 where
     F: Fn(&str, u8, &str),
 {
@@ -1054,6 +1066,11 @@ where
 
     // Sync custom_wallpapers/ folder and user component toggles directly into Antigravity's shared configs
     sync_user_configs(&cust_dir, opts)?;
+
+    // Automatically pre-optimize any uncached high-res/high-bitrate wallpaper videos once (skips already-cached in <5ms)
+    if opts.wallpaper {
+        prewarm_video_cache(&cust_dir, opts, display_cap, &emit);
+    }
 
     emit("Патч успешно установлен.", 100, "success");
     Ok(())
@@ -2088,6 +2105,405 @@ fn sync_user_configs(cust_dir: &Path, opts: &ModuleOptions) -> Result<(), String
     Ok(())
 }
 
+const VIDEO_PROXY_MIN_SOURCE_BYTES: u64 = 256 * 1024;
+const VIDEO_PROXY_MIN_VALID_BYTES: u64 = 32 * 1024;
+const VIDEO_PROXY_MAX_CACHE_FILES: usize = 64;
+const VIDEO_PROXY_DEFAULT_W: u32 = 1920;
+const VIDEO_PROXY_DEFAULT_H: u32 = 1080;
+const VIDEO_PROXY_TARGET_FPS: u32 = 30;
+
+fn resolve_video_proxy_profile(cap_w: u32, cap_h: u32) -> (&'static str, &'static str, &'static str, f64) {
+    let px = (cap_w as u64) * (cap_h as u64);
+    if px <= 1920 * 1080 {
+        ("4.1", "8500k", "17000k", 12_000_000.0)
+    } else if px <= 2560 * 1440 {
+        ("5.0", "12000k", "24000k", 18_000_000.0)
+    } else {
+        ("5.1", "18000k", "36000k", 28_000_000.0)
+    }
+}
+
+fn normalize_video_proxy_path(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut s = resolved.to_string_lossy().to_string();
+    #[cfg(windows)]
+    {
+        if let Some(stripped) = s.strip_prefix("\\\\?\\") {
+            s = stripped.to_string();
+        }
+        s = s.to_lowercase();
+    }
+    s
+}
+
+fn compute_video_proxy_cache_name(
+    file_path: &Path,
+    size: u64,
+    mtime_sec: u64,
+    cap_w: u32,
+    cap_h: u32,
+    sat: f64,
+    con: f64,
+) -> String {
+    let norm = normalize_video_proxy_path(file_path);
+    let sig = format!(
+        "{norm}|{size}|{mtime_sec}|{cap_w}x{cap_h}|fps{VIDEO_PROXY_TARGET_FPS}|sat{sat:.2}|con{con:.2}|v3"
+    );
+    let mut hasher = Sha256::new();
+    hasher.update(sig.as_bytes());
+    let digest = hex::encode(hasher.finalize());
+    format!("v3_{}.mp4", &digest[..20])
+}
+
+fn make_quiet_command(program: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    cmd.stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW (0x08000000) | BELOW_NORMAL_PRIORITY_CLASS (0x00004000)
+        cmd.creation_flags(0x0800_0000 | 0x0000_4000);
+    }
+    cmd
+}
+
+fn collect_video_files_recursive(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 3 || !dir.is_dir() {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if let Ok(meta) = fs::symlink_metadata(&p) {
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                collect_video_files_recursive(&p, depth + 1, out);
+            } else if meta.is_file() && meta.len() >= VIDEO_PROXY_MIN_SOURCE_BYTES {
+                if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                    let ext_l = ext.to_ascii_lowercase();
+                    if matches!(ext_l.as_str(), "mp4" | "webm" | "mov" | "m4v") {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn probe_video_dimensions_and_duration(path: &Path) -> Option<(u32, u32, f64)> {
+    let out = make_quiet_command("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next()?;
+    let mut parts = first.split(',');
+    let w: u32 = parts.next()?.trim().parse().ok()?;
+    let h: u32 = parts.next()?.trim().parse().ok()?;
+    let dur: f64 = lines
+        .next()
+        .and_then(|l| l.split(',').next())
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0.0);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some((w, h, dur))
+}
+
+fn prune_video_proxy_cache(cache_dir: &Path, max_files: usize) {
+    let Ok(rd) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, SystemTime)> = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".mp4") || name.contains(".tmp.") {
+            continue;
+        }
+        if !name.starts_with("v3_") {
+            let _ = fs::remove_file(&p);
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_file() {
+                files.push((p, meta.modified().unwrap_or(UNIX_EPOCH)));
+            }
+        }
+    }
+    files.sort_by(|a, b| b.1.cmp(&a.1));
+    for (p, _) in files.into_iter().skip(max_files) {
+        let _ = fs::remove_file(p);
+    }
+}
+
+fn read_appearance_video_filter_params(config_dir: &Path) -> (f64, f64) {
+    let path = config_dir.join("agy_appearance.json");
+    let Ok(raw) = fs::read_to_string(path) else {
+        return (1.0, 1.0);
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (1.0, 1.0);
+    };
+    let sat = val
+        .get("videoSat")
+        .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite())
+        .map(|v| (v.clamp(0.2, 2.5) * 100.0).round() / 100.0)
+        .unwrap_or(1.0);
+    let con = val
+        .get("videoContrast")
+        .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite())
+        .map(|v| (v.clamp(0.2, 2.5) * 100.0).round() / 100.0)
+        .unwrap_or(1.0);
+    (sat, con)
+}
+
+fn prewarm_video_cache<F>(
+    cust_dir: &Path,
+    opts: &ModuleOptions,
+    display_cap: Option<(u32, u32)>,
+    emit: &F,
+)
+where
+    F: Fn(&str, u8, &str),
+{
+    let (cap_w, cap_h) = display_cap
+        .map(|(w, h)| (w.clamp(1280, 3840), h.clamp(720, 2160)))
+        .unwrap_or((VIDEO_PROXY_DEFAULT_W, VIDEO_PROXY_DEFAULT_H));
+    let (h264_level, maxrate, bufsize, high_bitrate_bps) = resolve_video_proxy_profile(cap_w, cap_h);
+    if std::env::var("AGY_DISABLE_VIDEO_PROXY").ok().as_deref() == Some("1")
+        || std::env::var("AGY_DISABLE_VIDEO_PREWARM").ok().as_deref() == Some("1")
+    {
+        return;
+    }
+    // Skip with log if ffmpeg / ffprobe are unavailable on PATH
+    let ffmpeg_ok = make_quiet_command("ffmpeg")
+        .arg("-version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ffmpeg_ok {
+        emit(
+            "Пропуск оптимизации видео: ffmpeg не найден в PATH.",
+            98,
+            "info",
+        );
+        return;
+    }
+
+    let custom_dir = resolve_custom_wallpapers_dir(cust_dir);
+    let user_cfg_dir = resolve_user_config_dir(cust_dir, &custom_dir)
+        .or_else(system::get_antigravity_config_dir);
+    let Some(cfg_dir) = user_cfg_dir else {
+        return;
+    };
+    let cache_dir = cfg_dir.join("video_cache");
+    if system::create_dir_all_for_sudo(&cache_dir).is_err() {
+        return;
+    }
+
+    let (sat, con) = read_appearance_video_filter_params(&cfg_dir);
+    let mut scan_roots: Vec<PathBuf> = vec![custom_dir];
+    let wp_dir_str = if !opts.wallpaper_dir.trim().is_empty() {
+        opts.wallpaper_dir.trim().to_string()
+    } else {
+        fs::read_to_string(cfg_dir.join("wallpaper_config.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.get("wallpaperDir").and_then(|x| x.as_str()).map(str::to_string))
+            .unwrap_or_default()
+    };
+    if !wp_dir_str.is_empty() {
+        scan_roots.push(PathBuf::from(wp_dir_str));
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for root in &scan_roots {
+        collect_video_files_recursive(root, 0, &mut candidates);
+    }
+    if candidates.is_empty() {
+        return;
+    }
+
+    let total_checked = candidates.len();
+    emit(
+        &format!("Проверка видео-обоев ({total_checked}) для прокси-кэша ({cap_w}x{cap_h})..."),
+        94,
+        "info",
+    );
+
+    struct PendingVideo {
+        src: PathBuf,
+        dst: PathBuf,
+        sort_weight: f64,
+    }
+    let mut pending: Vec<PendingVideo> = Vec::new();
+    for src in candidates {
+        let Ok(meta) = fs::metadata(&src) else {
+            continue;
+        };
+        let size = meta.len();
+        if size < VIDEO_PROXY_MIN_SOURCE_BYTES {
+            continue;
+        }
+        let mtime_sec = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let cache_name = compute_video_proxy_cache_name(
+            &src,
+            size,
+            mtime_sec,
+            cap_w,
+            cap_h,
+            sat,
+            con,
+        );
+        let dst = cache_dir.join(&cache_name);
+        if let Ok(dm) = fs::metadata(&dst) {
+            if dm.is_file() && dm.len() >= VIDEO_PROXY_MIN_VALID_BYTES {
+                continue; // Already cached -> 0ms skip
+            }
+        }
+        let Some((w, h, dur)) = probe_video_dimensions_and_duration(&src) else {
+            continue;
+        };
+        let high_res = w > cap_w + 16 || h > cap_h + 16;
+        let high_br = dur >= 3.0 && ((size as f64) * 8.0 / dur) > high_bitrate_bps;
+        if !high_res && !high_br {
+            continue;
+        }
+        let sort_weight = if dur > 0.0 { dur } else { (size as f64) / (1024.0 * 1024.0) };
+        pending.push(PendingVideo {
+            src,
+            dst,
+            sort_weight,
+        });
+    }
+
+    if pending.is_empty() {
+        emit(
+            &format!("Видео-обои проверены ({total_checked}): прокси-оптимизация не требуется."),
+            99,
+            "info",
+        );
+        return;
+    }
+    pending.sort_by(|a, b| {
+        a.sort_weight
+            .partial_cmp(&b.sort_weight)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let scale = format!(
+        "scale='min({cap_w},iw)':'min({cap_h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos"
+    );
+    let vf_chain = if (sat - 1.0).abs() > 0.01 || (con - 1.0).abs() > 0.01 {
+        format!("{scale},eq=contrast={con:.2}:saturation={sat:.2}")
+    } else {
+        scale
+    };
+
+    let total = pending.len();
+    let pid = std::process::id();
+    for (idx, job) in pending.into_iter().enumerate() {
+        let name = job
+            .src
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("video.mp4");
+        let pct = 94u8.saturating_add(((idx * 5) / total.max(1)) as u8).min(99);
+        emit(
+            &format!("Оптимизация видео-обоев ({}/{total}): {name}...", idx + 1),
+            pct,
+            "info",
+        );
+        let tmp_name = format!(
+            "{}.{pid}.tmp.mp4",
+            job.dst.file_name().and_then(|n| n.to_str()).unwrap_or("proxy")
+        );
+        let tmp_path = cache_dir.join(tmp_name);
+        let status = make_quiet_command("ffmpeg")
+            .args(["-nostdin", "-y", "-loglevel", "error", "-i"])
+            .arg(&job.src)
+            .args([
+                "-an",
+                "-sn",
+                "-dn",
+                "-vf",
+                &vf_chain,
+                "-r",
+                &VIDEO_PROXY_TARGET_FPS.to_string(),
+                "-c:v",
+                "libx264",
+                "-profile:v",
+                "high",
+                "-level",
+                h264_level,
+                "-refs",
+                "2",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "18",
+                "-maxrate",
+                maxrate,
+                "-bufsize",
+                bufsize,
+                "-pix_fmt",
+                "yuv420p",
+                "-threads",
+                "4",
+                "-movflags",
+                "+faststart",
+            ])
+            .arg(&tmp_path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+
+        if status.map(|s| s.success()).unwrap_or(false) {
+            if let Ok(tm) = fs::metadata(&tmp_path) {
+                if tm.is_file() && tm.len() >= VIDEO_PROXY_MIN_VALID_BYTES {
+                    let _ = fs::rename(&tmp_path, &job.dst);
+                    system::chown_if_sudo(&job.dst);
+                    continue;
+                }
+            }
+        }
+        let _ = fs::remove_file(&tmp_path);
+    }
+
+    prune_video_proxy_cache(&cache_dir, VIDEO_PROXY_MAX_CACHE_FILES);
+}
+
 pub fn restore_original<F>(ag_dir: &str, emit: F) -> Result<(), String>
 where
     F: Fn(&str, u8, &str),
@@ -2312,9 +2728,9 @@ where
 }
 
 pub const GITHUB_RELEASES_API_URL: &str =
-    "https://api.github.com/repos/ave-maria-dev/ave-maria-antigravity-patcher/releases/latest";
+    "https://api.github.com/repos/loklp42/ave-maria-antigravity-patcher/releases/latest";
 pub const GITHUB_RELEASES_PAGE_URL: &str =
-    "https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases";
+    "https://github.com/loklp42/ave-maria-antigravity-patcher/releases";
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -2324,6 +2740,8 @@ pub struct UpdateCheckResult {
     pub latest_version: Option<String>,
     pub has_update: bool,
     pub release_url: String,
+    pub download_url: Option<String>,
+    pub asset_name: Option<String>,
     pub release_notes: Option<String>,
     pub checked_at: String,
     pub error: Option<String>,
@@ -2350,12 +2768,12 @@ pub fn is_valid_release_url(raw: &str) -> bool {
     let s = raw.trim();
     if s == GITHUB_RELEASES_PAGE_URL
         || s == format!("{GITHUB_RELEASES_PAGE_URL}/")
-        || s == "https://github.com/ave-maria-dev/ave-maria-antigravity-patcher"
-        || s == "https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/"
+        || s == "https://github.com/loklp42/ave-maria-antigravity-patcher"
+        || s == "https://github.com/loklp42/ave-maria-antigravity-patcher/"
     {
         return true;
     }
-    let tag_prefix = "https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases/tag/";
+    let tag_prefix = "https://github.com/loklp42/ave-maria-antigravity-patcher/releases/tag/";
     if let Some(tag) = s.strip_prefix(tag_prefix) {
         return !tag.is_empty()
             && tag.len() <= 64
@@ -2367,6 +2785,33 @@ pub fn is_valid_release_url(raw: &str) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
     }
     false
+}
+
+pub fn is_valid_asset_download_url(raw: &str) -> bool {
+    let s = raw.trim();
+    let prefix = "https://github.com/loklp42/ave-maria-antigravity-patcher/releases/download/";
+    let Some(rest) = s.strip_prefix(prefix) else {
+        return false;
+    };
+    let Some((tag, file)) = rest.split_once('/') else {
+        return false;
+    };
+    !tag.is_empty()
+        && !file.is_empty()
+        && !file.contains('/')
+        && !rest.contains("..")
+        && !rest.contains('?')
+        && !rest.contains('#')
+        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && file.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+pub fn expected_platform_asset_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "AntigravityPatcher-windows-x64.zip"
+    } else {
+        "AntigravityPatcher-linux-x64.tar.gz"
+    }
 }
 
 pub fn sanitize_release_url(raw: Option<&str>) -> String {
@@ -2388,6 +2833,8 @@ pub fn parse_github_latest_release_json(body: &str, current_version: &str) -> Up
             latest_version: None,
             has_update: false,
             release_url: GITHUB_RELEASES_PAGE_URL.to_string(),
+            download_url: None,
+            asset_name: None,
             release_notes: None,
             checked_at,
             error: Some("invalid_release_json".to_string()),
@@ -2404,6 +2851,20 @@ pub fn parse_github_latest_release_json(body: &str, current_version: &str) -> Up
         .as_deref()
         .map(|latest| is_newer_semver(latest, current_version))
         .unwrap_or(false);
+    let wanted_asset = expected_platform_asset_name();
+    let mut download_url: Option<String> = None;
+    let mut asset_name: Option<String> = None;
+    if let Some(assets) = val.get("assets").and_then(|v| v.as_array()) {
+        for a in assets {
+            let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let url = a.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or("");
+            if name == wanted_asset && is_valid_asset_download_url(url) {
+                download_url = Some(url.to_string());
+                asset_name = Some(name.to_string());
+                break;
+            }
+        }
+    }
     let release_notes = val
         .get("body")
         .and_then(|v| v.as_str())
@@ -2414,6 +2875,8 @@ pub fn parse_github_latest_release_json(body: &str, current_version: &str) -> Up
         latest_version: tag,
         has_update,
         release_url,
+        download_url,
+        asset_name,
         release_notes,
         checked_at,
         error: None,
@@ -2431,11 +2894,178 @@ pub fn check_github_latest_release() -> UpdateCheckResult {
             latest_version: None,
             has_update: false,
             release_url: GITHUB_RELEASES_PAGE_URL.to_string(),
+            download_url: None,
+            asset_name: None,
             release_notes: None,
             checked_at: Utc::now().to_rfc3339(),
             error: Some(err),
         },
     }
+}
+
+fn copy_dir_overwrite(src: &Path, dst: &Path) -> Result<(), String> {
+    if !src.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(dst).map_err(|e| format!("Failed to create dir {}: {e}", dst.display()))?;
+    for entry in fs::read_dir(src).map_err(|e| format!("Failed to read dir {}: {e}", src.display()))? {
+        let entry = entry.map_err(|e| format!("Dir entry error: {e}"))?;
+        let name = entry.file_name();
+        let src_path = entry.path();
+        let dst_path = dst.join(&name);
+        let ft = entry.file_type().map_err(|e| format!("FileType error: {e}"))?;
+        if ft.is_dir() {
+            copy_dir_overwrite(&src_path, &dst_path)?;
+        } else if ft.is_file() {
+            fs::copy(&src_path, &dst_path)
+                .map_err(|e| format!("Failed to copy {} -> {}: {e}", src_path.display(), dst_path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn install_patcher_update(download_url: &str) -> Result<String, String> {
+    if !is_valid_asset_download_url(download_url) {
+        return Err("Invalid update download URL".to_string());
+    }
+    let current_exe = std::env::current_exe().map_err(|e| format!("Cannot resolve current_exe: {e}"))?;
+    let install_dir = current_exe
+        .parent()
+        .ok_or_else(|| "Cannot resolve patcher directory".to_string())?
+        .to_path_buf();
+
+    let stage_root = std::env::temp_dir().join(format!("agy_self_update_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&stage_root);
+    fs::create_dir_all(&stage_root).map_err(|e| format!("Failed to create staging dir: {e}"))?;
+
+    let archive_name = expected_platform_asset_name();
+    let archive_path = stage_root.join(archive_name);
+    let ua = format!("AveMariaPatcher/{}", env!("CARGO_PKG_VERSION"));
+    system::download_https_file_with_timeout(download_url, &archive_path, &ua, 180)?;
+
+    let extract_dir = stage_root.join("extracted");
+    fs::create_dir_all(&extract_dir).map_err(|e| format!("Failed to create extract dir: {e}"))?;
+
+    #[cfg(target_os = "windows")]
+    {
+        let file = fs::File::open(&archive_path).map_err(|e| format!("Open zip failed: {e}"))?;
+        let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid zip archive: {e}"))?;
+        for i in 0..archive.len() {
+            let mut item = archive.by_index(i).map_err(|e| format!("Zip entry error: {e}"))?;
+            let Some(enclosed) = item.enclosed_name().map(|p| p.to_path_buf()) else {
+                return Err("Unsafe path inside update archive".to_string());
+            };
+            let out_path = extract_dir.join(enclosed);
+            if item.is_dir() {
+                fs::create_dir_all(&out_path).map_err(|e| format!("Create dir failed: {e}"))?;
+            } else {
+                if let Some(parent) = out_path.parent() {
+                    fs::create_dir_all(parent).map_err(|e| format!("Create parent failed: {e}"))?;
+                }
+                let mut out_file = fs::File::create(&out_path).map_err(|e| format!("Create file failed: {e}"))?;
+                std::io::copy(&mut item, &mut out_file).map_err(|e| format!("Extract file failed: {e}"))?;
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let out = std::process::Command::new("tar")
+            .args(["-xzf"])
+            .arg(&archive_path)
+            .arg("-C")
+            .arg(&extract_dir)
+            .output()
+            .map_err(|e| format!("Failed to run tar: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("tar extraction failed: {}", String::from_utf8_lossy(&out.stderr)));
+        }
+    }
+
+    // Update companion directories & files while preserving user_config/ and custom_wallpapers/
+    for dir_name in ["customization", "patcher_core"] {
+        let src_sub = extract_dir.join(dir_name);
+        if src_sub.is_dir() {
+            let dst_sub = install_dir.join(dir_name);
+            let backup_sub = install_dir.join(format!("{dir_name}.bak_update"));
+            let _ = fs::remove_dir_all(&backup_sub);
+            if dst_sub.is_dir() {
+                let _ = fs::rename(&dst_sub, &backup_sub);
+            }
+            if let Err(err) = copy_dir_overwrite(&src_sub, &dst_sub) {
+                if backup_sub.is_dir() {
+                    let _ = fs::remove_dir_all(&dst_sub);
+                    let _ = fs::rename(&backup_sub, &dst_sub);
+                }
+                return Err(err);
+            }
+            let _ = fs::remove_dir_all(&backup_sub);
+        }
+    }
+    for file_name in ["README.md", "LICENSE", "patch-linux.sh"] {
+        let src_file = extract_dir.join(file_name);
+        if src_file.is_file() {
+            let _ = fs::copy(&src_file, install_dir.join(file_name));
+        }
+    }
+    let cw_readme_src = extract_dir.join("custom_wallpapers").join("README.txt");
+    let cw_readme_dst = install_dir.join("custom_wallpapers").join("README.txt");
+    if cw_readme_src.is_file() && !cw_readme_dst.exists() {
+        if let Some(p) = cw_readme_dst.parent() {
+            let _ = fs::create_dir_all(p);
+        }
+        let _ = fs::copy(&cw_readme_src, &cw_readme_dst);
+    }
+
+    let exe_name = if cfg!(target_os = "windows") {
+        "AntigravityPatcher.exe"
+    } else {
+        "AntigravityPatcher"
+    };
+    let new_exe = extract_dir.join(exe_name);
+    if !new_exe.is_file() {
+        return Err(format!("Updated binary {exe_name} not found in archive"));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        const DETACHED_PROCESS: u32 = 0x00000008;
+        let staged_exe = install_dir.join("AntigravityPatcher.exe.new");
+        fs::copy(&new_exe, &staged_exe).map_err(|e| format!("Failed to stage new exe: {e}"))?;
+        let pid = std::process::id();
+        let target_str = current_exe.to_string_lossy().replace('\'', "''");
+        let staged_str = staged_exe.to_string_lossy().replace('\'', "''");
+        let stage_root_str = stage_root.to_string_lossy().replace('\'', "''");
+        let ps_script = format!(
+            "for ($i=0; $i -lt 60; $i++) {{ if (-not (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ break }}; Start-Sleep -Milliseconds 200 }}; \
+             for ($j=0; $j -lt 15; $j++) {{ try {{ Move-Item -LiteralPath '{staged_str}' -Destination '{target_str}' -Force; break }} catch {{ Start-Sleep -Milliseconds 250 }} }}; \
+             Remove-Item -LiteralPath '{stage_root_str}' -Recurse -Force -ErrorAction SilentlyContinue; \
+             Start-Process -FilePath '{target_str}'"
+        );
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps_script])
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .spawn()
+            .map_err(|e| format!("Failed to spawn updater helper: {e}"))?;
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let staged_exe = install_dir.join("AntigravityPatcher.new");
+        fs::copy(&new_exe, &staged_exe).map_err(|e| format!("Failed to stage new binary: {e}"))?;
+        fs::set_permissions(&staged_exe, fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("Failed to chmod new binary: {e}"))?;
+        fs::rename(&staged_exe, &current_exe).map_err(|e| format!("Failed to replace binary: {e}"))?;
+        let _ = fs::remove_dir_all(&stage_root);
+        std::process::Command::new(&current_exe)
+            .spawn()
+            .map_err(|e| format!("Failed to relaunch patcher: {e}"))?;
+    }
+
+    Ok("updated".to_string())
 }
 
 #[cfg(test)]
@@ -2998,44 +3628,50 @@ mod tests {
     #[test]
     fn sanitize_release_url_blocks_non_repo_or_insecure_urls() {
         assert_eq!(
-            sanitize_release_url(Some("https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases/tag/v2.36.0")),
-            "https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases/tag/v2.36.0"
+            sanitize_release_url(Some("https://github.com/loklp42/ave-maria-antigravity-patcher/releases/tag/v2.2.0")),
+            "https://github.com/loklp42/ave-maria-antigravity-patcher/releases/tag/v2.2.0"
         );
         assert_eq!(
             sanitize_release_url(Some("https://evil.example/payload.exe")),
             GITHUB_RELEASES_PAGE_URL
         );
         assert_eq!(
-            sanitize_release_url(Some("http://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases")),
+            sanitize_release_url(Some("http://github.com/loklp42/ave-maria-antigravity-patcher/releases")),
             GITHUB_RELEASES_PAGE_URL
         );
         assert_eq!(
-            sanitize_release_url(Some("https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases/tag/v1.0.0/../../other")),
+            sanitize_release_url(Some("https://github.com/loklp42/ave-maria-antigravity-patcher/releases/tag/v1.0.0/../../other")),
             GITHUB_RELEASES_PAGE_URL
         );
         assert_eq!(
-            sanitize_release_url(Some("https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases/tag/v1.0.0?evil=1")),
+            sanitize_release_url(Some("https://github.com/loklp42/ave-maria-antigravity-patcher/releases/tag/v1.0.0?evil=1")),
             GITHUB_RELEASES_PAGE_URL
         );
         assert_eq!(
-            sanitize_release_url(Some("https://github.com/ave-maria-dev/ave-maria-antigravity-patcher-evil/releases/tag/v1.0.0")),
+            sanitize_release_url(Some("https://github.com/loklp42/ave-maria-antigravity-patcher-evil/releases/tag/v1.0.0")),
             GITHUB_RELEASES_PAGE_URL
         );
-        assert!(!is_valid_release_url("https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases/tag/"));
-        assert!(is_valid_release_url("https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases"));
+        assert!(!is_valid_release_url("https://github.com/loklp42/ave-maria-antigravity-patcher/releases/tag/"));
+        assert!(is_valid_release_url("https://github.com/loklp42/ave-maria-antigravity-patcher/releases"));
+        assert!(is_valid_asset_download_url("https://github.com/loklp42/ave-maria-antigravity-patcher/releases/download/v2.2.0/AntigravityPatcher-windows-x64.zip"));
+        assert!(!is_valid_asset_download_url("https://evil.example/releases/download/v2.2.0/AntigravityPatcher-windows-x64.zip"));
+        assert!(!is_valid_asset_download_url("https://github.com/loklp42/ave-maria-antigravity-patcher/releases/download/v2.2.0/../evil.zip"));
     }
 
     #[test]
     fn parse_github_release_json_handles_valid_and_offline_payloads() {
-        let ok_res = parse_github_latest_release_json(
-            r#"{"tag_name":"v2.99.0","html_url":"https://github.com/ave-maria-dev/ave-maria-antigravity-patcher/releases/tag/v2.99.0","body":"Notes"}"#,
-            "2.35.0",
+        let asset_name = expected_platform_asset_name();
+        let asset_url = format!("https://github.com/loklp42/ave-maria-antigravity-patcher/releases/download/v2.99.0/{asset_name}");
+        let payload = format!(
+            r#"{{"tag_name":"v2.99.0","html_url":"https://github.com/loklp42/ave-maria-antigravity-patcher/releases/tag/v2.99.0","body":"Notes","assets":[{{"name":"{asset_name}","browser_download_url":"{asset_url}"}}]}}"#
         );
+        let ok_res = parse_github_latest_release_json(&payload, "2.2.0");
         assert!(ok_res.has_update);
         assert_eq!(ok_res.status, "update_available");
         assert_eq!(ok_res.latest_version.as_deref(), Some("2.99.0"));
+        assert_eq!(ok_res.download_url.as_deref(), Some(asset_url.as_str()));
 
-        let bad_res = parse_github_latest_release_json("{not json", "2.35.0");
+        let bad_res = parse_github_latest_release_json("{not json", "2.2.0");
         assert!(!bad_res.has_update);
         assert_eq!(bad_res.status, "offline");
     }
@@ -3106,5 +3742,20 @@ mod tests {
         let manifest = build_manifest_json("C:\\Antigravity", &ModuleOptions::default(), "orig", "target", "2.38.x");
         assert_eq!(manifest.get("version").and_then(|v| v.as_str()), Some(env!("CARGO_PKG_VERSION")));
         assert_eq!(manifest.get("target_antigravity_version").and_then(|v| v.as_str()), Some("2.38.x"));
+    }
+
+    #[test]
+    fn video_proxy_cache_name_is_deterministic_and_filter_aware() {
+        let p = Path::new("C:\\Wallpapers\\Test.MP4");
+        let n1 = compute_video_proxy_cache_name(p, 1024 * 1024, 1_700_000_000, 1920, 1080, 1.5, 1.15);
+        let n2 = compute_video_proxy_cache_name(p, 1024 * 1024, 1_700_000_000, 1920, 1080, 1.5, 1.15);
+        let n3 = compute_video_proxy_cache_name(p, 1024 * 1024, 1_700_000_000, 1920, 1080, 1.0, 1.0);
+        assert_eq!(n1, n2);
+        assert_ne!(n1, n3);
+        assert_eq!(n1.len(), 27); // "v3_" + 20 hex chars + ".mp4"
+        assert!(n1.starts_with("v3_") && n1.ends_with(".mp4"));
+        assert_eq!(resolve_video_proxy_profile(1920, 1080).0, "4.1");
+        assert_eq!(resolve_video_proxy_profile(2560, 1440).0, "5.0");
+        assert_eq!(resolve_video_proxy_profile(3840, 2160).0, "5.1");
     }
 }

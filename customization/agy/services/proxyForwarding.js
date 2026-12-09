@@ -13,7 +13,8 @@ try {
 } catch {}
 
 const PROXY_CACHE_TTL_MS = 15000;
-const PROXY_PROBE_TIMEOUT_MS = 600;
+const PROXY_NULL_CACHE_TTL_MS = 2000;
+const PROXY_PROBE_TIMEOUT_MS = 1200;
 const INTERNET_SETTINGS_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
 const USER_ENV_KEY = "HKCU\\Environment";
 const SUPPORTED_PROXY_PROTOCOLS = new Set(["http", "https", "socks5", "socks4"]);
@@ -182,7 +183,8 @@ function parseElectronResolveProxy(raw, source = "system") {
 
 function readPrimaryProxySettingsSync() {
     if (process.platform !== "win32") return null;
-    if (_regProxySettingsCache.resolved && Date.now() - _regProxySettingsCache.ts < PROXY_CACHE_TTL_MS) {
+    const regTtl = (_regProxySettingsCache.value && _regProxySettingsCache.value.enabled) ? PROXY_CACHE_TTL_MS : PROXY_NULL_CACHE_TTL_MS;
+    if (_regProxySettingsCache.resolved && Date.now() - _regProxySettingsCache.ts < regTtl) {
         return _regProxySettingsCache.value;
     }
     try {
@@ -203,7 +205,8 @@ function readPrimaryProxySettingsSync() {
 
 function readPrimaryProxySettings(opts = {}) {
     if (process.platform !== "win32") return Promise.resolve(null);
-    if (!opts.force && _regProxySettingsCache.resolved && Date.now() - _regProxySettingsCache.ts < PROXY_CACHE_TTL_MS) {
+    const regTtl = (_regProxySettingsCache.value && _regProxySettingsCache.value.enabled) ? PROXY_CACHE_TTL_MS : PROXY_NULL_CACHE_TTL_MS;
+    if (!opts.force && _regProxySettingsCache.resolved && Date.now() - _regProxySettingsCache.ts < regTtl) {
         return Promise.resolve(_regProxySettingsCache.value);
     }
     if (!opts.force && _regProxySettingsInFlight) return _regProxySettingsInFlight;
@@ -246,7 +249,8 @@ function isTrustedUnlockerAclInfo(aclInfo) {
 }
 
 const _winAclCache = new Map();
-const WIN_ACL_CACHE_TTL_MS = 15000;
+const _winAclInFlight = new Map();
+const WIN_ACL_CACHE_TTL_MS = 120000;
 
 function buildWinAclCheckPsScript() {
     return [
@@ -265,6 +269,90 @@ function buildWinAclCheckPsScript() {
     ].join("; ");
 }
 
+function buildWinMultiAclCheckPsScript() {
+    return [
+        "$raw = $env:AGY_ACL_CHECK_PATHS",
+        "$paths = $raw -split '\\r?\\n' | Where-Object { $_ -and $_.Trim().Length -gt 0 }",
+        "$cur = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name",
+        "$writeMask = [int]([System.Security.AccessControl.FileSystemRights]::Write -bor [System.Security.AccessControl.FileSystemRights]::Modify -bor [System.Security.AccessControl.FileSystemRights]::FullControl -bor [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor [System.Security.AccessControl.FileSystemRights]::ChangePermissions)",
+        "$res = @()",
+        "foreach ($p in $paths) {",
+        "  $acl = Get-Acl -LiteralPath $p",
+        "  $writers = @()",
+        "  foreach ($r in $acl.Access) {",
+        "    if ($r.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }",
+        "    if (([int]$r.FileSystemRights -band $writeMask) -eq 0) { continue }",
+        "    $sid = try { $r.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { $r.IdentityReference.Value }",
+        "    $writers += $sid",
+        "  }",
+        "  $res += @{ path = $p; owner = $acl.Owner; currentUser = $cur; writeIdentities = $writers }",
+        "}",
+        "[Console]::Out.WriteLine(($res | ConvertTo-Json -Compress))",
+    ].join("; ");
+}
+
+function checkWindowsPathsTrustedAsync(targetPaths) {
+    const list = Array.isArray(targetPaths) ? targetPaths.filter(Boolean) : [];
+    if (process.platform !== "win32" || list.length === 0) return Promise.resolve(true);
+    const now = Date.now();
+    const uncached = [];
+    for (const p of list) {
+        const key = String(p).toLowerCase();
+        const cached = _winAclCache.get(key);
+        if (cached && now - cached.ts < WIN_ACL_CACHE_TTL_MS) {
+            if (!cached.ok) return Promise.resolve(false);
+        } else {
+            uncached.push(p);
+        }
+    }
+    if (uncached.length === 0) return Promise.resolve(true);
+    const flightKey = uncached.map((p) => String(p).toLowerCase()).sort().join("\n");
+    if (_winAclInFlight.has(flightKey)) {
+        return _winAclInFlight.get(flightKey);
+    }
+    const flightPromise = new Promise((resolve) => {
+        try {
+            execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", buildWinMultiAclCheckPsScript()], {
+                windowsHide: true,
+                timeout: 6000,
+                encoding: "utf8",
+                env: { ...process.env, AGY_ACL_CHECK_PATHS: uncached.join("\n") },
+            }, (err, stdout) => {
+                if (err) {
+                    const isTimeout = Boolean(err.killed || err.signal === "SIGTERM" || err.code === "ETIMEDOUT");
+                    if (!isTimeout) {
+                        for (const p of uncached) _winAclCache.set(String(p).toLowerCase(), { ts: Date.now(), ok: false });
+                    }
+                    resolve(false);
+                    return;
+                }
+                let allOk = false;
+                try {
+                    const rawParsed = JSON.parse(String(stdout || "").trim());
+                    const arr = Array.isArray(rawParsed) ? rawParsed : (rawParsed && typeof rawParsed === "object" ? [rawParsed] : []);
+                    if (arr.length === uncached.length) {
+                        allOk = true;
+                        for (let i = 0; i < uncached.length; i++) {
+                            const ok = isTrustedUnlockerAclInfo(arr[i]);
+                            _winAclCache.set(String(uncached[i]).toLowerCase(), { ts: Date.now(), ok });
+                            if (!ok) allOk = false;
+                        }
+                    }
+                } catch {
+                    allOk = false;
+                }
+                resolve(allOk);
+            });
+        } catch {
+            resolve(false);
+        }
+    }).finally(() => {
+        _winAclInFlight.delete(flightKey);
+    });
+    _winAclInFlight.set(flightKey, flightPromise);
+    return flightPromise;
+}
+
 function checkWindowsPathTrustedSync(targetPath) {
     if (process.platform !== "win32") return true;
     const key = String(targetPath || "").toLowerCase();
@@ -273,7 +361,7 @@ function checkWindowsPathTrustedSync(targetPath) {
     try {
         const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", buildWinAclCheckPsScript()], {
             windowsHide: true,
-            timeout: 2500,
+            timeout: 5000,
             encoding: "utf8",
             env: { ...process.env, AGY_ACL_CHECK_PATH: targetPath },
             stdio: ["ignore", "pipe", "ignore"],
@@ -282,41 +370,15 @@ function checkWindowsPathTrustedSync(targetPath) {
         const ok = isTrustedUnlockerAclInfo(info);
         _winAclCache.set(key, { ts: Date.now(), ok });
         return ok;
-    } catch {
-        _winAclCache.set(key, { ts: Date.now(), ok: false });
+    } catch (err) {
+        const isTimeout = Boolean(err && (err.killed || err.signal === "SIGTERM" || err.code === "ETIMEDOUT"));
+        if (!isTimeout) _winAclCache.set(key, { ts: Date.now(), ok: false });
         return false;
     }
 }
 
 function checkWindowsPathTrustedAsync(targetPath) {
-    if (process.platform !== "win32") return Promise.resolve(true);
-    const key = String(targetPath || "").toLowerCase();
-    const cached = _winAclCache.get(key);
-    if (cached && Date.now() - cached.ts < WIN_ACL_CACHE_TTL_MS) return Promise.resolve(cached.ok);
-    return new Promise((resolve) => {
-        try {
-            execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", buildWinAclCheckPsScript()], {
-                windowsHide: true,
-                timeout: 2500,
-                encoding: "utf8",
-                env: { ...process.env, AGY_ACL_CHECK_PATH: targetPath },
-            }, (err, stdout) => {
-                let ok = false;
-                if (!err && stdout) {
-                    try {
-                        ok = isTrustedUnlockerAclInfo(JSON.parse(String(stdout).trim()));
-                    } catch {
-                        ok = false;
-                    }
-                }
-                _winAclCache.set(key, { ts: Date.now(), ok });
-                resolve(ok);
-            });
-        } catch {
-            _winAclCache.set(key, { ts: Date.now(), ok: false });
-            resolve(false);
-        }
-    });
+    return checkWindowsPathsTrustedAsync([targetPath]);
 }
 
 function prepareAgUnlockerPortCandidate(opts = {}) {
@@ -375,11 +437,8 @@ async function readAgUnlockerPortFileAsync(opts = {}) {
                     return null;
                 }
             } else {
-                const [dirOk, fileOk] = await Promise.all([
-                    checkWindowsPathTrustedAsync(cand.agDir),
-                    checkWindowsPathTrustedAsync(cand.portFile),
-                ]);
-                if (!dirOk || !fileOk) return null;
+                const pathsOk = await checkWindowsPathsTrustedAsync([cand.agDir, cand.portFile]);
+                if (!pathsOk) return null;
             }
         }
         return readAgUnlockerPortDescriptor(cand.realFile);
@@ -395,7 +454,8 @@ function readPrimaryAgLsProxyEnvAsync(opts = {}) {
     }
     if (process.platform !== "win32" && !opts.forceWin32) return Promise.resolve(null);
     const now = Date.now();
-    if (!opts.force && now - _hkcuEnvCache.ts < PROXY_CACHE_TTL_MS) {
+    const hkcuTtl = _hkcuEnvCache.agLsProxy ? PROXY_CACHE_TTL_MS : PROXY_NULL_CACHE_TTL_MS;
+    if (!opts.force && now - _hkcuEnvCache.ts < hkcuTtl) {
         const cached = _hkcuEnvCache.agLsProxy ? parseProxyUrl(_hkcuEnvCache.agLsProxy, "ag-ls-proxy-hkcu") : null;
         if (cached) return Promise.resolve(cached);
         return readAgUnlockerPortFileAsync(opts);
@@ -499,7 +559,8 @@ async function resolveSystemProxyViaElectron(targetUrl = "https://daily-cloudcod
  *  4. Electron OS/PAC resolver (`session.defaultSession.resolveProxy`)
  */
 async function resolveExternalProxy(opts = {}) {
-    if (!opts.force && _proxyCache.resolved && Date.now() - _proxyCache.ts < PROXY_CACHE_TTL_MS) {
+    const cacheTtl = _proxyCache.value ? PROXY_CACHE_TTL_MS : PROXY_NULL_CACHE_TTL_MS;
+    if (!opts.force && _proxyCache.resolved && (_proxyCache.value || !opts.skipNullCache) && Date.now() - _proxyCache.ts < cacheTtl) {
         return _proxyCache.value;
     }
     if (!opts.force && _proxyRefreshPromise) return _proxyRefreshPromise;
@@ -517,24 +578,30 @@ async function resolveExternalProxy(opts = {}) {
                 if (alive) value = extEnv;
             }
         } catch {}
-        if (!value && !opts.readSettings) {
-            try {
-                const agLs = await readAgLs();
-                if (agLs) {
-                    const alive = !agLs.isLoopback || Boolean(await probe(agLs.host, agLs.port));
-                    if (alive) value = agLs;
-                }
-            } catch {}
-        }
         if (!value) {
-            try {
-                const regProxy = proxyFromSettings(await readSettings());
-                if (regProxy) value = regProxy;
-            } catch {}
+            const [agLsRes, regSettingsRes] = await Promise.all([
+                (!opts.readSettings ? Promise.resolve().then(() => readAgLs()).catch(() => null) : Promise.resolve(null)),
+                Promise.resolve().then(() => readSettings()).catch(() => null),
+            ]);
+            if (agLsRes) {
+                try {
+                    const alive = !agLsRes.isLoopback || Boolean(await probe(agLsRes.host, agLsRes.port));
+                    if (alive) value = agLsRes;
+                } catch {}
+            }
+            if (!value) {
+                try {
+                    const regProxy = proxyFromSettings(regSettingsRes);
+                    if (regProxy) value = regProxy;
+                } catch {}
+            }
         }
         if (!value && typeof resolveSystemPac === "function") {
             try {
-                const hops = await resolveSystemPac("https://daily-cloudcode-pa.googleapis.com");
+                const pacTimeoutMs = Number.isFinite(Number(opts.systemProxyTimeoutMs))
+                    ? Math.max(50, Number(opts.systemProxyTimeoutMs))
+                    : 800;
+                const hops = await resolveSystemPac("https://daily-cloudcode-pa.googleapis.com", { timeoutMs: pacTimeoutMs });
                 if (Array.isArray(hops) && hops.length > 0 && hops[0]?.kind !== "direct") {
                     const firstProxy = hops.find((h) => h.kind === "proxy" && h.proxy);
                     if (firstProxy) value = firstProxy.proxy;
@@ -553,7 +620,8 @@ async function resolveExternalProxy(opts = {}) {
 }
 
 function getExternalProxySync(opts = {}) {
-    if (_proxyCache.resolved && Date.now() - _proxyCache.ts < PROXY_CACHE_TTL_MS) {
+    const syncTtl = _proxyCache.value ? PROXY_CACHE_TTL_MS : PROXY_NULL_CACHE_TTL_MS;
+    if (_proxyCache.resolved && Date.now() - _proxyCache.ts < syncTtl) {
         return _proxyCache.value;
     }
     const fromEnv = opts.readSettingsSync ? null : readExternalEnvProxy(opts.env || process.env);
@@ -598,7 +666,10 @@ function applyProxyEnv(env, proxy) {
 
 const proxyForwardingApi = {
     PROXY_CACHE_TTL_MS,
+    PROXY_NULL_CACHE_TTL_MS,
     PROXY_PROBE_TIMEOUT_MS,
+    _clearWinAclCacheForTest: () => _winAclCache.clear(),
+    checkWindowsPathsTrustedAsync,
     INTERNET_SETTINGS_KEY,
     USER_ENV_KEY,
     parseProxyUrl,

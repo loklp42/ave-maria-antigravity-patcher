@@ -9,7 +9,7 @@ const pluginHost = require("../core/pluginHost");
 const accountsStore = require("../services/accountsStore");
 const tabManager = require("../services/tabManager");
 const mediaScanner = require("../services/mediaScanner");
-const { renderTabBarHtml, renderPickerHtml } = require("../shell/shellRenderer");
+const { renderTabBarHtml, renderPickerHtml, renderSplashHtml } = require("../shell/shellRenderer");
 const { registerSharedExtrasSurface } = require("./extrasPlugin");
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -54,11 +54,28 @@ async function readJsonBodyStrict(req, res, maxBytes = 200000) {
 
 function getShellDeps() {
     const readExtras = bootstrap.getService("readExtrasConfigSync");
+    const wp = bootstrap.getService("wallpaperPlugin");
     return {
         readAppearanceConfig: mediaScanner.readAppearanceConfig,
         readExtrasConfigSync: typeof readExtras === "function" ? readExtras : () => ({}),
         getAccountsSnapshot: accountsStore.getAccountsSnapshot,
         isMediaEnabled: () => pluginHost.isPluginEnabled("media"),
+        scanWallpapers: () => mediaScanner.scanWallpapers(false),
+        scanCustomFonts: () => mediaScanner.scanCustomFonts(),
+        selectActiveWallpaperItem: typeof wp?.selectActiveWallpaperItem === "function" ? wp.selectActiveWallpaperItem : undefined,
+        resolveStreamMediaSource: typeof wp?.resolveStreamMediaSource === "function" ? wp.resolveStreamMediaSource : undefined,
+        getExistingVideoPosterPath: typeof wp?.getExistingVideoPosterPath === "function" ? wp.getExistingVideoPosterPath : undefined,
+        ensureVideoPosterBuild: typeof wp?.ensureVideoPosterBuild === "function" ? wp.ensureVideoPosterBuild : undefined,
+        getCachedWallpaperMetrics: typeof wp?.getCachedWallpaperMetrics === "function" ? wp.getCachedWallpaperMetrics : undefined,
+        getFxEpochs: typeof wp?.getFxEpochs === "function" ? wp.getFxEpochs : undefined,
+        getMediaStatus: () => {
+            try {
+                const mp = bootstrap.getService("mediaPlugin");
+                return mp?.getLastStatus?.() || mp?.mediaDaemon?.lastStatus || null;
+            } catch {
+                return null;
+            }
+        },
     };
 }
 
@@ -85,6 +102,31 @@ function registerAccountAndTabRoutes(ctx, deps = {}) {
             "Content-Security-Policy": bootstrap.buildShellCspHeader(serverPort),
         });
         res.end(renderPickerHtml(serverPort, bootstrap.getShellServerToken(), getShellDeps()));
+        return true;
+    });
+
+    ctx.registerExactRoute("/shell/splash", ({ reqUrl, res, serverPort }) => {
+        const origin = serverPort > 0 ? `http://127.0.0.1:${serverPort}` : "'self'";
+        const splashCsp = [
+            `default-src 'none'`,
+            `script-src 'none'`,
+            `style-src 'unsafe-inline'`,
+            `img-src 'self' ${origin} data:`,
+            `object-src 'none'`,
+            `base-uri 'none'`,
+            `frame-ancestors 'none'`,
+        ].join("; ");
+        res.writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": splashCsp,
+        });
+        const qW = Number(reqUrl?.searchParams?.get?.("w"));
+        const qH = Number(reqUrl?.searchParams?.get?.("h"));
+        const splashDeps = (Number.isFinite(qW) && qW >= 320 && Number.isFinite(qH) && qH >= 240)
+            ? { ...getShellDeps(), viewportW: qW, viewportH: qH }
+            : getShellDeps();
+        res.end(renderSplashHtml(serverPort, bootstrap.getShellServerToken(), splashDeps));
         return true;
     });
 
@@ -146,8 +188,10 @@ function registerAccountAndTabRoutes(ctx, deps = {}) {
 
     ctx.registerExactRoute("/accounts/open-picker", ({ req, res }) => {
         if (req.method !== "POST") return false;
-        try { getTm()?.showPicker?.(); } catch {}
-        sendJson(res, 200, { ok: true });
+        const tm = getTm();
+        Promise.resolve(typeof tm?.showPickerSmooth === "function" ? tm.showPickerSmooth() : tm?.showPicker?.())
+            .catch(() => {})
+            .finally(() => sendJson(res, 200, { ok: true }));
         return true;
     });
 
@@ -387,8 +431,10 @@ function registerAccountAndTabRoutes(ctx, deps = {}) {
 
     ctx.registerExactRoute("/tabs/show-picker", ({ req, res }) => {
         if (req.method !== "POST") return false;
-        const ok = Boolean(getTm()?.showPicker?.());
-        sendJson(res, ok ? 200 : 400, { ok });
+        const tm = getTm();
+        Promise.resolve(typeof tm?.showPickerSmooth === "function" ? tm.showPickerSmooth() : tm?.showPicker?.())
+            .then((ok) => sendJson(res, ok ? 200 : 400, { ok: Boolean(ok) }))
+            .catch(() => sendJson(res, 400, { ok: false }));
         return true;
     });
 
@@ -400,6 +446,18 @@ function registerAccountAndTabRoutes(ctx, deps = {}) {
             if (!body) return;
             const h = tm?.setTabBarHeight?.(body.height) || 40;
             sendJson(res, 200, { ok: true, height: h });
+        });
+        return true;
+    });
+
+    ctx.registerExactRoute("/tabs/parallax", ({ req, res }) => {
+        if (req.method !== "POST") return false;
+        const tm = getTm();
+        runAsyncRoute(res, async () => {
+            const body = await readJsonBodyStrict(req, res, 4096);
+            if (!body) return;
+            const ok = Boolean(tm?.forwardTabBarParallaxNorm?.(body.nx, body.ny));
+            sendJson(res, 200, { ok });
         });
         return true;
     });

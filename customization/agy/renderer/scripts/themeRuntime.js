@@ -18,6 +18,7 @@ if (window.__agyWallpaperInitialized) return;
 window.__agyWallpaperInitialized = true;
 if (document.documentElement) {
     const initMode = INITIAL_THEME_MODE === "light" ? "light" : "dark";
+    if (!document.documentElement.dataset.agyBoot) document.documentElement.dataset.agyBoot = "pending";
     document.documentElement.dataset.agyPrivacy = INITIAL_PRIVACY ? "1" : "0";
     document.documentElement.dataset.agyPrivacyReveal = INITIAL_PRIVACY_REVEAL;
     document.documentElement.dataset.agyPrivacyStyle = INITIAL_PRIVACY_STYLE;
@@ -28,11 +29,19 @@ if (document.documentElement) {
     document.documentElement.dataset.agyBgMode = INITIAL_BG_MODE;
     if (INITIAL_NO_BLUR) document.documentElement.dataset.agyNoBlur = "1";
     if (INITIAL_BG_MODE === "solid") document.documentElement.dataset.agyPlainBg = "1";
+    if (INITIAL_CONFIG.reduceMotion) document.documentElement.dataset.agyReduceMotion = "1";
+    if (INITIAL_CONFIG.showTopTabBar === false) document.documentElement.dataset.agyNoTopbar = "1";
     if (!INITIAL_TAB_VISIBLE) document.documentElement.dataset.agyTabHidden = "1";
 }
 
 const BASE_THEME = __wpBoot.baseTheme || {};
 const INITIAL_MEDIA = __wpBoot.initialMedia || null;
+const INITIAL_WALLPAPER_METRICS = __wpBoot.initialWallpaperMetrics && typeof __wpBoot.initialWallpaperMetrics === "object"
+    ? __wpBoot.initialWallpaperMetrics
+    : null;
+let sharedVideoEpochMs = Number.isFinite(Number(__wpBoot.videoEpochMs)) ? Number(__wpBoot.videoEpochMs) : Date.now();
+let sharedWeatherEpochMs = Number.isFinite(Number(__wpBoot.weatherEpochMs)) ? Number(__wpBoot.weatherEpochMs) : Date.now();
+let lastSampledWallpaperId = "";
 const LIGHT_DEFAULT_TINT_RGB = __wpBoot.lightDefaultTintRgb || "250, 251, 254";
 const LIGHT_DEFAULT_BG_HEX = __wpBoot.lightDefaultBgHex || "#fafbfe";
 const DARK_DEFAULT_BG_HEX = __wpBoot.darkDefaultBgHex || "#0c0e14";
@@ -113,7 +122,7 @@ const FACTORY_DEFAULTS = {
     mediaFilter: "all",
     hideMature: true,
     hideLowRes: true,
-    reduceBackdropBlur: true,
+    reduceBackdropBlur: false,
     pauseVideoInModal: false,
     pauseVideoOnBlur: true,
     reduceMotion: false,
@@ -250,6 +259,42 @@ function resolveEffectiveAccentHex() {
 
 let lastAccentRgb = BASE_THEME.accentRgb;
 let lastSampledStreamKey = "";
+
+function applyExternalWallpaperMetrics(metrics, opts = {}) {
+    if (!metrics || typeof metrics !== "object") return false;
+    const targetId = String(metrics.id || "").trim();
+    const curId = String(state.currentId || INITIAL_MEDIA?.id || "").trim();
+    if (targetId && curId && targetId !== curId) return false;
+    let changed = false;
+    if (typeof metrics.adaptiveRgb === "string" && metrics.adaptiveRgb.trim() && state.adaptiveRgb !== metrics.adaptiveRgb.trim()) {
+        state.adaptiveRgb = metrics.adaptiveRgb.trim();
+        changed = true;
+    }
+    if (Number.isFinite(Number(metrics.brightLuma))) {
+        const bl = Math.max(0, Math.min(255, Math.round(Number(metrics.brightLuma))));
+        if (state.wallpaperBrightLuma !== bl) {
+            state.wallpaperBrightLuma = bl;
+            changed = true;
+        }
+    }
+    if (Number.isFinite(Number(metrics.darkLuma))) {
+        const dl = Math.max(0, Math.min(255, Math.round(Number(metrics.darkLuma))));
+        if (state.wallpaperDarkLuma !== dl) {
+            state.wallpaperDarkLuma = dl;
+            changed = true;
+        }
+    }
+    if (targetId) lastSampledWallpaperId = targetId;
+    state.wallpaperSampled = true;
+    if (changed && !opts.skipVisualSync && typeof applyVisualVars === "function") {
+        applyVisualVars({ deferDomSync: !fxTabVisible, forceDomSync: fxTabVisible });
+    }
+    return changed;
+}
+
+if (INITIAL_WALLPAPER_METRICS) {
+    applyExternalWallpaperMetrics(INITIAL_WALLPAPER_METRICS, { skipVisualSync: true });
+}
 
 function hydrateFromObject(src, opts = {}) {
     if (!src || typeof src !== "object") return;
@@ -734,12 +779,34 @@ function setAccentRgbEverywhere(rgb, precomputedPal = null, precomputedOpts = nu
     setRootVar(root, "--color-link", tokens.accentText);
 
     const extrasHost = document.getElementById("agy-extras-shadow-host");
+    const motionZeroNow = Boolean(state.reduceMotion || (typeof isBootReducedMotion === "function" && isBootReducedMotion()));
+    const durFastVal = motionZeroNow ? "0ms" : "130ms";
+    const durUiVal = motionZeroNow ? "0ms" : "170ms";
+    const durModalVal = motionZeroNow ? "0ms" : "220ms";
+    const durEnterVal = motionZeroNow ? "0ms" : "260ms";
+    setRootVar(root, "--agy-ease-out", "cubic-bezier(0.16, 1, 0.3, 1)");
+    setRootVar(root, "--agy-ease-in", "cubic-bezier(0.4, 0, 1, 1)");
+    setRootVar(root, "--agy-ease-swap", "cubic-bezier(0.22, 1, 0.36, 1)");
+    setRootVar(root, "--agy-dur-fast", durFastVal);
+    setRootVar(root, "--agy-dur-ui", durUiVal);
+    setRootVar(root, "--agy-dur-modal", durModalVal);
+    setRootVar(root, "--agy-dur-enter", durEnterVal);
     for (const el of [shadowHost, extrasHost]) {
         if (!el) continue;
+        setHostVar(el, "--agy-ease-out", "cubic-bezier(0.16, 1, 0.3, 1)");
+        setHostVar(el, "--agy-ease-in", "cubic-bezier(0.4, 0, 1, 1)");
+        setHostVar(el, "--agy-ease-swap", "cubic-bezier(0.22, 1, 0.36, 1)");
+        setHostVar(el, "--agy-dur-fast", durFastVal);
+        setHostVar(el, "--agy-dur-ui", durUiVal);
+        setHostVar(el, "--agy-dur-modal", durModalVal);
+        setHostVar(el, "--agy-dur-enter", durEnterVal);
         setHostVar(el, "--agy-accent-rgb", rgb);
         setHostVar(el, "--agy-on-solid-accent", tokens.onSolidAccent);
         setHostVar(el, "--agy-on-tinted-accent", tokens.onTintedAccent);
         setHostVar(el, "--agy-accent-text", tokens.accentText);
+    }
+    if (fxRuntimeInitialized && typeof drawDepthParticlesFrame === "function" && isParallaxActive() && document.documentElement?.dataset?.agySurface === "light") {
+        drawDepthParticlesFrame(false);
     }
     const blurSkip = precomputedOpts && typeof precomputedOpts.blurSkip === "boolean"
         ? precomputedOpts.blurSkip
@@ -835,7 +902,17 @@ sceneImg.crossOrigin = "anonymous";
 sceneImg.style.opacity = "0";
 layer.appendChild(sceneImg);
 if (typeof bgVideo.addEventListener === "function") {
-    bgVideo.addEventListener("loadeddata", () => { if (typeof analyzeCurrentWallpaperOnce === "function") setTimeout(() => analyzeCurrentWallpaperOnce({ retryOnBlack: true, saveIfChanged: true }), 100); });
+    bgVideo.addEventListener("loadeddata", () => {
+        bgVideoFirstFrameReady = true;
+        if (typeof syncParallaxAndWeatherRuntime === "function") syncParallaxAndWeatherRuntime(true);
+        if (typeof analyzeCurrentWallpaperOnce === "function") setTimeout(() => analyzeCurrentWallpaperOnce({ retryOnBlack: true, saveIfChanged: true }), 100);
+    });
+    bgVideo.addEventListener("playing", () => {
+        bgVideoFirstFrameReady = true;
+        scheduleClearVideoPosterBackdrop();
+        scheduleVideoPosterUpload(bgVideo);
+        if (typeof syncParallaxAndWeatherRuntime === "function") syncParallaxAndWeatherRuntime(true);
+    });
     bgVideo.addEventListener("canplay", () => {
         if (typeof analyzeCurrentWallpaperOnce === "function" && (!lastSampledStreamKey || !lastSampledStreamKey.startsWith("vid:" + (currentStreamUrl || "") + ":"))) {
             analyzeCurrentWallpaperOnce({ retryOnBlack: true, saveIfChanged: true });
@@ -847,14 +924,412 @@ if (typeof bgVideo.addEventListener === "function") {
             analyzeCurrentWallpaperOnce({ retryOnBlack: false, saveIfChanged: true });
         }
     });
+    bgVideo.addEventListener("play", () => {
+        clearLiveVideoBootIntent();
+        if (typeof syncLiveFxBudgetAndBlurFlags === "function") syncLiveFxBudgetAndBlurFlags();
+    });
+    bgVideo.addEventListener("pause", () => {
+        clearLiveVideoBootIntent();
+        if (typeof syncLiveFxBudgetAndBlurFlags === "function") syncLiveFxBudgetAndBlurFlags();
+        if (fxVideoCbId !== null) {
+            cancelFxFrame();
+            if (shouldContinueFxLoop()) scheduleFxFrame();
+        }
+    });
+    bgVideo.addEventListener("error", () => {
+        clearLiveVideoBootIntent();
+        if (typeof syncLiveFxBudgetAndBlurFlags === "function") syncLiveFxBudgetAndBlurFlags();
+    });
+    bgVideo.addEventListener("ended", () => {
+        if (fxVideoCbId !== null) {
+            cancelFxFrame();
+            if (shouldContinueFxLoop()) scheduleFxFrame();
+        }
+    });
 }
 if (typeof sceneImg.addEventListener === "function") {
     sceneImg.addEventListener("load", () => { if (typeof analyzeCurrentWallpaperOnce === "function") setTimeout(() => analyzeCurrentWallpaperOnce({ retryOnBlack: false, saveIfChanged: true }), 60); });
 }
 
-let activeMediaEl = bgVideo;
+let activeMediaEl = (INITIAL_MEDIA && (INITIAL_MEDIA.kind === "scene" || INITIAL_MEDIA.kind === "image")) ? sceneImg : bgVideo;
 let currentStreamUrl = "";
+let sceneImgDecodedSrc = "";
+let bgVideoFirstFrameReady = false;
+function armSceneImgDecodeWatch(imgEl, expectedSrc) {
+    if (!imgEl || !expectedSrc) return;
+    if (String(expectedSrc).startsWith("blob:")) {
+        sceneImgDecodedSrc = expectedSrc;
+        return;
+    }
+    if (sceneImgDecodedSrc === expectedSrc && imgEl.complete && Number(imgEl.naturalWidth || 0) > 0) return;
+    const markDecoded = () => {
+        if (imgEl.src === expectedSrc && imgEl.complete && Number(imgEl.naturalWidth || 0) > 0) {
+            sceneImgDecodedSrc = expectedSrc;
+            if (typeof syncParallaxAndWeatherRuntime === "function" && fxRuntimeInitialized) {
+                syncParallaxAndWeatherRuntime(true);
+            }
+        }
+    };
+    const runDecode = () => {
+        if (imgEl.src !== expectedSrc) return;
+        if (typeof imgEl.decode === "function") {
+            try {
+                Promise.resolve(imgEl.decode()).then(markDecoded, markDecoded);
+                return;
+            } catch {}
+        }
+        markDecoded();
+    };
+    if (imgEl.complete && Number(imgEl.naturalWidth || 0) > 0) {
+        runDecode();
+    } else if (typeof imgEl.addEventListener === "function") {
+        imgEl.addEventListener("load", runDecode, { once: true });
+    }
+}
+const _uploadedVideoPosterIds = new Set();
+let _posterClearRaf = 0;
+let _posterUploadTimer = null;
+let lastVideoFilterStr = "";
+function computeCurrentVideoFilterCss() {
+    const filterParts = [];
+    if (state.videoBlur > 0) filterParts.push("blur(" + state.videoBlur + "px)");
+    if (Math.abs(state.videoSat - 1) > 0.01) filterParts.push("saturate(" + state.videoSat + ")");
+    if (Math.abs(state.videoContrast - 1) > 0.01) filterParts.push("contrast(" + state.videoContrast + ")");
+    return filterParts.length > 0 ? filterParts.join(" ") : "none";
+}
+function captureVideoPosterDataUrl(videoEl, maxW = 960, quality = 0.82) {
+    if (!videoEl || typeof document === "undefined" || typeof document.createElement !== "function") return "";
+    const vw = Number(videoEl.videoWidth) || 0;
+    const vh = Number(videoEl.videoHeight) || 0;
+    if (vw <= 0 || vh <= 0 || Number(videoEl.readyState || 0) < 2) return "";
+    try {
+        const scale = Math.min(1, Math.max(120, Number(maxW) || 960) / vw);
+        const cw = Math.max(64, Math.round(vw * scale));
+        const ch = Math.max(36, Math.round(vh * scale));
+        const c = document.createElement("canvas");
+        c.width = cw;
+        c.height = ch;
+        const cctx = typeof c.getContext === "function" ? c.getContext("2d") : null;
+        if (!cctx || typeof cctx.drawImage !== "function" || typeof c.toDataURL !== "function") return "";
+        cctx.drawImage(videoEl, 0, 0, cw, ch);
+        const url = c.toDataURL("image/jpeg", quality);
+        return typeof url === "string" && url.startsWith("data:image/") ? url : "";
+    } catch {
+        return "";
+    }
+}
+function showVideoPosterBackdrop(posterSrc) {
+    if (!posterSrc || !sceneImg || activeMediaEl !== bgVideo) return false;
+    try {
+        sceneImg.setAttribute?.("data-agy-video-poster", "1");
+        if (sceneImg.style) {
+            sceneImg.style.display = "";
+            sceneImg.style.opacity = "1";
+            const nextFilter = lastVideoFilterStr || computeCurrentVideoFilterCss();
+            if (sceneImg.style.filter !== nextFilter) {
+                sceneImg.style.filter = nextFilter;
+            }
+            const preSyncTf = (bgVideo && bgVideo.style && bgVideo.style.transform) || "";
+            if (preSyncTf && sceneImg.style.transform !== preSyncTf) {
+                sceneImg.style.transform = preSyncTf;
+            }
+        }
+        if (sceneImg.src !== posterSrc) {
+            sceneImgDecodedSrc = "";
+            sceneImg.src = posterSrc;
+        }
+        armSceneImgDecodeWatch(sceneImg, posterSrc);
+        if (fxRuntimeInitialized && typeof syncParallaxTransformOnly === "function") syncParallaxTransformOnly();
+        return true;
+    } catch {
+        return false;
+    }
+}
+function clearVideoPosterBackdrop() {
+    if (!sceneImg || activeMediaEl !== bgVideo) return;
+    if (sceneImg.getAttribute?.("data-agy-video-poster") !== "1") return;
+    try {
+        sceneImg.removeAttribute?.("data-agy-video-poster");
+        if (sceneImg.style) {
+            sceneImg.style.opacity = "0";
+            sceneImg.style.display = "none";
+        }
+    } catch {}
+}
+function scheduleClearVideoPosterBackdrop() {
+    if (!sceneImg || activeMediaEl !== bgVideo) return;
+    if (sceneImg.getAttribute?.("data-agy-video-poster") !== "1") return;
+    if (typeof requestAnimationFrame !== "function") {
+        clearVideoPosterBackdrop();
+        return;
+    }
+    if (_posterClearRaf) return;
+    _posterClearRaf = requestAnimationFrame(() => {
+        _posterClearRaf = 0;
+        clearVideoPosterBackdrop();
+    });
+}
+function scheduleVideoPosterUpload(videoEl) {
+    if (_posterUploadTimer || typeof setTimeout !== "function" || typeof fetch !== "function" || Number(__wpBoot.port || 0) <= 0) return;
+    if (!fxTabVisible || activeMediaEl !== bgVideo || !videoEl) return;
+    const vidId = String(state.currentId || (INITIAL_MEDIA && INITIAL_MEDIA.id) || "").trim();
+    if (!vidId || _uploadedVideoPosterIds.has(vidId)) return;
+    if (INITIAL_MEDIA && INITIAL_MEDIA.id === vidId && INITIAL_MEDIA.posterUrl) {
+        _uploadedVideoPosterIds.add(vidId);
+        return;
+    }
+    _posterUploadTimer = setTimeout(() => {
+        _posterUploadTimer = null;
+        if (!fxTabVisible || activeMediaEl !== bgVideo || !videoEl || videoEl.paused || Number(videoEl.readyState || 0) < 2) return;
+        const curId = String(state.currentId || (INITIAL_MEDIA && INITIAL_MEDIA.id) || "").trim();
+        if (!curId || curId !== vidId || _uploadedVideoPosterIds.has(curId)) return;
+        const dataUrl = captureVideoPosterDataUrl(videoEl, 960, 0.82);
+        if (!dataUrl || !dataUrl.startsWith("data:image/jpeg")) return;
+        _uploadedVideoPosterIds.add(curId);
+        try {
+            apiFetch("/poster/cache", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ id: curId, dataUrl }),
+            }).catch(() => {});
+        } catch {}
+    }, 450);
+}
+let activeVideoBakedFilter = (INITIAL_MEDIA && INITIAL_MEDIA.proxyBakedFilter) || null;
+let liveVideoBootIntent = false;
+let liveVideoBootIntentTimer = null;
+function clearLiveVideoBootIntent() {
+    liveVideoBootIntent = false;
+    if (liveVideoBootIntentTimer) {
+        clearTimeout(liveVideoBootIntentTimer);
+        liveVideoBootIntentTimer = null;
+    }
+}
+function markLiveVideoBootIntent() {
+    clearLiveVideoBootIntent();
+    liveVideoBootIntent = true;
+    if (typeof setTimeout === "function") {
+        liveVideoBootIntentTimer = setTimeout(() => {
+            liveVideoBootIntentTimer = null;
+            if (!liveVideoBootIntent) return;
+            liveVideoBootIntent = false;
+            if (typeof syncLiveFxBudgetAndBlurFlags === "function") syncLiveFxBudgetAndBlurFlags();
+        }, 800);
+    }
+}
 let deferredBgVideoSrc = "";
+let detachedBgVideoSrc = "";
+let detachedBgVideoTime = 0;
+let deferredSceneImgSrc = "";
+let detachedSceneImgSrc = "";
+let sceneImgRawSrc = "";
+let bakedSceneImgBlobUrl = "";
+let bakedSceneImgKey = "";
+let bakeSceneImgTimer = null;
+let hiddenDetachTimer = null;
+function clearHiddenVideoDetachTimer() {
+    if (hiddenDetachTimer) {
+        clearTimeout(hiddenDetachTimer);
+        hiddenDetachTimer = null;
+    }
+}
+function clearBakeSceneImgTimer() {
+    if (bakeSceneImgTimer) {
+        clearTimeout(bakeSceneImgTimer);
+        bakeSceneImgTimer = null;
+    }
+}
+function revokeBakedSceneImgBlob() {
+    clearBakeSceneImgTimer();
+    if (bakedSceneImgBlobUrl) {
+        try {
+            if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+                URL.revokeObjectURL(bakedSceneImgBlobUrl);
+            }
+        } catch {}
+        bakedSceneImgBlobUrl = "";
+    }
+    bakedSceneImgKey = "";
+}
+function computeSceneImgBakeParams() {
+    const rawUrl = sceneImgRawSrc || (sceneImg.src && !String(sceneImg.src).startsWith("blob:") ? sceneImg.src : "") || currentStreamUrl || "";
+    const filterStr = lastVideoFilterStr || "none";
+    const fit = state.videoFit === "contain" || state.videoFit === "fill" ? state.videoFit : "cover";
+    const { vw, vh } = typeof getViewportSizePx === "function" ? getViewportSizePx() : { vw: 1920, vh: 1080 };
+    const dpr = typeof window !== "undefined" && Number.isFinite(Number(window.devicePixelRatio))
+        ? Math.max(1, Math.min(3, Number(window.devicePixelRatio)))
+        : 1;
+    const overscan = state.parallaxEnabled && !state.reduceMotion ? 1.16 : 1.02;
+    const maxW = Math.min(3840, Math.max(640, Math.round(vw * dpr * overscan)));
+    const maxH = Math.min(2160, Math.max(360, Math.round(vh * dpr * overscan)));
+    const bakeKey = rawUrl + "|" + filterStr + "|" + fit + "|" + maxW + "x" + maxH;
+    return { rawUrl, filterStr, fit, maxW, maxH, bakeKey };
+}
+function invalidateStaleBakedSceneImgIfNeeded(rescheduleDelayMs = 120) {
+    if (!bakedSceneImgBlobUrl) {
+        if (
+            rescheduleDelayMs !== null &&
+            activeMediaEl === sceneImg &&
+            fxTabVisible &&
+            !(typeof isDocumentHidden === "function" && isDocumentHidden()) &&
+            sceneImg &&
+            sceneImg.src &&
+            !String(sceneImg.src).startsWith("blob:") &&
+            sceneImg.complete &&
+            Number(sceneImg.naturalWidth || 0) > 0
+        ) {
+            scheduleBakeStaticSceneImg(rescheduleDelayMs);
+        }
+        return false;
+    }
+    if (!sceneImgRawSrc || String(sceneImgRawSrc).startsWith("blob:")) return false;
+    const params = computeSceneImgBakeParams();
+    if (bakedSceneImgKey && bakedSceneImgKey === params.bakeKey) return false;
+    revokeBakedSceneImgBlob();
+    if (sceneImg) {
+        sceneImgDecodedSrc = "";
+        if (sceneImg.src !== sceneImgRawSrc) sceneImg.src = sceneImgRawSrc;
+        const filterStr = params.filterStr || "none";
+        if (sceneImg.style.filter !== filterStr) sceneImg.style.filter = filterStr;
+        if (typeof armSceneImgDecodeWatch === "function") armSceneImgDecodeWatch(sceneImg, sceneImgRawSrc);
+    }
+    if (
+        rescheduleDelayMs !== null &&
+        activeMediaEl === sceneImg &&
+        fxTabVisible &&
+        !(typeof isDocumentHidden === "function" && isDocumentHidden())
+    ) {
+        scheduleBakeStaticSceneImg(rescheduleDelayMs);
+    }
+    return true;
+}
+function scheduleBakeStaticSceneImg(delayMs = 240) {
+    clearBakeSceneImgTimer();
+    if (typeof setTimeout !== "function" || typeof document === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return;
+    if (resolveBgModeLocal() !== "wallpaper" || state.wallpaperEnabled === false || activeMediaEl !== sceneImg) return;
+    if (!fxTabVisible || (typeof isDocumentHidden === "function" && isDocumentHidden())) return;
+    const initParams = computeSceneImgBakeParams();
+    if (!initParams.rawUrl || String(initParams.rawUrl).startsWith("blob:")) return;
+    if (bakedSceneImgBlobUrl && bakedSceneImgKey === initParams.bakeKey && sceneImg.src === bakedSceneImgBlobUrl) {
+        if (sceneImg.style.filter !== "none") sceneImg.style.filter = "none";
+        return;
+    }
+    const runBake = () => {
+        bakeSceneImgTimer = null;
+        if (resolveBgModeLocal() !== "wallpaper" || state.wallpaperEnabled === false || activeMediaEl !== sceneImg) return;
+        if (!fxTabVisible || (typeof isDocumentHidden === "function" && isDocumentHidden())) return;
+        if (typeof document !== "undefined" && document.documentElement?.dataset?.agyBoot === "revealing") {
+            bakeSceneImgTimer = setTimeout(runBake, 550);
+            return;
+        }
+        const { rawUrl, filterStr, fit, maxW, maxH, bakeKey } = computeSceneImgBakeParams();
+        if (!rawUrl || String(rawUrl).startsWith("blob:")) return;
+        if (bakedSceneImgBlobUrl && bakedSceneImgKey === bakeKey && sceneImg.src === bakedSceneImgBlobUrl) {
+            if (sceneImg.style.filter !== "none") sceneImg.style.filter = "none";
+            return;
+        }
+        const nw = Number(sceneImg.naturalWidth) || 0;
+        const nh = Number(sceneImg.naturalHeight) || 0;
+        if (nw <= 0 || nh <= 0 || String(sceneImg.src || "").startsWith("blob:")) return;
+        const needFilter = filterStr !== "none";
+        let needScale = false;
+        let tw = nw;
+        let th = nh;
+        if (fit === "fill") {
+            const sw = nw > maxW * 1.12 ? maxW / nw : 1;
+            const sh = nh > maxH * 1.12 ? maxH / nh : 1;
+            needScale = sw < 1 || sh < 1;
+            tw = Math.max(64, Math.round(nw * sw));
+            th = Math.max(64, Math.round(nh * sh));
+        } else {
+            const fitScale = fit === "contain"
+                ? Math.min(maxW / nw, maxH / nh)
+                : Math.max(maxW / nw, maxH / nh);
+            needScale = fitScale < (1 / 1.12);
+            const ratio = needScale ? Math.min(1, fitScale) : 1;
+            tw = Math.max(64, Math.round(nw * ratio));
+            th = Math.max(64, Math.round(nh * ratio));
+        }
+        if (!needScale && !needFilter) return;
+        const rescheduleIfPendingStale = () => {
+            if (
+                !bakeSceneImgTimer &&
+                activeMediaEl === sceneImg &&
+                fxTabVisible &&
+                !(typeof isDocumentHidden === "function" && isDocumentHidden()) &&
+                !String(sceneImg.src || "").startsWith("blob:")
+            ) {
+                scheduleBakeStaticSceneImg(120);
+            }
+        };
+        try {
+            const c = document.createElement("canvas");
+            c.width = tw;
+            c.height = th;
+            const cctx = typeof c.getContext === "function" ? c.getContext("2d", { alpha: false }) : null;
+            if (!cctx || typeof cctx.drawImage !== "function" || typeof c.toBlob !== "function") return;
+            cctx.imageSmoothingEnabled = true;
+            try { cctx.imageSmoothingQuality = "high"; } catch {}
+            if (needFilter) cctx.filter = filterStr;
+            cctx.drawImage(sceneImg, 0, 0, tw, th);
+            c.toBlob((blob) => {
+                if (!blob) return;
+                if (resolveBgModeLocal() !== "wallpaper" || activeMediaEl !== sceneImg || !fxTabVisible) return;
+                const curKey = computeSceneImgBakeParams().bakeKey;
+                if (curKey !== bakeKey) {
+                    rescheduleIfPendingStale();
+                    return;
+                }
+                const nextUrl = URL.createObjectURL(blob);
+                const commitBaked = () => {
+                    if (resolveBgModeLocal() !== "wallpaper" || activeMediaEl !== sceneImg || !fxTabVisible) {
+                        try { URL.revokeObjectURL(nextUrl); } catch {}
+                        return;
+                    }
+                    const latestKey = computeSceneImgBakeParams().bakeKey;
+                    if (latestKey !== bakeKey) {
+                        try { URL.revokeObjectURL(nextUrl); } catch {}
+                        rescheduleIfPendingStale();
+                        return;
+                    }
+                    const prevUrl = bakedSceneImgBlobUrl;
+                    bakedSceneImgBlobUrl = nextUrl;
+                    bakedSceneImgKey = bakeKey;
+                    // Atomic swap AFTER pre-decode so Chromium never renders 1 unfiltered frame (f=463/857/1513 flash fix)
+                    sceneImgDecodedSrc = nextUrl;
+                    sceneImg.src = nextUrl;
+                    sceneImg.style.filter = "none";
+                    if (prevUrl && prevUrl !== nextUrl) {
+                        try { URL.revokeObjectURL(prevUrl); } catch {}
+                    }
+                };
+                if (typeof Image === "function") {
+                    try {
+                        const pre = new Image();
+                        pre.decoding = "async";
+                        pre.src = nextUrl;
+                        if (typeof pre.decode === "function") {
+                            pre.decode().then(commitBaked, commitBaked);
+                            return;
+                        }
+                        pre.onload = commitBaked;
+                        pre.onerror = () => { try { URL.revokeObjectURL(nextUrl); } catch {} };
+                        return;
+                    } catch {}
+                }
+                commitBaked();
+            }, "image/jpeg", 0.97);
+        } catch {}
+    };
+        const triggerBake = () => {
+            if (typeof requestIdleCallback === "function" && Number(delayMs) >= 100) {
+                requestIdleCallback(() => runBake(), { timeout: 900 });
+            } else {
+                runBake();
+            }
+        };
+    bakeSceneImgTimer = setTimeout(triggerBake, Math.max(0, Number(delayMs) || 0));
+}
 
 const scrim = document.createElement("div");
 scrim.id = "agy-wallpaper-scrim";
@@ -864,6 +1339,11 @@ const parallaxCanvas = document.createElement("canvas");
 parallaxCanvas.id = "agy-parallax-particles";
 parallaxCanvas.style.display = "none";
 layer.appendChild(parallaxCanvas);
+
+const parallaxFgCanvas = document.createElement("canvas");
+parallaxFgCanvas.id = "agy-parallax-particles-fg";
+parallaxFgCanvas.style.display = "none";
+layer.appendChild(parallaxFgCanvas);
 
 const weatherCanvas = document.createElement("canvas");
 weatherCanvas.id = "agy-weather-canvas";
@@ -876,6 +1356,15 @@ function applyWallpaperMediaState() {
     if (lastPlainBgMediaState === mode) return;
     lastPlainBgMediaState = mode;
     if (mode !== "wallpaper") {
+        clearHiddenVideoDetachTimer();
+        revokeBakedSceneImgBlob();
+        detachedBgVideoSrc = "";
+        detachedBgVideoTime = 0;
+        deferredSceneImgSrc = "";
+        detachedSceneImgSrc = "";
+        sceneImgRawSrc = "";
+        sceneImgDecodedSrc = "";
+        bgVideoFirstFrameReady = false;
         scrim.style.display = mode === "solid" ? "none" : "";
         bgVideo.style.display = "none";
         sceneImg.style.display = "none";
@@ -934,6 +1423,10 @@ function ensureBodyThemeAttribute(expectedFontScale = null, expectedFontSizePx =
 }
 
 let fxTabVisible = INITIAL_TAB_VISIBLE;
+let fxWindowFocused = (typeof window !== "undefined" && typeof window.__agyHostWindowFocused === "boolean") ? window.__agyHostWindowFocused : true;
+if (typeof document !== "undefined" && document.documentElement) {
+    setRootFlag(document.documentElement, "agyWindowBlurred", fxWindowFocused ? null : "1");
+}
 const mountLayer = () => {
     if (document.body) {
         ensureBodyThemeAttribute();
@@ -941,6 +1434,7 @@ const mountLayer = () => {
             bodyThemeObserverAttached = true;
             try {
                 const bodyThemeObserver = new MutationObserver(() => {
+                    if (isHandlingBodyThemeMutation) return;
                     isHandlingBodyThemeMutation = true;
                     try {
                         const liveScale = (Math.max(12, Math.min(18, Math.round(Number(state.fontSizePx) || 14))) / 14).toFixed(4);
@@ -960,7 +1454,7 @@ const mountLayer = () => {
         }
         if (!document.getElementById("agy-wallpaper-layer") && document.body && typeof document.body.prepend === "function") {
             document.body.prepend(layer);
-            if (fxTabVisible && !(typeof document !== "undefined" && document.hidden) && state.wallpaperEnabled !== false && bgVideo.src && bgVideo.paused && !state.paused && !state.staticWallpaperMode) {
+            if (fxTabVisible && !(typeof document !== "undefined" && document.hidden) && !(state.pauseVideoOnBlur && !fxWindowFocused) && state.wallpaperEnabled !== false && bgVideo.src && bgVideo.paused && !state.paused && !state.staticWallpaperMode) {
                 bgVideo.play().catch(() => {});
             }
         }
@@ -972,25 +1466,255 @@ mountLayer();
 if (resolveBgModeLocal() === "wallpaper" && INITIAL_MEDIA && INITIAL_MEDIA.src) {
     currentStreamUrl = INITIAL_MEDIA.src;
     if (INITIAL_MEDIA.kind === "scene" || INITIAL_MEDIA.kind === "image") {
-        sceneImg.src = INITIAL_MEDIA.src;
+        sceneImgRawSrc = INITIAL_MEDIA.src;
         sceneImg.style.opacity = "1";
         bgVideo.style.opacity = "0";
         activeMediaEl = sceneImg;
+        // Apply initial CSS filter BEFORE assigning src so frame 0 is never rendered unfiltered (fixes f=244->245 flash)
+        const initFilters = [];
+        if (state.videoBlur > 0) initFilters.push("blur(" + state.videoBlur + "px)");
+        if (Math.abs(state.videoSat - 1) > 0.01) initFilters.push("saturate(" + state.videoSat + ")");
+        if (Math.abs(state.videoContrast - 1) > 0.01) initFilters.push("contrast(" + state.videoContrast + ")");
+        const initFilterStr = initFilters.join(" ") || "none";
+        sceneImg.style.filter = initFilterStr;
+        // Always pre-load static scene/image wallpapers (even on background tabs: 0% GPU when hidden, zero black screen on first switch)
+        sceneImgDecodedSrc = "";
+        sceneImg.src = INITIAL_MEDIA.src;
+        armSceneImgDecodeWatch(sceneImg, INITIAL_MEDIA.src);
+        if (typeof sceneImg.addEventListener === "function") {
+            sceneImg.addEventListener("load", () => {
+                if (fxTabVisible && !String(sceneImg.src || "").startsWith("blob:")) scheduleBakeStaticSceneImg(120);
+            }, { once: true });
+        }
     } else {
         activeMediaEl = bgVideo;
+        bgVideoFirstFrameReady = false;
         bgVideo.style.opacity = "1";
         sceneImg.style.opacity = "0";
-        if (INITIAL_TAB_VISIBLE && !(typeof document !== "undefined" && document.hidden)) {
+        if (INITIAL_MEDIA.posterUrl) {
+            showVideoPosterBackdrop(INITIAL_MEDIA.posterUrl);
+        }
+        if (INITIAL_TAB_VISIBLE && !(typeof document !== "undefined" && document.hidden) && !(state.pauseVideoOnBlur && !fxWindowFocused) && !state.paused && !state.staticWallpaperMode) {
             bgVideo.src = INITIAL_MEDIA.src;
-            bgVideo.play().catch(() => {});
+            if (INITIAL_MEDIA.posterUrl) {
+                try { bgVideo.setAttribute?.("poster", INITIAL_MEDIA.posterUrl); } catch {}
+            }
+            if (typeof bgVideo.addEventListener === "function") {
+                bgVideo.addEventListener("loadedmetadata", () => {
+                    try {
+                        const dur = Number(bgVideo.duration);
+                        if (Number.isFinite(dur) && dur > 0.5) {
+                            const rate = Math.max(0.25, Math.min(2, Number(state.playbackRate) || 1));
+                            const synced = (Math.max(0, (Date.now() - sharedVideoEpochMs) / 1000) * rate) % dur;
+                            if (Math.abs((Number(bgVideo.currentTime) || 0) - synced) > 0.35) {
+                                bgVideo.currentTime = synced;
+                            }
+                        }
+                    } catch {}
+                }, { once: true });
+                const clearInitPoster = () => {
+                    try { bgVideo.removeAttribute?.("poster"); } catch {}
+                };
+                bgVideo.addEventListener("playing", clearInitPoster, { once: true });
+                bgVideo.addEventListener("loadeddata", clearInitPoster, { once: true });
+            }
+            markLiveVideoBootIntent();
+            bgVideo.play().catch(() => {
+                clearLiveVideoBootIntent();
+                if (typeof syncLiveFxBudgetAndBlurFlags === "function") syncLiveFxBudgetAndBlurFlags();
+            });
         } else {
             deferredBgVideoSrc = INITIAL_MEDIA.src;
         }
     }
 }
 
+window.__agyWaitFirstMediaFrame = function waitFirstMediaFrame(maxWaitMs = 300, opts = null) {
+    const waitTwoPaintFrames = (remainMs) => {
+        if (typeof requestAnimationFrame !== "function") return Promise.resolve(true);
+        return new Promise((resolve) => {
+            let done = false;
+            const finish = () => { if (!done) { done = true; clearTimeout(tid); resolve(true); } };
+            const tid = setTimeout(finish, Math.max(48, Math.min(120, remainMs || 64)));
+            requestAnimationFrame(() => {
+                if (done) return;
+                requestAnimationFrame(finish);
+            });
+        });
+    };
+    const waitDomIfRequested = (remainMs) => {
+        const isDomReadyNow = () => (typeof hasInteractiveAuthOrIdeDom === "function"
+            ? hasInteractiveAuthOrIdeDom()
+            : (typeof isPrimaryIdeDomReady === "function" ? isPrimaryIdeDomReady() : true));
+        if (!opts || !opts.waitDom || remainMs <= 40 || isDomReadyNow()) {
+            return Promise.resolve(true);
+        }
+        return new Promise((resolve) => {
+            let done = false;
+            let mo = null;
+            let poll = null;
+            const finish = () => {
+                if (done) return;
+                done = true;
+                clearTimeout(tid);
+                if (poll) clearInterval(poll);
+                if (mo) { try { mo.disconnect(); } catch {} }
+                resolve(true);
+            };
+            const tid = setTimeout(finish, Math.max(40, remainMs));
+            const check = () => { if (!done && isDomReadyNow()) finish(); };
+            if (typeof MutationObserver === "function" && document?.body) {
+                try {
+                    mo = new MutationObserver(check);
+                    mo.observe(document.body, { childList: true, subtree: true });
+                } catch {}
+            }
+            if (typeof setInterval === "function") poll = setInterval(check, 60);
+        });
+    };
+    const t0 = Date.now();
+    const limitMs = Math.max(30, Number(maxWaitMs) || 300);
+    const finalizeReady = () => {
+        const rem = Math.max(0, limitMs - (Date.now() - t0));
+        return waitDomIfRequested(rem).then(() => {
+            try { window.__agyI18n?.refresh?.(); } catch {}
+            try { window.__agyPrivacy?.refresh?.(); } catch {}
+            try { window.__agySyncWidgetsNow?.(); } catch {}
+            try { if (typeof syncEditorPaneTags === "function") syncEditorPaneTags(document); } catch {}
+            try { if (typeof syncPanelSurfaces === "function") syncPanelSurfaces(document); } catch {}
+            try { if (typeof syncBrowserChrome === "function") syncBrowserChrome(); } catch {}
+            bootGate.lastPreSyncTs = Date.now();
+            return waitTwoPaintFrames(Math.max(0, limitMs - (Date.now() - t0)));
+        });
+    };
+    try {
+        const pInit = opts && opts.parallax;
+        if (pInit && Number.isFinite(Number(pInit.nx)) && Number.isFinite(Number(pInit.ny)) && state.parallaxEnabled && !state.reduceMotion && resolveBgModeLocal() !== "solid") {
+            refreshFxMetricsCache();
+            targetNormX = Math.max(-1, Math.min(1, Number(pInit.nx)));
+            targetNormY = Math.max(-1, Math.min(1, Number(pInit.ny)));
+            curPxX = -targetNormX * fxMetricsCache.maxPx;
+            curPxY = -targetNormY * fxMetricsCache.maxPx * 0.78;
+            parallaxSettled = true;
+            applyParallaxLayerVars(curPxX, curPxY, fxMetricsCache.overscanScale);
+        }
+        if (opts && Number.isFinite(Number(opts.videoEpochMs)) && Number(opts.videoEpochMs) > 0) {
+            sharedVideoEpochMs = Number(opts.videoEpochMs);
+        }
+        if (opts && Number.isFinite(Number(opts.weatherEpochMs)) && Number(opts.weatherEpochMs) > 0) {
+            sharedWeatherEpochMs = Number(opts.weatherEpochMs);
+        }
+        if (resolveBgModeLocal() !== "wallpaper" || state.wallpaperEnabled === false) return finalizeReady();
+        if (activeMediaEl === sceneImg) {
+            if (!sceneImg?.src && deferredSceneImgSrc) {
+                const nextImgSrc = deferredSceneImgSrc;
+                deferredSceneImgSrc = "";
+                sceneImgRawSrc = nextImgSrc;
+                sceneImgDecodedSrc = "";
+                sceneImg.src = nextImgSrc;
+                armSceneImgDecodeWatch(sceneImg, nextImgSrc);
+                if (typeof sceneImg.addEventListener === "function") {
+                    sceneImg.addEventListener("load", () => {
+                        if (fxTabVisible && !String(sceneImg.src || "").startsWith("blob:")) scheduleBakeStaticSceneImg(120);
+                    }, { once: true });
+                }
+            }
+            const finishDecoded = () => {
+                const markAndFinish = () => {
+                    if (sceneImg && sceneImg.src && sceneImg.complete && Number(sceneImg.naturalWidth || 0) > 0) {
+                        sceneImgDecodedSrc = sceneImg.src;
+                        if (typeof syncParallaxAndWeatherRuntime === "function" && fxRuntimeInitialized) {
+                            syncParallaxAndWeatherRuntime(true);
+                        }
+                    }
+                    return finalizeReady();
+                };
+                const left = Math.max(0, limitMs - (Date.now() - t0));
+                if (sceneImg && typeof sceneImg.decode === "function" && left > 24) {
+                    return Promise.race([
+                        sceneImg.decode().catch(() => {}),
+                        new Promise((r) => setTimeout(r, Math.min(260, left))),
+                    ]).then(markAndFinish);
+                }
+                return markAndFinish();
+            };
+            if (!sceneImg?.src || (sceneImg.complete && Number(sceneImg.naturalWidth || 0) > 0)) return finishDecoded();
+            return new Promise((resolve) => {
+                let done = false;
+                const finish = () => {
+                    if (!done) {
+                        done = true;
+                        clearTimeout(tid);
+                        finishDecoded().then(resolve);
+                    }
+                };
+                const tid = setTimeout(() => { if (!done) { done = true; resolve(true); } }, limitMs);
+                sceneImg.addEventListener?.("load", finish, { once: true });
+                sceneImg.addEventListener?.("error", finish, { once: true });
+            });
+        }
+        if (activeMediaEl === bgVideo) {
+            if (
+                !bgVideo?.src &&
+                deferredBgVideoSrc &&
+                !(state.pauseVideoOnBlur && !fxWindowFocused) &&
+                !state.paused &&
+                !state.staticWallpaperMode
+            ) {
+                const nextVidSrc = deferredBgVideoSrc;
+                deferredBgVideoSrc = "";
+                bgVideo.src = nextVidSrc;
+                if (INITIAL_MEDIA && INITIAL_MEDIA.posterUrl) {
+                    try { bgVideo.setAttribute?.("poster", INITIAL_MEDIA.posterUrl); } catch {}
+                }
+                if (typeof bgVideo.addEventListener === "function") {
+                    bgVideo.addEventListener("loadedmetadata", () => {
+                        try {
+                            const dur = Number(bgVideo.duration);
+                            if (Number.isFinite(dur) && dur > 0.5) {
+                                const rate = Math.max(0.25, Math.min(2, Number(state.playbackRate) || 1));
+                                const synced = (Math.max(0, (Date.now() - sharedVideoEpochMs) / 1000) * rate) % dur;
+                                if (Math.abs((Number(bgVideo.currentTime) || 0) - synced) > 0.35) {
+                                    bgVideo.currentTime = synced;
+                                }
+                            }
+                        } catch {}
+                    }, { once: true });
+                    const clearBootPoster = () => {
+                        try { bgVideo.removeAttribute?.("poster"); } catch {}
+                    };
+                    bgVideo.addEventListener("playing", clearBootPoster, { once: true });
+                    bgVideo.addEventListener("loadeddata", clearBootPoster, { once: true });
+                }
+                markLiveVideoBootIntent();
+                bgVideo.play().catch(() => {
+                    clearLiveVideoBootIntent();
+                    if (typeof syncLiveFxBudgetAndBlurFlags === "function") syncLiveFxBudgetAndBlurFlags();
+                });
+            }
+            if (!bgVideo?.src || Number(bgVideo.readyState || 0) >= 2) {
+                return finalizeReady();
+            }
+            return new Promise((resolve) => {
+                let done = false;
+                const finish = () => {
+                    if (!done) {
+                        done = true;
+                        clearTimeout(tid);
+                        finalizeReady().then(resolve);
+                    }
+                };
+                const tid = setTimeout(() => { if (!done) { done = true; resolve(true); } }, limitMs);
+                bgVideo.addEventListener?.("loadeddata", finish, { once: true });
+                bgVideo.addEventListener?.("canplay", finish, { once: true });
+                bgVideo.addEventListener?.("error", finish, { once: true });
+            });
+        }
+    } catch {}
+    return Promise.resolve(true);
+};
+
 // 3D Cursor Parallax, Weather Overlay & Sound state (declared before initial applyVisualVars call)
-let fxWindowFocused = (typeof window !== "undefined" && typeof window.__agyHostWindowFocused === "boolean") ? window.__agyHostWindowFocused : true;
 let liveWeatherEffect = "";
 let liveWeatherMeta = null;
 let weatherFetchInFlight = null;
@@ -998,23 +1722,57 @@ let lastWeatherFetchCity = "";
 let lastWeatherFetchTs = 0;
 let weatherAutoSyncTimer = null;
 
-let targetNormX = 0;
-let targetNormY = 0;
+let targetNormX = (__wpBoot.initialParallax && Number.isFinite(Number(__wpBoot.initialParallax.nx)))
+    ? Math.max(-1, Math.min(1, Number(__wpBoot.initialParallax.nx)))
+    : 0;
+let targetNormY = (__wpBoot.initialParallax && Number.isFinite(Number(__wpBoot.initialParallax.ny)))
+    ? Math.max(-1, Math.min(1, Number(__wpBoot.initialParallax.ny)))
+    : 0;
 let curPxX = 0;
 let curPxY = 0;
+let initialParallaxSynced = false;
 let parallaxSettled = true;
 let depthParticles = [];
 let depthParticlesViewportKey = "";
+let depthParticlesPaintedKey = "";
 let weatherParticles = [];
 let weatherSplashes = [];
 let weatherActiveModeKey = "";
 let weatherLightningAlpha = 0;
 let weatherNextLightningTs = 0;
+let weatherLastDrawTs = 0;
+let weatherHiddenSinceTs = 0;
+let weatherInsetDirty = true;
+let lastWeatherInsetSig = "";
+const weatherInsetCache = {
+    left: 0,
+    top: 0,
+    vw: 0,
+    vh: 0,
+    ts: 0,
+};
 let fxLastFrameTs = 0;
+let fxLastRenderTs = 0;
+let fxLastDocHidden = typeof document !== "undefined" && Boolean(document.hidden || document.visibilityState === "hidden");
 let fxRafId = null;
 let fxRafIsTimer = false;
+let fxVideoCbId = null;
 let fxRafDepth = 0;
 let fxSyncRafDetected = false;
+
+const PARALLAX_CANVAS_PAD_PX = 96;
+const FX_MIN_FRAME_MS = 15.0; // ~48-60fps cap across 60/120/144/165/240Hz displays without 60Hz judder
+const PARALLAX_SETTLE_EPS_PX = 0.35;
+const fxMetricsCache = {
+    vw: 1280,
+    vh: 800,
+    strength: 1.0,
+    maxPx: 28,
+    overscanScale: 1,
+    blurScale: 1,
+    effScaleStr: "1.0000",
+    valid: false,
+};
 
 const WEATHER_AUTO_REFRESH_MS = 30 * 60 * 1000;
 const WEATHER_VALID_EFFECTS = new Set(["rain", "storm", "snow", "wind", "fog"]);
@@ -1030,51 +1788,178 @@ const weatherAudioState = {
     mode: "",
 };
 
-let lastVideoFilterStr = "";
-let lastMediaScaleStr = "";
-let lastParallaxXStr = "";
-let lastParallaxYStr = "";
-let lastParallaxRxStr = "";
-let lastParallaxRyStr = "";
-function applyParallaxLayerVars(pxX = 0, pxY = 0, parallaxScale = 1, rotX = 0, rotY = 0) {
+let lastMediaScaleStr = "1.0000";
+let lastActiveParallaxTarget = null;
+let lastMediaTransformStr = "";
+let lastFarTransformStr = "";
+let lastNearTransformStr = "";
+let lastWeatherTransformStr = "";
+
+function getActiveParallaxMediaTarget() {
+    const bgMode = resolveBgModeLocal();
+    if (bgMode === "shader") return shaderCanvas;
+    if (bgMode === "wallpaper") return activeMediaEl === sceneImg ? sceneImg : bgVideo;
+    return null;
+}
+
+function resetInactiveParallaxTargets(activeTarget, clearAll = false) {
+    for (const el of [bgVideo, sceneImg, shaderCanvas]) {
+        if (!el || !el.style) continue;
+        if (!clearAll && el === activeTarget) continue;
+        if (!clearAll && activeTarget === bgVideo && el === sceneImg && el.getAttribute?.("data-agy-video-poster") === "1") {
+            continue;
+        }
+        if (el.style.transform) el.style.transform = "";
+        if (el.style.willChange) el.style.willChange = "";
+    }
+}
+
+function applyParallaxLayerVars(pxX = 0, pxY = 0, parallaxScale = 1) {
     const blurScale = state.videoBlur > 0 ? (1 + state.videoBlur * 0.003) : 1;
-    const effScale = Math.max(blurScale, Number(parallaxScale) || 1).toFixed(4);
-    const xStr = Number(pxX || 0).toFixed(2) + "px";
-    const yStr = Number(pxY || 0).toFixed(2) + "px";
-    const rxStr = Number(rotX || 0).toFixed(2) + "deg";
-    const ryStr = Number(rotY || 0).toFixed(2) + "deg";
-    if (layer && layer.style && typeof layer.style.setProperty === "function") {
-        if (lastParallaxXStr !== xStr) {
-            lastParallaxXStr = xStr;
-            layer.style.setProperty("--agy-parallax-x", xStr);
+    const parallaxConfigured = Boolean(state.parallaxEnabled && !state.reduceMotion && resolveBgModeLocal() !== "solid");
+    const active = isParallaxActive();
+    const keepFrozenPose = !active && parallaxConfigured;
+    const effScale = Math.max(blurScale, (active || keepFrozenPose) ? (Number(parallaxScale) || 1) : 1);
+    const effScaleStr = effScale.toFixed(4);
+    lastMediaScaleStr = effScaleStr;
+    const activeTarget = getActiveParallaxMediaTarget();
+
+    if (!active && !keepFrozenPose) {
+        resetInactiveParallaxTargets(activeTarget, true);
+        if (activeTarget && activeTarget.style && blurScale > 1 && resolveBgModeLocal() === "wallpaper") {
+            const blurTf = "translate3d(0px, 0px, 0) scale(" + effScaleStr + ")";
+            if (activeTarget.style.transform !== blurTf) activeTarget.style.transform = blurTf;
+            if (activeTarget === bgVideo && sceneImg && sceneImg.style && sceneImg.getAttribute?.("data-agy-video-poster") === "1" && sceneImg.style.transform !== blurTf) {
+                sceneImg.style.transform = blurTf;
+            }
+            lastMediaTransformStr = blurTf;
+            lastActiveParallaxTarget = activeTarget;
+        } else {
+            lastMediaTransformStr = "";
+            lastActiveParallaxTarget = null;
         }
-        if (lastParallaxYStr !== yStr) {
-            lastParallaxYStr = yStr;
-            layer.style.setProperty("--agy-parallax-y", yStr);
+        if (parallaxCanvas && parallaxCanvas.style) {
+            if (lastFarTransformStr) {
+                parallaxCanvas.style.transform = "";
+                lastFarTransformStr = "";
+            }
+            if (parallaxCanvas.style.willChange) parallaxCanvas.style.willChange = "";
         }
-        if (lastParallaxRxStr !== rxStr) {
-            lastParallaxRxStr = rxStr;
-            layer.style.setProperty("--agy-parallax-rx", rxStr);
+        if (parallaxFgCanvas && parallaxFgCanvas.style) {
+            if (lastNearTransformStr) {
+                parallaxFgCanvas.style.transform = "";
+                lastNearTransformStr = "";
+            }
+            if (parallaxFgCanvas.style.willChange) parallaxFgCanvas.style.willChange = "";
         }
-        if (lastParallaxRyStr !== ryStr) {
-            lastParallaxRyStr = ryStr;
-            layer.style.setProperty("--agy-parallax-ry", ryStr);
+        if (weatherCanvas && weatherCanvas.style && lastWeatherTransformStr) {
+            weatherCanvas.style.transform = "";
+            lastWeatherTransformStr = "";
         }
-        if (lastMediaScaleStr !== effScale) {
-            lastMediaScaleStr = effScale;
-            layer.style.setProperty("--agy-media-scale", effScale);
+        return;
+    }
+
+        if (lastActiveParallaxTarget !== activeTarget) {
+            resetInactiveParallaxTargets(activeTarget, false);
+            lastActiveParallaxTarget = activeTarget;
+            lastMediaTransformStr = "";
         }
+        if ((active || keepFrozenPose) && !initialParallaxSynced) {
+            initialParallaxSynced = true;
+            if ((targetNormX !== 0 || targetNormY !== 0) && curPxX === 0 && curPxY === 0) {
+                if (!fxMetricsCache.valid) refreshFxMetricsCache();
+                curPxX = -targetNormX * fxMetricsCache.maxPx;
+                curPxY = -targetNormY * fxMetricsCache.maxPx * 0.78;
+                pxX = curPxX;
+                pxY = curPxY;
+            }
+        }
+
+    const xNum = Number(pxX) || 0;
+    const yNum = Number(pxY) || 0;
+    if (!active) parallaxSettled = true;
+    const wantWillChange = parallaxSettled ? "" : "transform";
+    if (activeTarget && activeTarget.style) {
+        const mediaTf = "translate3d(" + xNum.toFixed(1) + "px, " + yNum.toFixed(1) + "px, 0) scale(" + effScaleStr + ")";
+        if (activeTarget.style.willChange !== wantWillChange) activeTarget.style.willChange = wantWillChange;
+        if (lastMediaTransformStr !== mediaTf || activeTarget.style.transform !== mediaTf) {
+            lastMediaTransformStr = mediaTf;
+            activeTarget.style.transform = mediaTf;
+        }
+        if (activeTarget === bgVideo && sceneImg && sceneImg.style && (sceneImg.getAttribute?.("data-agy-video-poster") === "1" || sceneImg.style.opacity === "1")) {
+            if (sceneImg.style.willChange !== wantWillChange) sceneImg.style.willChange = wantWillChange;
+            if (sceneImg.style.transform !== mediaTf) sceneImg.style.transform = mediaTf;
+        }
+    }
+
+    if (parallaxCanvas && parallaxCanvas.style) {
+        const farTf = "translate3d(" + (-xNum * 0.38).toFixed(1) + "px, " + (-yNum * 0.38).toFixed(1) + "px, 0)";
+        if (parallaxCanvas.style.willChange !== wantWillChange) parallaxCanvas.style.willChange = wantWillChange;
+        if (lastFarTransformStr !== farTf) {
+            lastFarTransformStr = farTf;
+            parallaxCanvas.style.transform = farTf;
+        }
+    }
+    if (parallaxFgCanvas && parallaxFgCanvas.style) {
+        const nearTf = "translate3d(" + (-xNum * 0.95).toFixed(1) + "px, " + (-yNum * 0.95).toFixed(1) + "px, 0)";
+        if (parallaxFgCanvas.style.willChange !== wantWillChange) parallaxFgCanvas.style.willChange = wantWillChange;
+        if (lastNearTransformStr !== nearTf) {
+            lastNearTransformStr = nearTf;
+            parallaxFgCanvas.style.transform = nearTf;
+        }
+    }
+    if (isWeatherActive() && weatherInsetCache.ts <= 0) {
+        try { refreshWeatherCanvasInset(false); } catch {}
+    }
+    if (weatherCanvas && weatherCanvas.style && lastWeatherTransformStr) {
+        weatherCanvas.style.transform = "";
+        lastWeatherTransformStr = "";
     }
 }
 function applyVideoFilterFast() {
-    const needsFilter = state.videoBlur > 0 || Math.abs(state.videoSat - 1) > 0.01 || Math.abs(state.videoContrast - 1) > 0.01;
-    const filterStr = needsFilter
-        ? ("blur(" + state.videoBlur + "px) saturate(" + state.videoSat + ") contrast(" + state.videoContrast + ")")
-        : "none";
+    const filterParts = [];
+    if (state.videoBlur > 0) filterParts.push("blur(" + state.videoBlur + "px)");
+    if (Math.abs(state.videoSat - 1) > 0.01) filterParts.push("saturate(" + state.videoSat + ")");
+    if (Math.abs(state.videoContrast - 1) > 0.01) filterParts.push("contrast(" + state.videoContrast + ")");
+    const filterStr = filterParts.length > 0 ? filterParts.join(" ") : "none";
+    const videoMatchesBake = Boolean(
+        activeVideoBakedFilter &&
+        state.videoBlur <= 0 &&
+        Math.abs(state.videoSat - Number(activeVideoBakedFilter.sat ?? 1)) < 0.02 &&
+        Math.abs(state.videoContrast - Number(activeVideoBakedFilter.con ?? 1)) < 0.02
+    );
+    // If user moved saturation/contrast sliders away from baked proxy values, swap cleanly to raw stream to avoid double-filtering
+    if (activeVideoBakedFilter && !videoMatchesBake && activeMediaEl === bgVideo && bgVideo.src && !String(bgVideo.src).includes("raw=1")) {
+        activeVideoBakedFilter = null;
+        const baseSrc = String(currentStreamUrl || bgVideo.src).replace(/([?&])(vp|raw)=[^&]*/g, "").replace(/[?&]$/, "");
+        const rawUrl = baseSrc + (baseSrc.includes("?") ? "&raw=1" : "?raw=1");
+        const resumeAt = Number.isFinite(bgVideo.currentTime) ? bgVideo.currentTime : 0;
+        const wasPlaying = !bgVideo.paused && !state.paused && !state.staticWallpaperMode;
+        currentStreamUrl = rawUrl;
+        bgVideo.src = rawUrl;
+        if (resumeAt > 0.25 && typeof bgVideo.addEventListener === "function") {
+            bgVideo.addEventListener("loadedmetadata", () => {
+                try {
+                    if (Number.isFinite(bgVideo.duration) && resumeAt < bgVideo.duration - 0.5) bgVideo.currentTime = resumeAt;
+                } catch {}
+            }, { once: true });
+        }
+        if (wasPlaying) bgVideo.play().catch(() => {});
+    }
+    const nextBgVideoFilter = videoMatchesBake ? "none" : filterStr;
+    if (bgVideo.style.filter !== nextBgVideoFilter) {
+        bgVideo.style.filter = nextBgVideoFilter;
+    }
     if (lastVideoFilterStr !== filterStr) {
         lastVideoFilterStr = filterStr;
-        bgVideo.style.filter = filterStr;
+        if (bakedSceneImgBlobUrl && sceneImg.src === bakedSceneImgBlobUrl && sceneImgRawSrc) {
+            revokeBakedSceneImgBlob();
+            sceneImg.src = sceneImgRawSrc;
+        }
         sceneImg.style.filter = filterStr;
+        if (activeMediaEl === sceneImg && sceneImg.src && !String(sceneImg.src).startsWith("blob:")) {
+            scheduleBakeStaticSceneImg(260);
+        }
     }
     if (typeof syncParallaxTransformOnly === "function") {
         syncParallaxTransformOnly();
@@ -1865,8 +2750,27 @@ function applyVisualVars(opts = null) {
     const modHeldFlag = (state.privacyMode && privReveal === "modifier" && docEl?.dataset?.agyModHeld === "1") ? "1" : "0";
 
     const extrasHost = document.getElementById("agy-extras-shadow-host");
+    const motionZeroNow = Boolean(state.reduceMotion || (typeof isBootReducedMotion === "function" && isBootReducedMotion()));
+    const durFastVal = motionZeroNow ? "0ms" : "130ms";
+    const durUiVal = motionZeroNow ? "0ms" : "170ms";
+    const durModalVal = motionZeroNow ? "0ms" : "220ms";
+    const durEnterVal = motionZeroNow ? "0ms" : "260ms";
+    setRootVar(root, "--agy-ease-out", "cubic-bezier(0.16, 1, 0.3, 1)");
+    setRootVar(root, "--agy-ease-in", "cubic-bezier(0.4, 0, 1, 1)");
+    setRootVar(root, "--agy-ease-swap", "cubic-bezier(0.22, 1, 0.36, 1)");
+    setRootVar(root, "--agy-dur-fast", durFastVal);
+    setRootVar(root, "--agy-dur-ui", durUiVal);
+    setRootVar(root, "--agy-dur-modal", durModalVal);
+    setRootVar(root, "--agy-dur-enter", durEnterVal);
     for (const el of [shadowHost, extrasHost]) {
         if (!el) continue;
+        setHostVar(el, "--agy-ease-out", "cubic-bezier(0.16, 1, 0.3, 1)");
+        setHostVar(el, "--agy-ease-in", "cubic-bezier(0.4, 0, 1, 1)");
+        setHostVar(el, "--agy-ease-swap", "cubic-bezier(0.22, 1, 0.36, 1)");
+        setHostVar(el, "--agy-dur-fast", durFastVal);
+        setHostVar(el, "--agy-dur-ui", durUiVal);
+        setHostVar(el, "--agy-dur-modal", durModalVal);
+        setHostVar(el, "--agy-dur-enter", durEnterVal);
         setHostVar(el, "--agy-tint-rgb", pal.tintRgb);
         setHostVar(el, "--agy-ui-font", state.uiFontChoice || BASE_THEME.uiFont);
         setHostVar(el, "--agy-radius", r + "px");
@@ -1909,6 +2813,7 @@ function applyVisualVars(opts = null) {
         setHostVar(el, "--m-menu-bg", surfDropdown);
         setHostVar(el, "--m-panel-bg", pal.surfaceDialog || pal.surfaceModal);
         setHostVar(el, "--m-panel-blur", effectiveBlurPx + "px");
+        setHostVar(el, "--agy-panel-blur", effectiveBlurPx + "px");
         setHostVar(el, "--m-danger-fg", pal.dangerFg);
         setHostVar(el, "--m-warn-fg", pal.warnFg);
         setHostVar(el, "--m-ok-fg", pal.okFg);
@@ -1972,6 +2877,7 @@ function applyVisualVars(opts = null) {
         modalBackdropEl.classList.toggle("no-blur", effectiveNoBlur);
     }
     applyWallpaperMediaState();
+    syncLiveFxBudgetAndBlurFlags();
     if (typeof syncParallaxAndWeatherRuntime === "function") syncParallaxAndWeatherRuntime();
     if (typeof updateLumaBadge === "function") updateLumaBadge(pal.isLightSurface);
     if (typeof updatePanelBlurHint === "function") updatePanelBlurHint();
@@ -2243,58 +3149,6 @@ function scheduleNativeAppearanceScan() {
 
 try {
     scanNativeAppearanceBlocks(document);
-    const SETTINGS_TRIGGER_SEL = '[data-testid="settings-sidebar"], [data-testid="settings-modal"], .settings-modal-container, [role="dialog"]';
-    let cachedSettingsSidebarEl = null;
-    let nativeScanScheduled = false;
-    const scheduleNativeScanOnce = () => {
-        if (nativeScanScheduled) return;
-        nativeScanScheduled = true;
-        const run = () => {
-            nativeScanScheduled = false;
-            try { scanNativeAppearanceBlocks(document); } catch {}
-            scheduleNativeAppearanceScan();
-        };
-        if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
-        else setTimeout(run, 16);
-    };
-    const nativeAppearanceObserver = new MutationObserver((mutations) => {
-        if (cachedSettingsSidebarEl && !cachedSettingsSidebarEl.isConnected) {
-            cachedSettingsSidebarEl = null;
-        }
-        let sawCandidate = false;
-        for (let mIdx = 0; mIdx < mutations.length; mIdx++) {
-            const m = mutations[mIdx];
-            const t = m.target;
-            if (!t || t.id === "agy-wp-shadow-host" || t.id === "agy-extras-shadow-host" || t.id === "agy-wallpaper-layer") continue;
-            if (typeof t.closest === "function") {
-                if (cachedSettingsSidebarEl && t.nodeType === 1 && t.closest('[data-testid="settings-modal"], .settings-modal-container, [data-split-root="true"], [role="dialog"]')) {
-                    scheduleNativeScanOnce();
-                    return;
-                }
-                if (t.closest("[data-main-content-body], .monaco-editor, .monaco-diff-editor, .cm-editor, .xterm")) continue;
-            }
-            const added = m.addedNodes;
-            if (added && added.length) {
-                for (let i = 0; i < added.length; i++) {
-                    const n = added[i];
-                    if (!n || n.nodeType !== 1) continue;
-                    if (n.id === "agy-wp-shadow-host" || n.id === "agy-extras-shadow-host" || n.id === "agy-wallpaper-layer") continue;
-                    if ((n.matches && n.matches(SETTINGS_TRIGGER_SEL)) || (n.querySelector && n.querySelector(SETTINGS_TRIGGER_SEL))) {
-                        sawCandidate = true;
-                        break;
-                    }
-                }
-            }
-            if (sawCandidate) break;
-        }
-        if (sawCandidate) {
-            cachedSettingsSidebarEl = document.querySelector('[data-testid="settings-sidebar"]') || cachedSettingsSidebarEl;
-            scheduleNativeScanOnce();
-        }
-    });
-    if (document.body) {
-        nativeAppearanceObserver.observe(document.body, { childList: true, subtree: true });
-    }
     window.addEventListener("agy-set-lang", scheduleNativeAppearanceScan);
 } catch {}
 
@@ -2438,8 +3292,8 @@ try {
             if (!syncStarted) pillSyncTimer = id;
         }
     };
-    setTimeout(() => schedulePillSync({ full: true }), 350);
-    setTimeout(() => schedulePillSync({ full: true }), 1400);
+    const SETTINGS_TRIGGER_SEL = '[data-testid="settings-sidebar"], [data-testid="settings-modal"], .settings-modal-container, [role="dialog"]';
+    let cachedSettingsSidebarEl = null;
     const PANE_OBSERVER_SEL = '.file-viewer-root, [data-testid="file-viewer"], .diff-view-mode-detail, [data-file-uri], .monaco-editor, .monaco-diff-editor, .cm-editor, [data-diff-type], [data-testid="code-gutter-diff"], [data-testid="diff-gutter-strip"], [data-tiling-pane], [data-pane-id], [data-split-panes], [data-split-root="true"], .agy-inset-shell, [role="tabpanel"], [data-agy-editor-pane="1"], [data-browser-hole], [data-agy-browser-chrome="1"], [data-agy-browser-bar]';
     const INNER_DIFF_ROW_SEL = '[data-diff-type], [data-testid="code-gutter-diff"], [data-testid="diff-gutter-strip"], .code-line, .view-line, .line-content';
     const POPUP_OBSERVER_SEL = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"], [role="tooltip"], [data-radix-popper-content-wrapper], [data-radix-menu-content], [data-radix-portal], [data-base-ui-portal], [data-base-ui-focusable], [data-floating-ui-portal], [data-headlessui-portal], [data-nested], [data-slot*="content"], [data-slot="dialog-overlay"], .settings-modal-container, [data-testid="settings-modal"], .bg-popover, .surface-glass, .surface-opaque, .agy-overlay, [data-browser-occluder="true"]';
@@ -2454,8 +3308,11 @@ try {
         if (node.querySelector && (node.querySelector(CODE_SYNTAX_CONTAINER_SEL) || node.querySelector(POPUP_OBSERVER_SEL) || node.querySelector(PILL_REVIEW_OVERRIDE_SEL))) return false;
         return true;
     };
-    const HIGH_CHURN_IGNORE_SEL = "#agy-wp-shadow-host, #agy-extras-shadow-host, #agy-wallpaper-layer, #agy-composer-eq, #agy-composer-media-stage, .monaco-editor, .monaco-diff-editor, .cm-editor, .xterm";
+    const HIGH_CHURN_IGNORE_SEL = '#agy-wp-shadow-host, #agy-extras-shadow-host, #agy-wallpaper-layer, #agy-composer-eq, #agy-composer-media-stage, [data-testid="conversation-list-sidebar"], .monaco-editor, .monaco-diff-editor, .cm-editor, .xterm';
     const codeSyntaxObserver = new MutationObserver((mutations) => {
+        if (cachedSettingsSidebarEl && !cachedSettingsSidebarEl.isConnected) {
+            cachedSettingsSidebarEl = null;
+        }
         const isTabHidden = !fxTabVisible || (typeof document !== "undefined" && document.hidden);
         const emitBrowserSync = () => {
             if (isTabHidden) queueHiddenDirty({ full: false, browser: true });
@@ -2488,6 +3345,10 @@ try {
                     }
                     continue;
                 }
+                if (m.attributeName === "class") {
+                    const cls = typeof t.className === "string" ? t.className : "";
+                    if (!BG_CLASS_HINT_RE.test(cls) && !/\b(?:text-|token|vs-dark|vs|hc-black|hc-light)\b/.test(cls)) continue;
+                }
                 if (m.attributeName === "style") {
                     if (t.hasAttribute && t.hasAttribute("data-agy-audio-pulse")) continue;
                     const adaptedCol = (t.getAttribute("data-agy-adapted-color") || "").trim();
@@ -2498,6 +3359,7 @@ try {
                         if (curCol) emitCodeAdapt({ full: false, syntaxRoot: t });
                         continue;
                     }
+                    if (!curCol && targetChatEl && isPlainChatStreamingNode(t, targetChatEl)) continue;
                 }
                 if (t.matches && (t.matches('[data-browser-hole], [data-agy-browser-hole-anc="1"], [data-tiling-pane], [data-split-panes]') || (t.querySelector && t.querySelector('[data-browser-hole]')))) {
                     emitBrowserSync();
@@ -2546,6 +3408,9 @@ try {
                 }
             }
             if (m.type === "childList" && m.addedNodes && m.addedNodes.length > 0) {
+                if (cachedSettingsSidebarEl && t.nodeType === 1 && typeof t.closest === "function" && t.closest('[data-testid="settings-modal"], .settings-modal-container, [data-split-root="true"], [role="dialog"]')) {
+                    scheduleNativeAppearanceScan();
+                }
                 const insideOpenPopup = Boolean(t && t.closest && t.closest(POPUP_OBSERVER_SEL));
                 const insideReviewInChat = Boolean(targetChatEl && t.closest && t.closest(PILL_REVIEW_OVERRIDE_SEL));
                 const alreadyInsideTaggedPane = Boolean(targetInTaggedEditor && typeof targetInTaggedEditor.getAttribute === "function" && targetInTaggedEditor.getAttribute("data-agy-editor-pane") === "1");
@@ -2558,6 +3423,10 @@ try {
                     }
                     if (isPlainChatStreamingNode(n, targetChatEl)) continue;
                     const isPopup = Boolean(insideOpenPopup || (n.matches && n.matches(POPUP_OBSERVER_SEL)) || (n.querySelector && n.querySelector(POPUP_OBSERVER_SEL)));
+                    if (isPopup && ((n.matches && n.matches(SETTINGS_TRIGGER_SEL)) || (n.children && n.children.length > 0 && n.querySelector && n.querySelector(SETTINGS_TRIGGER_SEL)))) {
+                        cachedSettingsSidebarEl = document.querySelector('[data-testid="settings-sidebar"]') || cachedSettingsSidebarEl;
+                        scheduleNativeAppearanceScan();
+                    }
                     // Scrolled rows inside an already-tagged diff/editor pane only need scoped syntax adaptation (never re-scanning panes, browser chrome, or panels per line)
                     if (!isPopup && alreadyInsideTaggedPane && ((n.matches && n.matches(INNER_DIFF_ROW_SEL)) || (targetInTaggedEditor !== t && n.children && n.children.length <= 6 && !(n.querySelector && n.querySelector('.file-viewer-root, .diff-view-mode-detail, .monaco-diff-editor, .monaco-editor, [data-browser-hole]'))))) {
                         emitCodeAdapt({ full: false, syntaxRoot: n });
@@ -2589,20 +3458,48 @@ try {
 } catch {}
 
 // ===== 3D Cursor Parallax, Weather Overlay & Procedural Weather Sound =====
-function getViewportSizePx() {
+function isDocumentHidden() {
+    return typeof document !== "undefined" && Boolean(document.hidden || document.visibilityState === "hidden");
+}
+
+function refreshFxMetricsCache() {
     const vw = Math.max(320, Number(window.innerWidth) || 1280);
     const vh = Math.max(240, Number(window.innerHeight) || 800);
-    return { vw, vh };
+    const str = Math.max(0.2, Math.min(2.0, Number(state.parallaxStrength ?? 1.0) || 1.0));
+    const vpFactor = Math.max(1.0, Math.min(1.45, vw / 1440));
+    const maxPx = 28 * str * vpFactor;
+    const blurScale = state.videoBlur > 0 ? (1 + state.videoBlur * 0.003) : 1;
+    const parallaxConfigured = Boolean(state.parallaxEnabled && !state.reduceMotion && resolveBgModeLocal() !== "solid");
+    const overscanScale = parallaxConfigured
+        ? (1 + Math.max(0.05, (maxPx * 2.45) / Math.min(vw, vh)))
+        : 1;
+    const effScale = Math.max(blurScale, overscanScale);
+    fxMetricsCache.vw = vw;
+    fxMetricsCache.vh = vh;
+    fxMetricsCache.strength = str;
+    fxMetricsCache.maxPx = maxPx;
+    fxMetricsCache.overscanScale = overscanScale;
+    fxMetricsCache.blurScale = blurScale;
+    fxMetricsCache.effScaleStr = effScale.toFixed(4);
+    fxMetricsCache.valid = true;
+    lastMediaScaleStr = fxMetricsCache.effScaleStr;
+    return fxMetricsCache;
+}
+
+function getViewportSizePx() {
+    if (!fxMetricsCache.valid) refreshFxMetricsCache();
+    return { vw: fxMetricsCache.vw, vh: fxMetricsCache.vh };
 }
 
 function isFxViewportActive() {
     if (!fxTabVisible) return false;
-    if (typeof document !== "undefined" && document.hidden) return false;
+    if (isDocumentHidden()) return false;
     if (state.pauseVideoOnBlur && !fxWindowFocused) return false;
     return true;
 }
 
 function isParallaxActive() {
+    if (!fxWindowFocused) return false;
     return Boolean(state.parallaxEnabled && !state.reduceMotion && isFxViewportActive());
 }
 
@@ -2613,6 +3510,36 @@ function getEffectiveWeatherMode() {
         return WEATHER_VALID_EFFECTS.has(liveWeatherEffect) ? liveWeatherEffect : "off";
     }
     return WEATHER_VALID_EFFECTS.has(mode) ? mode : "off";
+}
+
+function isLiveFxBudgetActive() {
+    if (state.wallpaperEnabled === false) return false;
+    const bgMode = resolveBgModeLocal();
+    if (bgMode === "solid") return false;
+    const reduce = Boolean(state.reduceMotion);
+    const weatherOn = !reduce && getEffectiveWeatherMode() !== "off";
+    const parallaxOn = !reduce && Boolean(state.parallaxEnabled);
+    const shaderOn = bgMode === "shader" && !reduce;
+    const liveVideoOn = bgMode === "wallpaper" && !state.staticWallpaperMode && activeMediaEl === bgVideo;
+    return Boolean(parallaxOn || weatherOn || shaderOn || liveVideoOn);
+}
+
+function isLiveVideoOrShaderActive() {
+    if (state.wallpaperEnabled === false) return false;
+    const bgMode = resolveBgModeLocal();
+    if (bgMode === "shader") return !state.reduceMotion && isFxViewportActive();
+    if (bgMode !== "wallpaper") return false;
+    if (state.staticWallpaperMode || state.paused) return false;
+    if (activeMediaEl !== bgVideo || !bgVideo || !bgVideo.src) return false;
+    if (bgVideo.paused && !liveVideoBootIntent) return false;
+    return isFxViewportActive();
+}
+
+function syncLiveFxBudgetAndBlurFlags() {
+    if (typeof document === "undefined" || !document.documentElement) return;
+    setRootFlag(document.documentElement, "agyFxBudget", isLiveFxBudgetActive() ? "1" : null);
+    setRootFlag(document.documentElement, "agyLiveVideo", isLiveVideoOrShaderActive() ? "1" : null);
+    setRootFlag(document.documentElement, "agyWindowBlurred", fxWindowFocused ? null : "1");
 }
 
 function isWeatherActive() {
@@ -2626,50 +3553,173 @@ function shouldPlayWeatherAudio() {
         state.weatherSoundEnabled &&
         Number.isFinite(vol) && vol > 0.001 &&
         fxTabVisible &&
-        !(typeof document !== "undefined" && document.hidden)
+        !isDocumentHidden()
     );
 }
 
 function getParallaxMaxShiftPx() {
-    const str = Math.max(0.2, Math.min(2.0, Number(state.parallaxStrength ?? 1.0) || 1.0));
-    const { vw } = getViewportSizePx();
-    const vpFactor = Math.max(1.0, Math.min(1.45, vw / 1440));
-    return 28 * str * vpFactor;
-}
-
-function getParallaxTiltDeg(pxX, pxY) {
-    const maxPx = Math.max(1, getParallaxMaxShiftPx());
-    const str = Math.max(0.2, Math.min(2.0, Number(state.parallaxStrength ?? 1.0) || 1.0));
-    const maxDeg = Math.min(3.6, 1.8 * str);
-    const normX = Math.max(-1, Math.min(1, -pxX / maxPx));
-    const normY = Math.max(-1, Math.min(1, -pxY / (maxPx * 0.78)));
-    return {
-        rotX: -normY * maxDeg * 0.85,
-        rotY: normX * maxDeg,
-    };
+    if (!fxMetricsCache.valid) refreshFxMetricsCache();
+    return fxMetricsCache.maxPx;
 }
 
 function computeParallaxOverscanScale() {
     if (!isParallaxActive()) return 1;
-    const { vw, vh } = getViewportSizePx();
-    const maxPx = getParallaxMaxShiftPx();
-    const str = Math.max(0.2, Math.min(2.0, Number(state.parallaxStrength ?? 1.0) || 1.0));
-    const tiltMargin = 0.018 * str;
-    return 1 + Math.max(0.05, (maxPx * 2.75) / Math.min(vw, vh) + tiltMargin);
+    if (!fxMetricsCache.valid) refreshFxMetricsCache();
+    return fxMetricsCache.overscanScale;
 }
 
 function syncParallaxTransformOnly() {
+    refreshFxMetricsCache();
+    const parallaxConfigured = Boolean(state.parallaxEnabled && !state.reduceMotion && resolveBgModeLocal() !== "solid");
     const active = isParallaxActive();
     setRootFlag(document.documentElement, "agyParallax", active ? "1" : null);
-    if (!active) {
+    if (!parallaxConfigured) {
         curPxX = 0;
         curPxY = 0;
+        targetNormX = 0;
+        targetNormY = 0;
         parallaxSettled = true;
-        applyParallaxLayerVars(0, 0, 1, 0, 0);
+        applyParallaxLayerVars(0, 0, 1);
         return;
     }
-    const { rotX, rotY } = getParallaxTiltDeg(curPxX, curPxY);
-    applyParallaxLayerVars(curPxX, curPxY, computeParallaxOverscanScale(), rotX, rotY);
+    if (!active) {
+        // Preserve current parallax offset & overscan while hidden/blurred — zero snap-to-center jump on tab switch!
+        parallaxSettled = true;
+        applyParallaxLayerVars(curPxX, curPxY, fxMetricsCache.overscanScale);
+        return;
+    }
+    applyParallaxLayerVars(curPxX, curPxY, fxMetricsCache.overscanScale);
+}
+
+function computeWeatherCanvasRenderScale(vw, vh, mode) {
+    const maxDim = Math.max(vw || 1, vh || 1);
+    if (mode === "fog") {
+        const targetMax = 720;
+        return maxDim > targetMax ? Math.max(0.38, targetMax / maxDim) : 0.55;
+    }
+    const targetMax = 1280;
+    const capScale = maxDim > targetMax ? (targetMax / maxDim) : 0.75;
+    return Math.max(0.5, Math.min(0.75, capScale));
+}
+
+function refreshWeatherCanvasInset(force = false) {
+    attachWeatherSidebarResizeObserver();
+    const { vw, vh } = getViewportSizePx();
+    // Event-driven inset refresh (ResizeObserver + resize + visibility) — ZERO 2.5s getBoundingClientRect() polling in drawWeatherFrame!
+    if (!force && !weatherInsetDirty && weatherInsetCache.ts > 0 && weatherInsetCache.vw === vw && weatherInsetCache.vh === vh) {
+        return weatherInsetCache;
+    }
+    const now = Date.now();
+    weatherInsetDirty = false;
+    let insetLeft = 0;
+    let insetTop = 0;
+    if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+        try {
+            const sb = document.querySelector('[aria-label="Sidebar"], [data-testid="sidebar"]');
+            if (sb && typeof sb.getBoundingClientRect === "function") {
+                const r = sb.getBoundingClientRect();
+                if (r && r.width >= 140 && r.width <= vw * 0.48 && r.height >= vh * 0.5 && r.left <= 8 && r.right > 0) {
+                    insetLeft = Math.max(0, Math.min(Math.round(vw * 0.48), Math.round(r.right)));
+                }
+            }
+        } catch {}
+        try {
+            const tb = document.querySelector('[data-testid="title-menu-bar"], .agy-titlebar, [data-testid="titlebar"]');
+            if (tb && typeof tb.getBoundingClientRect === "function") {
+                const r = tb.getBoundingClientRect();
+                const rowEl = (typeof tb.getAttribute === "function" && tb.getAttribute("data-testid") === "title-menu-bar" && tb.parentElement && tb.parentElement.parentElement)
+                    ? tb.parentElement.parentElement
+                    : tb;
+                const rr = (rowEl && rowEl !== tb && typeof rowEl.getBoundingClientRect === "function")
+                    ? rowEl.getBoundingClientRect()
+                    : r;
+                const rect = (rr && rr.height >= 20 && rr.height <= 64 && rr.top <= 10 && rr.width >= vw * 0.5) ? rr : r;
+                if (rect && rect.height >= 20 && rect.height <= 64 && rect.width >= 120 && rect.top <= 10 && rect.bottom > 0) {
+                    insetTop = Math.max(0, Math.min(64, Math.round(rect.bottom)));
+                }
+            }
+        } catch {}
+    }
+    weatherInsetCache.left = insetLeft;
+    weatherInsetCache.top = insetTop;
+    weatherInsetCache.vw = vw;
+    weatherInsetCache.vh = vh;
+    weatherInsetCache.ts = now;
+    const sig = insetLeft + "|" + insetTop + "|" + vw + "x" + vh;
+    if (sig !== lastWeatherInsetSig && weatherCanvas && weatherCanvas.style && typeof weatherCanvas.style.setProperty === "function") {
+        lastWeatherInsetSig = sig;
+        weatherCanvas.style.setProperty("--agy-weather-left", insetLeft > 0 ? (insetLeft + "px") : "0px");
+        weatherCanvas.style.setProperty("--agy-weather-top", insetTop > 0 ? (insetTop + "px") : "0px");
+        weatherCanvas.style.setProperty("--agy-weather-w", insetLeft > 0 ? (Math.max(160, vw - insetLeft) + "px") : "100%");
+        weatherCanvas.style.setProperty("--agy-weather-h", insetTop > 0 ? (Math.max(90, vh - insetTop) + "px") : "100%");
+        if ((insetLeft > 0 || insetTop > 0) && lastWeatherTransformStr) {
+            weatherCanvas.style.transform = "";
+            lastWeatherTransformStr = "";
+        }
+    }
+    return weatherInsetCache;
+}
+
+let cachedWeatherCanvasInfo = { canvas: null, mode: "", fullVw: 0, fullVh: 0, insetLeft: -1, insetTop: -1, ctx: null, vw: 0, vh: 0, renderScale: 0, tw: 0, th: 0 };
+let weatherSidebarResizeObs = null;
+let weatherObservedSidebarEl = null;
+let weatherObservedTitlebarEl = null;
+function attachWeatherSidebarResizeObserver() {
+    if (typeof ResizeObserver !== "function" || typeof document === "undefined" || typeof document.querySelector !== "function") return;
+    const sb = document.querySelector('[aria-label="Sidebar"], [data-testid="sidebar"]');
+    const tb = document.querySelector('[data-testid="title-menu-bar"], .agy-titlebar, [data-testid="titlebar"]');
+    if (sb === weatherObservedSidebarEl && tb === weatherObservedTitlebarEl) return;
+    if (weatherSidebarResizeObs) {
+        try { weatherSidebarResizeObs.disconnect(); } catch {}
+    } else {
+        weatherSidebarResizeObs = new ResizeObserver(() => {
+            weatherInsetDirty = true;
+            weatherInsetCache.ts = 0;
+            cachedWeatherCanvasInfo.insetLeft = -1;
+            if (isWeatherActive()) refreshWeatherCanvasInset(true);
+        });
+    }
+    weatherObservedSidebarEl = sb || null;
+    weatherObservedTitlebarEl = tb || null;
+    if (sb) { try { weatherSidebarResizeObs.observe(sb); } catch {} }
+    if (tb) { try { weatherSidebarResizeObs.observe(tb); } catch {} }
+}
+
+function ensureWeatherCanvasSize(canvas, mode) {
+    if (!canvas) return null;
+    const { vw: fullVw, vh: fullVh } = getViewportSizePx();
+    const inset = refreshWeatherCanvasInset(false);
+    const insetLeft = inset.left || 0;
+    const insetTop = inset.top || 0;
+    if (
+        cachedWeatherCanvasInfo.canvas === canvas &&
+        cachedWeatherCanvasInfo.mode === mode &&
+        cachedWeatherCanvasInfo.fullVw === fullVw &&
+        cachedWeatherCanvasInfo.fullVh === fullVh &&
+        cachedWeatherCanvasInfo.insetLeft === insetLeft &&
+        cachedWeatherCanvasInfo.insetTop === insetTop &&
+        cachedWeatherCanvasInfo.ctx &&
+        canvas.width === cachedWeatherCanvasInfo.tw &&
+        canvas.height === cachedWeatherCanvasInfo.th
+    ) {
+        return cachedWeatherCanvasInfo;
+    }
+    const ctx = (cachedWeatherCanvasInfo.canvas === canvas && cachedWeatherCanvasInfo.ctx)
+        ? cachedWeatherCanvasInfo.ctx
+        : (typeof canvas.getContext === "function" ? canvas.getContext("2d") : null);
+    if (!ctx) return null;
+    const vw = Math.max(160, fullVw - insetLeft);
+    const vh = Math.max(90, fullVh - insetTop);
+    const renderScale = computeWeatherCanvasRenderScale(vw, vh, mode);
+    const tw = Math.max(160, Math.round(vw * renderScale));
+    const th = Math.max(90, Math.round(vh * renderScale));
+    if (canvas.width !== tw) canvas.width = tw;
+    if (canvas.height !== th) canvas.height = th;
+    if (typeof ctx.setTransform === "function") {
+        ctx.setTransform(tw / vw, 0, 0, th / vh, 0, 0);
+    }
+    cachedWeatherCanvasInfo = { canvas, mode, fullVw, fullVh, insetLeft, insetTop, ctx, vw, vh, renderScale, tw, th };
+    return cachedWeatherCanvasInfo;
 }
 
 function ensureFxCanvasSize(canvas) {
@@ -2686,31 +3736,52 @@ function ensureFxCanvasSize(canvas) {
     return { ctx, vw, vh };
 }
 
+function ensureStaticParticleCanvasSize(canvas, vw, vh) {
+    if (!canvas) return null;
+    const ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+    if (!ctx) return null;
+    const tw = Math.round(vw + PARALLAX_CANVAS_PAD_PX * 2);
+    const th = Math.round(vh + PARALLAX_CANVAS_PAD_PX * 2);
+    if (canvas.width !== tw) canvas.width = tw;
+    if (canvas.height !== th) canvas.height = th;
+    if (typeof ctx.setTransform === "function") ctx.setTransform(1, 0, 0, 1, 0, 0);
+    return { ctx, tw, th };
+}
+
 function clearFxCanvas(canvas) {
     if (!canvas) return;
+    if (!canvas.width && !canvas.height) return;
     const ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
-    if (!ctx) return;
-    if (typeof ctx.setTransform === "function") ctx.setTransform(1, 0, 0, 1, 0, 0);
-    if (typeof ctx.clearRect === "function") ctx.clearRect(0, 0, canvas.width || 0, canvas.height || 0);
+    if (ctx) {
+        if (typeof ctx.setTransform === "function") ctx.setTransform(1, 0, 0, 1, 0, 0);
+        if (typeof ctx.clearRect === "function") ctx.clearRect(0, 0, canvas.width || 0, canvas.height || 0);
+    }
+    canvas.width = 0;
+    canvas.height = 0;
 }
 
 function ensureDepthParticles(vw, vh) {
-    const key = vw + "x" + vh;
+    const pad = PARALLAX_CANVAS_PAD_PX;
+    const key = vw + "x" + vh + "+" + pad;
     if (depthParticles.length > 0 && depthParticlesViewportKey === key) return;
     depthParticlesViewportKey = key;
     depthParticles = [];
+    const spanW = vw + pad * 2;
+    const spanH = vh + pad * 2;
     for (let i = 0; i < 42; i++) {
-        // Deterministic multi-plane distribution (far, mid, near bokeh) so particles never jump across resize
+        // Deterministic multi-plane distribution (far/mid plane 0, near foreground bokeh plane 1)
         const s1 = Math.sin((i + 1) * 12.9898) * 43758.5453;
         const s2 = Math.sin((i + 1) * 78.233) * 43758.5453;
         const s3 = Math.sin((i + 1) * 45.164) * 43758.5453;
         const r1 = s1 - Math.floor(s1);
         const r2 = s2 - Math.floor(s2);
         const r3 = s3 - Math.floor(s3);
-        const z = i < 14 ? (0.18 + r3 * 0.28) : (i < 30 ? (0.48 + r3 * 0.34) : (0.86 + r3 * 0.50));
+        const plane = i < 22 ? 0 : 1;
+        const z = plane === 0 ? (0.18 + r3 * 0.48) : (0.76 + r3 * 0.56);
         depthParticles.push({
-            bx: r1 * vw,
-            by: r2 * vh,
+            bx: r1 * spanW,
+            by: r2 * spanH,
+            plane,
             z,
             radius: 0.9 + z * 2.1,
             alpha: 0.11 + Math.min(0.32, z * 0.22),
@@ -2718,30 +3789,75 @@ function ensureDepthParticles(vw, vh) {
     }
 }
 
-function drawDepthParticlesFrame() {
-    if (!isParallaxActive()) {
+function isWallpaperMediaPaintedReady() {
+    if (resolveBgModeLocal() !== "wallpaper" || state.wallpaperEnabled === false) return true;
+    const expectsWallpaperMedia = Boolean(
+        currentStreamUrl ||
+        deferredSceneImgSrc ||
+        deferredBgVideoSrc ||
+        (INITIAL_MEDIA && INITIAL_MEDIA.src) ||
+        state.currentId
+    );
+    if (!expectsWallpaperMedia) return true;
+    if (activeMediaEl === sceneImg) {
+        if (!sceneImg?.src || !sceneImg.complete || Number(sceneImg.naturalWidth || 0) <= 0) return false;
+        if (typeof sceneImg.decode === "function" && sceneImgDecodedSrc !== sceneImg.src && !String(sceneImg.src).startsWith("blob:")) {
+            armSceneImgDecodeWatch(sceneImg, sceneImg.src);
+            return false;
+        }
+        return true;
+    }
+    if (activeMediaEl === bgVideo) {
+        if (bgVideo?.src && (Number(bgVideo.readyState || 0) >= 2 || bgVideoFirstFrameReady)) return true;
+        if (sceneImg && sceneImg.getAttribute?.("data-agy-video-poster") === "1" && sceneImg.src && sceneImg.complete && Number(sceneImg.naturalWidth || 0) > 0) {
+            const pSrc = String(sceneImg.src);
+            if (pSrc.startsWith("blob:") || pSrc.startsWith("data:") || typeof sceneImg.decode !== "function" || sceneImgDecodedSrc === pSrc) {
+                return true;
+            }
+            armSceneImgDecodeWatch(sceneImg, pSrc);
+        }
+        return false;
+    }
+    return false;
+}
+
+function drawDepthParticlesFrame(forceRepaint = false) {
+    if (!isParallaxActive() || !isWallpaperMediaPaintedReady()) {
         if (parallaxCanvas) parallaxCanvas.style.display = "none";
-        clearFxCanvas(parallaxCanvas);
+        if (parallaxFgCanvas) parallaxFgCanvas.style.display = "none";
+        if (depthParticlesPaintedKey || (parallaxCanvas && parallaxCanvas.width > 0) || (parallaxFgCanvas && parallaxFgCanvas.width > 0)) {
+            clearFxCanvas(parallaxCanvas);
+            clearFxCanvas(parallaxFgCanvas);
+        }
+        depthParticlesPaintedKey = "";
         return;
     }
     if (parallaxCanvas && parallaxCanvas.style.display === "none") parallaxCanvas.style.display = "";
-    const info = ensureFxCanvasSize(parallaxCanvas);
-    if (!info) return;
-    const { ctx, vw, vh } = info;
-    ensureDepthParticles(vw, vh);
-    ctx.clearRect(0, 0, vw, vh);
+    if (parallaxFgCanvas && parallaxFgCanvas.style.display === "none") parallaxFgCanvas.style.display = "";
+    if (!fxMetricsCache.valid) refreshFxMetricsCache();
+    const vw = fxMetricsCache.vw;
+    const vh = fxMetricsCache.vh;
     const isLightSurface = document.documentElement?.dataset?.agySurface === "light";
-    const accTriplet = String(document.documentElement?.style?.getPropertyValue("--agy-accent-rgb") || BASE_THEME?.accentRgb || "99, 102, 241").trim() || "99, 102, 241";
+    const accTriplet = String(lastAccentRgb || BASE_THEME?.accentRgb || "99, 102, 241").trim() || "99, 102, 241";
+    const paintKey = vw + "x" + vh + "|" + (isLightSurface ? ("L:" + accTriplet) : "D");
+    if (!forceRepaint && depthParticlesPaintedKey === paintKey) return;
+
+    const farInfo = ensureStaticParticleCanvasSize(parallaxCanvas, vw, vh);
+    const nearInfo = ensureStaticParticleCanvasSize(parallaxFgCanvas, vw, vh);
+    if (!farInfo && !nearInfo) return;
+
+    depthParticlesPaintedKey = paintKey;
+    ensureDepthParticles(vw, vh);
+    if (farInfo) farInfo.ctx.clearRect(0, 0, farInfo.tw, farInfo.th);
+    if (nearInfo) nearInfo.ctx.clearRect(0, 0, nearInfo.tw, nearInfo.th);
+
     for (let i = 0; i < depthParticles.length; i++) {
         const p = depthParticles[i];
-        // Far plane follows background gently; near foreground plane glides in counter-phase for strong 3D depth
-        const depthFactor = (0.42 - p.z) * 2.15;
-        const dx = curPxX * depthFactor;
-        const dy = curPxY * depthFactor;
-        const px = ((p.bx + dx) % vw + vw) % vw;
-        const py = ((p.by + dy) % vh + vh) % vh;
+        const targetInfo = (p.plane === 1 && nearInfo) ? nearInfo : farInfo;
+        if (!targetInfo) continue;
+        const ctx = targetInfo.ctx;
         ctx.beginPath();
-        ctx.arc(px, py, p.radius, 0, Math.PI * 2);
+        ctx.arc(p.bx, p.by, p.radius, 0, Math.PI * 2);
         ctx.fillStyle = isLightSurface
             ? ("rgba(" + accTriplet + "," + (p.alpha * 0.88).toFixed(3) + ")")
             : ("rgba(255,255,255," + p.alpha.toFixed(3) + ")");
@@ -2751,13 +3867,15 @@ function drawDepthParticlesFrame() {
 
 let fogNoiseTileCanvas = null;
 let fogNoiseTileTheme = "";
+let cachedFogVeilGrad = null;
+let cachedFogVeilKey = "";
 function ensureFogNoiseTile(isLightSurface) {
     const themeKey = isLightSurface ? "light" : "dark";
     if (fogNoiseTileCanvas && fogNoiseTileTheme === themeKey) return fogNoiseTileCanvas;
     if (typeof document === "undefined" || typeof document.createElement !== "function") return null;
     try {
         const c = document.createElement("canvas");
-        const tw = 256, th = 128;
+        const tw = 128, th = 64;
         c.width = tw;
         c.height = th;
         const cctx = typeof c.getContext === "function" ? c.getContext("2d") : null;
@@ -2803,104 +3921,269 @@ function getWeatherIntensityCurve(intensity) {
     return { k, norm, curve: Math.pow(norm, 1.15) };
 }
 
-function seedWeatherParticles(mode, intensity, vw, vh) {
+function createWeatherPrng(seedStr) {
+    let h = 2166136261 >>> 0;
+    const s = String(seedStr || "");
+    for (let i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i);
+        h = Math.imul(h, 16777619) >>> 0;
+    }
+    let a = (h || 0x9e3779b9) >>> 0;
+    return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+
+function seedWeatherParticles(mode, intensity, vw, vh, fullVw = vw, fullVh = vh) {
     const { k, norm, curve } = getWeatherIntensityCurve(intensity);
-    const bucketKey = mode + "|" + k.toFixed(2) + "|" + Math.round(vw / 80) + "x" + Math.round(vh / 80);
+    const seedVw = Math.max(160, Number(fullVw) || Number(vw) || 1280);
+    const seedVh = Math.max(90, Number(fullVh) || Number(vh) || 800);
+    const areaScale = Math.max(0.55, Math.min(1.35, (seedVw * seedVh) / (1280 * 800)));
+    // Key particle seed by FULL viewport dimensions so Sidebar mount/collapse/resize NEVER wipes and respawns all particles
+    const bucketKey = mode + "|" + k.toFixed(2) + "|" + Math.round(seedVw / 80) + "x" + Math.round(seedVh / 80);
     if (weatherActiveModeKey === bucketKey && weatherParticles.length > 0) return;
     weatherActiveModeKey = bucketKey;
     weatherParticles = [];
     weatherSplashes = [];
     weatherLightningAlpha = 0;
-    weatherNextLightningTs = Date.now() + (3800 - curve * 1600) + Math.random() * (5600 - curve * 2200);
+    const rand = createWeatherPrng(mode + "|" + k.toFixed(2) + "|" + String(sharedWeatherEpochMs));
+    const epochSec = Math.max(0, (Date.now() - sharedWeatherEpochMs) / 1000);
+    weatherNextLightningTs = Date.now() + (3800 - curve * 1600) + rand() * (5600 - curve * 2200);
 
     if (mode === "rain" || mode === "storm") {
         const isStorm = mode === "storm";
-        // Honest 20% -> 100% progression: sparse thin drizzle at 20%, rich multi-plane downpour at 100%
+        // Honest 20% -> 100% progression normalized by viewport area for cross-account visual parity
         const minCount = isStorm ? 36 : 22;
         const maxCount = isStorm ? 360 : 270;
-        const count = Math.round(minCount + curve * (maxCount - minCount));
+        const count = Math.max(12, Math.round((minCount + curve * (maxCount - minCount)) * areaScale));
         const speedMul = 0.70 + curve * 0.52;
         const alphaMul = 0.56 + curve * 0.86;
         const lenMul = 0.70 + curve * 0.65;
         const lwMul = 0.72 + curve * 0.62;
+        const spanW = seedVw + 240;
+        const spanH = seedVh + 80;
         for (let i = 0; i < count; i++) {
-            const z = 0.28 + Math.random() * 0.88;
+            const z = 0.28 + rand() * 0.88;
+            const vx = (isStorm ? (-135 - curve * 155) : (-45 - curve * 65)) * z;
+            const vy = (isStorm ? 780 : 580) * z * speedMul;
+            const len = ((isStorm ? 15 : 11) + z * (isStorm ? 18 : 14)) * lenMul;
+            const norm = Math.hypot(vx, vy) || 1;
+            const x0 = rand() * spanW - 120;
+            const y0 = rand() * seedVh;
+            const xSynced = (((x0 + vx * epochSec + 120) % spanW) + spanW) % spanW - 120;
+            const ySynced = (((y0 + vy * epochSec) % spanH) + spanH) % spanH - 24;
             weatherParticles.push({
-                x: Math.random() * (vw + 240) - 120,
-                y: Math.random() * vh,
+                x: xSynced,
+                y: ySynced,
+                x0,
+                y0,
+                spanW,
+                spanH,
                 z,
-                vx: (isStorm ? (-135 - curve * 155) : (-45 - curve * 65)) * z,
-                vy: (isStorm ? 780 : 580) * z * speedMul,
-                len: ((isStorm ? 15 : 11) + z * (isStorm ? 18 : 14)) * lenMul,
+                vx,
+                vy,
+                len,
+                dx: (vx / norm) * len,
+                dy: (vy / norm) * len,
                 lw: (0.55 + z * 0.72) * lwMul,
                 alpha: Math.min(0.76, ((isStorm ? 0.19 : 0.14) + z * 0.26) * alphaMul),
             });
         }
     } else if (mode === "snow") {
-        // 20%: ~18 delicate small flakes; 100%: ~235 multi-plane snowflakes including large foreground flakes
-        const count = Math.round(18 + curve * 217);
+        // 20%: ~18 delicate small flakes; 100%: ~235 multi-plane snowflakes, area-normalized
+        const count = Math.max(12, Math.round((18 + curve * 217) * areaScale));
         const sizeMul = 0.72 + curve * 0.66;
         const alphaMul = 0.58 + curve * 0.68;
         const speedMul = 0.68 + curve * 0.62;
+        const spanW = seedVw + 32;
+        const spanH = seedVh + 28;
         for (let i = 0; i < count; i++) {
-            const z = 0.25 + Math.random() * 0.95;
+            const z = 0.25 + rand() * 0.95;
+            const vy = (18 + z * 42) * speedMul;
+            const driftX = (4 + curve * 26) * (0.4 + z * 0.6);
+            const freq = 0.7 + rand() * 1.2;
+            const phase0 = rand() * Math.PI * 2;
+            const x0 = rand() * seedVw;
+            const y0 = rand() * seedVh;
+            const xSynced = (((x0 + driftX * epochSec + 16) % spanW) + spanW) % spanW - 16;
+            const ySynced = (((y0 + vy * epochSec + 14) % spanH) + spanH) % spanH - 14;
             weatherParticles.push({
-                x: Math.random() * vw,
-                y: Math.random() * vh,
+                x: xSynced,
+                y: ySynced,
+                x0,
+                y0,
+                spanW,
+                spanH,
+                phase0,
                 z,
                 r: (0.85 + z * 2.55) * sizeMul,
-                vy: (18 + z * 42) * speedMul,
-                driftX: (4 + curve * 26) * (0.4 + z * 0.6),
-                phase: Math.random() * Math.PI * 2,
-                freq: 0.7 + Math.random() * 1.2,
+                vy,
+                driftX,
+                phase: phase0 + freq * epochSec,
+                freq,
                 amp: (10 + z * 22) * (0.65 + curve * 0.65),
                 alpha: Math.min(0.88, (0.24 + z * 0.44) * alphaMul),
             });
         }
     } else if (mode === "wind") {
-        // 20%: ~12 gentle slow wisps; 100%: ~140 brisk sweeping wind streams + dust motes
-        const count = Math.round(12 + curve * 128);
+        // 20%: ~12 gentle slow wisps; 100%: ~140 brisk sweeping wind streams + dust motes, area-normalized
+        const count = Math.max(8, Math.round((12 + curve * 128) * areaScale));
         const speedMul = 0.58 + curve * 0.92;
         const alphaMul = 0.52 + curve * 0.92;
         const lenMul = 0.65 + curve * 0.85;
+        const spanH = seedVh + 48;
         for (let i = 0; i < count; i++) {
-            const z = 0.30 + Math.random() * 0.85;
+            const z = 0.30 + rand() * 0.85;
+            const vx = (190 + z * 320) * speedMul;
+            const vy = (-12 + rand() * 30) * (0.6 + curve * 0.6);
+            const len = (34 + z * 76) * lenMul;
+            const spanW = seedVw + len + 84;
+            const x0 = rand() * seedVw;
+            const y0 = rand() * seedVh;
+            const phase0 = rand() * Math.PI * 2;
+            const phaseSpeed = 2.0 + curve * 1.6;
+            const xSynced = (((x0 + vx * epochSec + len + 24) % spanW) + spanW) % spanW - len - 24;
+            const ySynced = (((y0 + vy * epochSec + 24) % spanH) + spanH) % spanH - 24;
             weatherParticles.push({
-                x: Math.random() * vw,
-                y: Math.random() * vh,
+                x: xSynced,
+                y: ySynced,
+                x0,
+                y0,
+                spanW,
+                spanH,
+                phase0,
+                phaseSpeed,
                 z,
-                vx: (190 + z * 320) * speedMul,
-                vy: (-12 + Math.random() * 30) * (0.6 + curve * 0.6),
-                len: (34 + z * 76) * lenMul,
+                vx,
+                vy,
+                len,
                 lw: (0.75 + z * 0.85) * (0.75 + curve * 0.55),
-                phase: Math.random() * Math.PI * 2,
+                phase: phase0 + epochSec * phaseSpeed,
                 isMote: i % 4 === 0,
                 alpha: Math.min(0.56, (0.10 + z * 0.22) * alphaMul),
             });
         }
     } else if (mode === "fog") {
-        // Atmospheric full-width rolling mist strata (ZERO crawling ovals!)
+        // Atmospheric full-width rolling mist strata synchronized by sharedWeatherEpochMs (ZERO crawling ovals!)
         const bandCount = Math.round(3 + norm * 3); // 3 layers at 20% -> 6 dense overlapping strata at 100%
         for (let i = 0; i < bandCount; i++) {
             const frac = bandCount > 1 ? i / (bandCount - 1) : 0.5;
             const z = 0.28 + frac * 0.72;
             const dir = i % 2 === 0 ? 1 : -1;
+            const speed = dir * (0.09 + z * 0.16) * (0.55 + curve * 0.85);
+            const driftSpeed = dir * (9 + z * 18) * (0.5 + curve * 0.85);
+            const phase0 = i * 1.47 + rand() * 1.5;
+            const phase20 = i * 2.31 + rand() * 1.5;
+            const drift0 = rand() * 256;
             weatherParticles.push({
                 z,
                 yCenterFrac: 0.24 + frac * 0.68,
                 thicknessFrac: 0.30 + (1 - frac * 0.35) * 0.26,
-                phase: i * 1.47 + Math.random() * 1.5,
-                phase2: i * 2.31 + Math.random() * 1.5,
-                speed: dir * (0.09 + z * 0.16) * (0.55 + curve * 0.85),
-                driftPx: Math.random() * 256,
-                driftSpeed: dir * (9 + z * 18) * (0.5 + curve * 0.85),
+                phase0,
+                phase20,
+                drift0,
+                phase: phase0 + speed * epochSec,
+                phase2: phase20 - speed * 0.62 * epochSec,
+                speed,
+                driftPx: drift0 + driftSpeed * epochSec,
+                driftSpeed,
                 waveAmp: (18 + z * 34) * (0.55 + curve * 0.75),
                 freq1: 1.0 + (i % 3) * 0.45,
                 freq2: 2.1 + (i % 2) * 0.75,
                 alphaBase: (0.032 + curve * 0.145) * (0.72 + frac * 0.42),
+                _grad: null,
+                _gradKey: "",
             });
         }
     }
+}
+
+function resyncWeatherParticlesToEpoch() {
+    if (!weatherParticles.length) return;
+    const mode = getEffectiveWeatherMode();
+    const epochSec = Math.max(0, (Date.now() - sharedWeatherEpochMs) / 1000);
+    if (mode === "rain" || mode === "storm") {
+        for (let i = 0; i < weatherParticles.length; i++) {
+            const p = weatherParticles[i];
+            if (!Number.isFinite(p.x0) || !Number.isFinite(p.spanW) || !Number.isFinite(p.spanH)) continue;
+            p.x = (((p.x0 + p.vx * epochSec + 120) % p.spanW) + p.spanW) % p.spanW - 120;
+            p.y = (((p.y0 + p.vy * epochSec) % p.spanH) + p.spanH) % p.spanH - 24;
+        }
+        weatherSplashes = [];
+    } else if (mode === "snow") {
+        for (let i = 0; i < weatherParticles.length; i++) {
+            const p = weatherParticles[i];
+            if (!Number.isFinite(p.x0) || !Number.isFinite(p.spanW) || !Number.isFinite(p.spanH)) continue;
+            p.x = (((p.x0 + p.driftX * epochSec + 16) % p.spanW) + p.spanW) % p.spanW - 16;
+            p.y = (((p.y0 + p.vy * epochSec + 14) % p.spanH) + p.spanH) % p.spanH - 14;
+            p.phase = p.phase0 + p.freq * epochSec;
+        }
+    } else if (mode === "wind") {
+        for (let i = 0; i < weatherParticles.length; i++) {
+            const p = weatherParticles[i];
+            if (!Number.isFinite(p.x0) || !Number.isFinite(p.spanW) || !Number.isFinite(p.spanH)) continue;
+            p.x = (((p.x0 + p.vx * epochSec + p.len + 24) % p.spanW) + p.spanW) % p.spanW - p.len - 24;
+            p.y = (((p.y0 + p.vy * epochSec + 24) % p.spanH) + p.spanH) % p.spanH - 24;
+            p.phase = p.phase0 + epochSec * (p.phaseSpeed || 2.5);
+        }
+    } else if (mode === "fog") {
+        for (let i = 0; i < weatherParticles.length; i++) {
+            const b = weatherParticles[i];
+            if (!Number.isFinite(b.phase0)) continue;
+            b.phase = b.phase0 + b.speed * epochSec;
+            b.phase2 = b.phase20 - b.speed * 0.62 * epochSec;
+            b.driftPx = b.drift0 + b.driftSpeed * epochSec;
+        }
+    }
+}
+
+let snowSpriteCanvasDark = null;
+let snowSpriteCanvasLight = null;
+function ensureSnowSpriteCanvas(isLightSurface) {
+    const cached = isLightSurface ? snowSpriteCanvasLight : snowSpriteCanvasDark;
+    if (cached) return cached;
+    if (typeof document === "undefined" || typeof document.createElement !== "function") return null;
+    try {
+        const c = document.createElement("canvas");
+        const sz = 32;
+        c.width = sz;
+        c.height = sz;
+        const sctx = typeof c.getContext === "function" ? c.getContext("2d") : null;
+        if (!sctx || typeof sctx.createRadialGradient !== "function") return null;
+        const half = sz * 0.5;
+        const g = sctx.createRadialGradient(half, half, 0.5, half, half, half - 1);
+        if (isLightSurface) {
+            g.addColorStop(0, "rgba(130, 162, 204, 1)");
+            g.addColorStop(0.45, "rgba(130, 162, 204, 0.72)");
+            g.addColorStop(1, "rgba(130, 162, 204, 0)");
+        } else {
+            g.addColorStop(0, "rgba(248, 251, 255, 1)");
+            g.addColorStop(0.42, "rgba(235, 245, 255, 0.74)");
+            g.addColorStop(1, "rgba(224, 240, 255, 0)");
+        }
+        sctx.fillStyle = g;
+        if (typeof sctx.beginPath === "function" && typeof sctx.arc === "function" && typeof sctx.fill === "function") {
+            sctx.beginPath();
+            sctx.arc(half, half, half - 1, 0, Math.PI * 2);
+            sctx.fill();
+        } else if (typeof sctx.fillRect === "function") {
+            sctx.fillRect(0, 0, sz, sz);
+        }
+        if (isLightSurface) snowSpriteCanvasLight = c;
+        else snowSpriteCanvasDark = c;
+        return c;
+    } catch {
+        return null;
+    }
+}
+
+const WEATHER_ALPHA_BUCKETS = 4;
+const fxBuckets = Array.from({ length: WEATHER_ALPHA_BUCKETS }, () => []);
+function resetFxBuckets() {
+    for (let b = 0; b < WEATHER_ALPHA_BUCKETS; b++) fxBuckets[b].length = 0;
 }
 
 function drawWeatherFrame(dtSec) {
@@ -2910,13 +4193,21 @@ function drawWeatherFrame(dtSec) {
         clearFxCanvas(weatherCanvas);
         return;
     }
+    // Never render snow/rain over an undecoded or unattached blank black backdrop while a configured static/video wallpaper is still loading
+    if (!isWallpaperMediaPaintedReady()) {
+        if (weatherCanvas) weatherCanvas.style.display = "none";
+        clearFxCanvas(weatherCanvas);
+        return;
+    }
     if (weatherCanvas && weatherCanvas.style.display === "none") weatherCanvas.style.display = "";
-    const info = ensureFxCanvasSize(weatherCanvas);
+    const info = ensureWeatherCanvasSize(weatherCanvas, mode);
     if (!info) return;
-    const { ctx, vw, vh } = info;
+    const { ctx, vw, vh, fullVw, fullVh, insetLeft = 0, insetTop = 0 } = info;
+    const worldW = Math.max(vw, Number(fullVw) || vw);
+    const worldH = Math.max(vh, Number(fullVh) || vh);
     const intensity = Math.max(0.2, Math.min(1.0, Number(state.weatherIntensity ?? 0.7) || 0.7));
     const { curve } = getWeatherIntensityCurve(intensity);
-    seedWeatherParticles(mode, intensity, vw, vh);
+    seedWeatherParticles(mode, intensity, vw, vh, worldW, worldH);
     ctx.clearRect(0, 0, vw, vh);
 
     const isLightSurface = document.documentElement?.dataset?.agySurface === "light";
@@ -2928,50 +4219,76 @@ function drawWeatherFrame(dtSec) {
         const maxSplashes = Math.round(6 + curve * (mode === "storm" ? 48 : 34));
         const splashChance = 0.08 + curve * 0.28;
         ctx.lineCap = "round";
+        resetFxBuckets();
+        const alphaSum = [0, 0, 0, 0];
+        const lwSum = [0, 0, 0, 0];
+        const minAlpha = 0.08;
+        const maxAlpha = 0.76;
         for (let i = 0; i < weatherParticles.length; i++) {
             const p = weatherParticles[i];
             p.x += p.vx * dtSec;
             p.y += p.vy * dtSec;
-            if (p.y > vh + 28 || p.x < -160) {
-                if (p.y > vh - 6 && weatherSplashes.length < maxSplashes && Math.random() < splashChance) {
+            if (p.y > worldH + 28 || p.x < -160) {
+                if (p.y > worldH - 6 && weatherSplashes.length < maxSplashes && Math.random() < splashChance) {
                     weatherSplashes.push({
-                        x: Math.max(0, Math.min(vw, p.x)),
+                        x: Math.max(0, Math.min(vw, p.x - insetLeft)),
                         y: vh - 4 - Math.random() * 14,
                         r: 1,
                         maxR: (4.5 + curve * 5.5) + Math.random() * 5,
                         alpha: p.alpha * 0.85,
                     });
                 }
-                p.x = Math.random() * (vw + 240) - 40;
+                p.x = Math.random() * (worldW + 240) - 40;
                 p.y = -24 - Math.random() * 50;
             }
             const pxOff = parallaxOn ? (0.45 - p.z) * curPxX * 1.1 : 0;
             const pyOff = parallaxOn ? (0.45 - p.z) * curPxY * 0.7 : 0;
-            const rx = p.x + pxOff;
-            const ry = p.y + pyOff;
-            const norm = Math.hypot(p.vx, p.vy) || 1;
-            const dx = (p.vx / norm) * p.len;
-            const dy = (p.vy / norm) * p.len;
+            const rx = p.x + pxOff - insetLeft;
+            const ry = p.y + pyOff - insetTop;
+            const b = Math.min(3, Math.max(0, Math.floor(((p.alpha - minAlpha) / (maxAlpha - minAlpha)) * WEATHER_ALPHA_BUCKETS)));
+            fxBuckets[b].push(rx, ry, rx + p.dx, ry + p.dy);
+            alphaSum[b] += p.alpha;
+            lwSum[b] += p.lw;
+        }
+        for (let b = 0; b < WEATHER_ALPHA_BUCKETS; b++) {
+            const pts = fxBuckets[b];
+            const cnt = pts.length >> 2;
+            if (!cnt) continue;
             ctx.beginPath();
-            ctx.lineWidth = p.lw;
-            ctx.strokeStyle = "rgba(" + strokeRgb + "," + p.alpha.toFixed(3) + ")";
-            ctx.moveTo(rx, ry);
-            ctx.lineTo(rx + dx, ry + dy);
+            ctx.lineWidth = lwSum[b] / cnt;
+            ctx.strokeStyle = "rgba(" + strokeRgb + "," + (alphaSum[b] / cnt).toFixed(3) + ")";
+            for (let j = 0; j < pts.length; j += 4) {
+                ctx.moveTo(pts[j], pts[j + 1]);
+                ctx.lineTo(pts[j + 2], pts[j + 3]);
+            }
             ctx.stroke();
         }
-        for (let s = weatherSplashes.length - 1; s >= 0; s--) {
-            const sp = weatherSplashes[s];
-            sp.r += (20 + curve * 14) * dtSec;
-            sp.alpha -= 1.75 * dtSec;
-            if (sp.alpha <= 0.01 || sp.r >= sp.maxR) {
-                weatherSplashes.splice(s, 1);
-                continue;
-            }
+        if (weatherSplashes.length > 0) {
+            let spAlphaSum = 0;
+            let spActiveCount = 0;
             ctx.beginPath();
-            ctx.ellipse(sp.x, sp.y, sp.r, sp.r * 0.34, 0, 0, Math.PI * 2);
-            ctx.lineWidth = 0.85;
-            ctx.strokeStyle = "rgba(" + strokeRgb + "," + sp.alpha.toFixed(3) + ")";
-            ctx.stroke();
+            for (let s = weatherSplashes.length - 1; s >= 0; s--) {
+                const sp = weatherSplashes[s];
+                sp.r += (20 + curve * 14) * dtSec;
+                sp.alpha -= 1.75 * dtSec;
+                if (sp.alpha <= 0.01 || sp.r >= sp.maxR) {
+                    weatherSplashes.splice(s, 1);
+                    continue;
+                }
+                ctx.moveTo(sp.x + sp.r, sp.y);
+                if (typeof ctx.ellipse === "function") {
+                    ctx.ellipse(sp.x, sp.y, sp.r, sp.r * 0.34, 0, 0, Math.PI * 2);
+                } else if (typeof ctx.arc === "function") {
+                    ctx.arc(sp.x, sp.y, sp.r, 0, Math.PI * 2);
+                }
+                spAlphaSum += sp.alpha;
+                spActiveCount++;
+            }
+            if (spActiveCount > 0) {
+                ctx.lineWidth = 0.85;
+                ctx.strokeStyle = "rgba(" + strokeRgb + "," + (spAlphaSum / spActiveCount).toFixed(3) + ")";
+                ctx.stroke();
+            }
         }
         if (mode === "storm") {
             if (now >= weatherNextLightningTs) {
@@ -2987,71 +4304,134 @@ function drawWeatherFrame(dtSec) {
         }
     } else if (mode === "snow") {
         const fillRgb = isLightSurface ? "130, 162, 204" : "242, 248, 255";
+        const snowSprite = ensureSnowSpriteCanvas(isLightSurface);
+        const canDrawSprite = Boolean(snowSprite && typeof ctx.drawImage === "function");
+        resetFxBuckets();
+        const alphaSum = [0, 0, 0, 0];
+        const minAlpha = 0.14;
+        const maxAlpha = 0.88;
         for (let i = 0; i < weatherParticles.length; i++) {
             const p = weatherParticles[i];
             p.phase += p.freq * dtSec;
             p.y += p.vy * dtSec;
             p.x += (Math.sin(p.phase) * p.amp + p.driftX) * dtSec;
-            if (p.y > vh + 14) {
+            if (p.y > worldH + 14) {
                 p.y = -14;
-                p.x = Math.random() * vw;
+                p.x = Math.random() * worldW;
             }
-            if (p.x < -16) p.x += vw + 32;
-            if (p.x > vw + 16) p.x -= vw + 32;
+            if (p.x < -16) p.x += worldW + 32;
+            if (p.x > worldW + 16) p.x -= worldW + 32;
             const pxOff = parallaxOn ? (0.45 - p.z) * curPxX * 1.35 : 0;
             const pyOff = parallaxOn ? (0.45 - p.z) * curPxY * 1.15 : 0;
-            const sx = ((p.x + pxOff) % (vw + 32) + (vw + 32)) % (vw + 32) - 16;
-            const sy = p.y + pyOff;
-            ctx.beginPath();
-            ctx.arc(sx, sy, p.r, 0, Math.PI * 2);
-            ctx.fillStyle = "rgba(" + fillRgb + "," + p.alpha.toFixed(3) + ")";
-            ctx.fill();
+            const snowWrapW = worldW + 32;
+            const sxWorld = ((p.x + pxOff + 16) % snowWrapW + snowWrapW) % snowWrapW - 16;
+            const sx = sxWorld - insetLeft;
+            const sy = p.y + pyOff - insetTop;
+            const b = Math.min(3, Math.max(0, Math.floor(((p.alpha - minAlpha) / (maxAlpha - minAlpha)) * WEATHER_ALPHA_BUCKETS)));
+            fxBuckets[b].push(sx, sy, p.r);
+            alphaSum[b] += p.alpha;
         }
+        const prevAlpha = ctx.globalAlpha;
+        for (let b = 0; b < WEATHER_ALPHA_BUCKETS; b++) {
+            const pts = fxBuckets[b];
+            const cnt = (pts.length / 3) | 0;
+            if (!cnt) continue;
+            const avgAlpha = alphaSum[b] / cnt;
+            if (canDrawSprite) {
+                ctx.globalAlpha = Math.max(0.08, Math.min(1, avgAlpha));
+                for (let j = 0; j < pts.length; j += 3) {
+                    const d = (pts[j + 2] * 2.75 + 0.5) | 0;
+                    const halfD = d >> 1;
+                    ctx.drawImage(snowSprite, (pts[j] - halfD) | 0, (pts[j + 1] - halfD) | 0, d, d);
+                }
+            } else {
+                ctx.beginPath();
+                ctx.fillStyle = "rgba(" + fillRgb + "," + avgAlpha.toFixed(3) + ")";
+                for (let j = 0; j < pts.length; j += 3) {
+                    ctx.moveTo(pts[j] + pts[j + 2], pts[j + 1]);
+                    ctx.arc(pts[j], pts[j + 1], pts[j + 2], 0, Math.PI * 2);
+                }
+                ctx.fill();
+            }
+        }
+        if (canDrawSprite) ctx.globalAlpha = prevAlpha === undefined ? 1 : prevAlpha;
     } else if (mode === "wind") {
         const strokeRgb = isLightSurface ? "88, 114, 146" : "224, 236, 250";
         ctx.lineCap = "round";
+        resetFxBuckets();
+        const alphaSum = [0, 0, 0, 0];
+        const lwSum = [0, 0, 0, 0];
+        const motePts = [];
+        let moteAlphaSum = 0;
+        const minAlpha = 0.05;
+        const maxAlpha = 0.56;
         for (let i = 0; i < weatherParticles.length; i++) {
             const p = weatherParticles[i];
             p.phase += dtSec * (2.0 + curve * 1.6);
             p.x += p.vx * dtSec;
             p.y += (p.vy + Math.sin(p.phase) * (14 + curve * 16)) * dtSec;
-            if (p.x > vw + p.len + 24) {
+            if (p.x > worldW + p.len + 24) {
                 p.x = -p.len - Math.random() * 60;
-                p.y = Math.random() * vh;
+                p.y = Math.random() * worldH;
             }
-            if (p.y < -24) p.y += vh + 48;
-            if (p.y > vh + 24) p.y -= vh + 48;
+            if (p.y < -24) p.y += worldH + 48;
+            if (p.y > worldH + 24) p.y -= worldH + 48;
             const pxOff = parallaxOn ? (0.45 - p.z) * curPxX * 1.25 : 0;
             const pyOff = parallaxOn ? (0.45 - p.z) * curPxY * 0.95 : 0;
-            const wx = p.x + pxOff;
-            const wy = p.y + pyOff;
+            const wx = p.x + pxOff - insetLeft;
+            const wy = p.y + pyOff - insetTop;
             if (p.isMote) {
-                ctx.beginPath();
-                ctx.arc(wx, wy, 1.4 + curve * 1.4, 0, Math.PI * 2);
-                ctx.fillStyle = "rgba(" + strokeRgb + "," + Math.min(0.75, p.alpha * 1.45).toFixed(3) + ")";
-                ctx.fill();
+                motePts.push(wx, wy);
+                moteAlphaSum += Math.min(0.75, p.alpha * 1.45);
             } else {
-                ctx.beginPath();
-                ctx.lineWidth = p.lw;
-                ctx.strokeStyle = "rgba(" + strokeRgb + "," + p.alpha.toFixed(3) + ")";
-                ctx.moveTo(wx, wy);
-                ctx.quadraticCurveTo(wx + p.len * 0.5, wy + Math.sin(p.phase) * (6 + curve * 8), wx + p.len, wy + 3);
-                ctx.stroke();
+                const b = Math.min(3, Math.max(0, Math.floor(((p.alpha - minAlpha) / (maxAlpha - minAlpha)) * WEATHER_ALPHA_BUCKETS)));
+                fxBuckets[b].push(wx, wy, wx + p.len * 0.5, wy + Math.sin(p.phase) * (6 + curve * 8), wx + p.len, wy + 3);
+                alphaSum[b] += p.alpha;
+                lwSum[b] += p.lw;
             }
+        }
+        if (motePts.length > 0) {
+            const moteR = 1.4 + curve * 1.4;
+            const mCnt = motePts.length >> 1;
+            ctx.beginPath();
+            ctx.fillStyle = "rgba(" + strokeRgb + "," + (moteAlphaSum / mCnt).toFixed(3) + ")";
+            for (let j = 0; j < motePts.length; j += 2) {
+                ctx.moveTo(motePts[j] + moteR, motePts[j + 1]);
+                ctx.arc(motePts[j], motePts[j + 1], moteR, 0, Math.PI * 2);
+            }
+            ctx.fill();
+        }
+        for (let b = 0; b < WEATHER_ALPHA_BUCKETS; b++) {
+            const pts = fxBuckets[b];
+            const cnt = (pts.length / 6) | 0;
+            if (!cnt) continue;
+            ctx.beginPath();
+            ctx.lineWidth = lwSum[b] / cnt;
+            ctx.strokeStyle = "rgba(" + strokeRgb + "," + (alphaSum[b] / cnt).toFixed(3) + ")";
+            for (let j = 0; j < pts.length; j += 6) {
+                ctx.moveTo(pts[j], pts[j + 1]);
+                ctx.quadraticCurveTo(pts[j + 2], pts[j + 3], pts[j + 4], pts[j + 5]);
+            }
+            ctx.stroke();
         }
     } else if (mode === "fog") {
         // Multi-layer full-viewport atmospheric mist strata + vertical veil + seamless noise sheet (zero ovals!)
         const fogRgb = isLightSurface ? "204, 216, 232" : "186, 206, 228";
         const baseVeilAlpha = 0.032 + curve * 0.245;
 
-        // 1. Atmospheric full-screen vertical horizon mist veil
+        // 1. Atmospheric full-screen vertical horizon mist veil (cached gradient per viewport/theme/intensity)
         if (typeof ctx.createLinearGradient === "function") {
-            const veilGrad = ctx.createLinearGradient(0, vh, 0, 0);
-            veilGrad.addColorStop(0, "rgba(" + fogRgb + "," + (baseVeilAlpha * 1.15).toFixed(3) + ")");
-            veilGrad.addColorStop(0.42, "rgba(" + fogRgb + "," + (baseVeilAlpha * 0.68).toFixed(3) + ")");
-            veilGrad.addColorStop(0.78, "rgba(" + fogRgb + "," + (baseVeilAlpha * 0.24).toFixed(3) + ")");
-            veilGrad.addColorStop(1, "rgba(" + fogRgb + ",0)");
-            ctx.fillStyle = veilGrad;
+            const veilKey = (isLightSurface ? "L" : "D") + "|" + vh + "|" + baseVeilAlpha.toFixed(3);
+            if (!cachedFogVeilGrad || cachedFogVeilKey !== veilKey) {
+                const veilGrad = ctx.createLinearGradient(0, vh, 0, 0);
+                veilGrad.addColorStop(0, "rgba(" + fogRgb + "," + (baseVeilAlpha * 1.15).toFixed(3) + ")");
+                veilGrad.addColorStop(0.42, "rgba(" + fogRgb + "," + (baseVeilAlpha * 0.68).toFixed(3) + ")");
+                veilGrad.addColorStop(0.78, "rgba(" + fogRgb + "," + (baseVeilAlpha * 0.24).toFixed(3) + ")");
+                veilGrad.addColorStop(1, "rgba(" + fogRgb + ",0)");
+                cachedFogVeilGrad = veilGrad;
+                cachedFogVeilKey = veilKey;
+            }
+            ctx.fillStyle = cachedFogVeilGrad;
             ctx.fillRect(0, 0, vw, vh);
         } else {
             ctx.fillStyle = "rgba(" + fogRgb + "," + (baseVeilAlpha * 0.65).toFixed(3) + ")";
@@ -3060,7 +4440,7 @@ function drawWeatherFrame(dtSec) {
 
         // 2. Full-width multi-harmonic billowing mist ribbons drifting across distinct depth planes
         const steps = 16;
-        const stepX = (vw + 160) / steps;
+        const stepX = (worldW + 160) / steps;
         for (let i = 0; i < weatherParticles.length; i++) {
             const b = weatherParticles[i];
             b.phase += b.speed * dtSec;
@@ -3069,21 +4449,28 @@ function drawWeatherFrame(dtSec) {
 
             const pyOff = parallaxOn ? (0.45 - b.z) * curPxY * 1.05 : 0;
             const pxShift = parallaxOn ? (0.45 - b.z) * curPxX * 0.008 : 0;
-            const bandH = vh * b.thicknessFrac;
-            const centerY = vh * b.yCenterFrac + pyOff;
+            const bandH = worldH * b.thicknessFrac;
+            const centerY = worldH * b.yCenterFrac + pyOff - insetTop;
             const topY = centerY - bandH * 0.55;
             const botY = Math.min(vh + 40, centerY + bandH * 0.72);
 
             if (typeof ctx.createLinearGradient === "function" && typeof ctx.lineTo === "function") {
-                const bandGrad = ctx.createLinearGradient(0, topY - b.waveAmp, 0, botY);
-                bandGrad.addColorStop(0, "rgba(" + fogRgb + ",0)");
-                bandGrad.addColorStop(0.36, "rgba(" + fogRgb + "," + b.alphaBase.toFixed(3) + ")");
-                bandGrad.addColorStop(0.72, "rgba(" + fogRgb + "," + (b.alphaBase * 0.75).toFixed(3) + ")");
-                bandGrad.addColorStop(1, "rgba(" + fogRgb + ",0)");
+                const gradTop = Math.round((topY - b.waveAmp) / 2) * 2;
+                const gradBot = Math.round(botY / 2) * 2;
+                const gradKey = (isLightSurface ? "L" : "D") + "|" + gradTop + "|" + gradBot + "|" + b.alphaBase.toFixed(3);
+                if (!b._grad || b._gradKey !== gradKey) {
+                    const nextGrad = ctx.createLinearGradient(0, gradTop, 0, gradBot);
+                    nextGrad.addColorStop(0, "rgba(" + fogRgb + ",0)");
+                    nextGrad.addColorStop(0.36, "rgba(" + fogRgb + "," + b.alphaBase.toFixed(3) + ")");
+                    nextGrad.addColorStop(0.72, "rgba(" + fogRgb + "," + (b.alphaBase * 0.75).toFixed(3) + ")");
+                    nextGrad.addColorStop(1, "rgba(" + fogRgb + ",0)");
+                    b._grad = nextGrad;
+                    b._gradKey = gradKey;
+                }
 
                 ctx.beginPath();
                 for (let s = 0; s <= steps; s++) {
-                    const sx = -80 + s * stepX;
+                    const sx = -80 - insetLeft + s * stepX;
                     const u = (s / steps) * Math.PI * 2;
                     const waveY = topY
                         + Math.sin(u * b.freq1 + b.phase + pxShift) * b.waveAmp
@@ -3094,7 +4481,7 @@ function drawWeatherFrame(dtSec) {
                 ctx.lineTo(vw + 80, botY);
                 ctx.lineTo(-80, botY);
                 ctx.closePath?.();
-                ctx.fillStyle = bandGrad;
+                ctx.fillStyle = b._grad;
                 ctx.fill();
             } else {
                 ctx.fillStyle = "rgba(" + fogRgb + "," + b.alphaBase.toFixed(3) + ")";
@@ -3105,16 +4492,16 @@ function drawWeatherFrame(dtSec) {
         // 3. Soft seamlessly-tiled organic mist sheet overlay (when offscreen canvas is supported)
         const fogTile = ensureFogNoiseTile(isLightSurface);
         if (fogTile && typeof ctx.drawImage === "function" && weatherParticles.length > 0) {
-            const tileW = Math.max(420, Math.round(vw * 0.68));
-            const tileH = Math.round(vh * 0.85);
+            const tileW = Math.max(420, Math.round(worldW * 0.68));
+            const tileH = Math.round(worldH * 0.85);
             const prevAlpha = ctx.globalAlpha;
-            for (let t = 0; t < Math.min(2, weatherParticles.length); t++) {
+            for (let t = 0; t < Math.min(1, weatherParticles.length); t++) {
                 const b = weatherParticles[t];
                 const ox = parallaxOn ? (0.45 - b.z) * curPxX * 1.15 : 0;
                 const oy = parallaxOn ? (0.45 - b.z) * curPxY * 0.65 : 0;
-                const scrollX = (((b.driftPx * 1.8 + ox) % tileW) + tileW) % tileW;
-                ctx.globalAlpha = Math.min(0.45, 0.06 + curve * 0.26);
-                const drawY = Math.round(vh * (0.16 + t * 0.14) + oy);
+                const scrollX = (((b.driftPx * 1.8 + ox - insetLeft) % tileW) + tileW) % tileW;
+                ctx.globalAlpha = Math.min(0.48, 0.08 + curve * 0.30);
+                const drawY = Math.round(worldH * 0.20 + oy - insetTop);
                 for (let x = -tileW + scrollX; x < vw + tileW; x += tileW) {
                     ctx.drawImage(fogTile, Math.round(x), drawY, tileW, tileH);
                 }
@@ -3343,6 +4730,12 @@ function shouldContinueFxLoop() {
 }
 
 function cancelFxFrame() {
+    if (fxVideoCbId !== null) {
+        if (bgVideo && typeof bgVideo.cancelVideoFrameCallback === "function") {
+            try { bgVideo.cancelVideoFrameCallback(fxVideoCbId); } catch {}
+        }
+        fxVideoCbId = null;
+    }
     if (fxRafId === null) return;
     if (fxRafIsTimer) {
         try { clearTimeout(fxRafId); } catch {}
@@ -3353,113 +4746,295 @@ function cancelFxFrame() {
     fxRafIsTimer = false;
 }
 
+function getWeatherCadenceMs() {
+    const mode = getEffectiveWeatherMode();
+    // Smooth 60fps across all weather modes (rain/storm/wind/snow/fog) with zero 30fps stutter
+    if (mode === "fog" || mode === "snow" || mode === "rain" || mode === "storm" || mode === "wind") return 16.67;
+    return FX_MIN_FRAME_MS;
+}
+
+function getFxTargetFrameMs(parallaxActive = isParallaxActive(), weatherActive = isWeatherActive()) {
+    if (parallaxActive && !parallaxSettled) return FX_MIN_FRAME_MS;
+    if (!weatherActive) return FX_MIN_FRAME_MS;
+    return getWeatherCadenceMs();
+}
+
+function canSyncWeatherToVideoFrame() {
+    if (!isWeatherActive()) return false;
+    // Never throttle 60fps weather down to 30fps video frames via rVFC
+    if (getWeatherCadenceMs() < 30) return false;
+    if (isParallaxActive() && !parallaxSettled) return false;
+    if (resolveBgModeLocal() !== "wallpaper" || state.staticWallpaperMode || state.paused) return false;
+    if (activeMediaEl !== bgVideo || !bgVideo || !bgVideo.src || bgVideo.paused) return false;
+    return typeof bgVideo.requestVideoFrameCallback === "function";
+}
+
 function scheduleFxFrame() {
-    if (fxRafId !== null || !shouldContinueFxLoop()) return;
+    if (fxRafId !== null || fxVideoCbId !== null || !shouldContinueFxLoop()) return;
+    if (canSyncWeatherToVideoFrame() && !fxSyncRafDetected) {
+        let ranSync = false;
+        const prevDepth = fxRafDepth;
+        fxRafDepth++;
+        const vHandle = bgVideo.requestVideoFrameCallback((nowMs) => {
+            ranSync = true;
+            fxVideoCbId = null;
+            runFxTick(nowMs);
+        });
+        fxRafDepth = prevDepth;
+        if (!ranSync) {
+            fxVideoCbId = vHandle;
+            return;
+        }
+        return;
+    }
     if (typeof requestAnimationFrame === "function" && !fxSyncRafDetected) {
         if (fxRafDepth > 0) {
-            fxSyncRafDetected = true;
             return;
         }
         let ranSync = false;
         const prevDepth = fxRafDepth;
         fxRafDepth++;
-        const handle = requestAnimationFrame(() => {
+        const handle = requestAnimationFrame((ts) => {
             ranSync = true;
             fxRafId = null;
             fxRafIsTimer = false;
-            runFxTick();
+            runFxTick(ts);
         });
         fxRafDepth = prevDepth;
-        if (!ranSync) {
+        if (ranSync) {
+            fxSyncRafDetected = true;
+        } else {
             fxRafId = handle;
             fxRafIsTimer = false;
         }
     } else if (typeof setTimeout === "function") {
         fxRafIsTimer = true;
+        const delay = Math.max(16, Math.round(getFxTargetFrameMs()));
         fxRafId = setTimeout(() => {
             fxRafId = null;
             fxRafIsTimer = false;
             runFxTick();
-        }, 16);
+        }, delay);
     }
 }
 
-function runFxTick() {
-    const now = Date.now();
-    const dtSec = fxLastFrameTs > 0 ? Math.min(0.05, Math.max(0.004, (now - fxLastFrameTs) / 1000)) : 0.016;
-    fxLastFrameTs = now;
+function runFxTick(rafTs) {
+    const hasExplicitTs = Number.isFinite(rafTs);
+    const now = hasExplicitTs
+        ? rafTs
+        : ((typeof performance !== "undefined" && typeof performance.now === "function") ? performance.now() : Date.now());
+    const parallaxActive = isParallaxActive();
+    const weatherActive = isWeatherActive();
 
-    if (isParallaxActive()) {
-        const maxPx = getParallaxMaxShiftPx();
+    if (!parallaxActive && !weatherActive) {
+        syncParallaxTransformOnly();
+        drawDepthParticlesFrame();
+        if (weatherCanvas && weatherCanvas.style.display !== "none") drawWeatherFrame(0.016);
+        cancelFxFrame();
+        fxLastFrameTs = 0;
+        fxLastRenderTs = 0;
+        weatherLastDrawTs = 0;
+        return;
+    }
+
+    // Adaptive FPS cap: 60Hz divisors (16.67ms / 33.33ms) with 1.5ms vsync jitter tolerance
+    const minFrameMs = getFxTargetFrameMs(parallaxActive, weatherActive);
+    const frameGateMs = Math.max(12.0, minFrameMs - 1.5);
+    if (hasExplicitTs && fxLastRenderTs > 0) {
+        const sinceRender = now - fxLastRenderTs;
+        if (sinceRender >= 0 && sinceRender < frameGateMs) {
+            if (!fxSyncRafDetected && shouldContinueFxLoop()) {
+                scheduleFxFrame();
+            }
+            return;
+        }
+    }
+
+    const dtSec = fxLastRenderTs > 0
+        ? Math.min(0.08, Math.max(0.008, (now - fxLastRenderTs) / 1000))
+        : 0.016;
+    fxLastFrameTs = now;
+    fxLastRenderTs = now;
+
+    if (parallaxActive) {
+        if (!fxMetricsCache.valid) refreshFxMetricsCache();
+        const maxPx = fxMetricsCache.maxPx;
         const targetPxX = -targetNormX * maxPx;
         const targetPxY = -targetNormY * maxPx * 0.78;
-        if (Math.abs(targetPxX - curPxX) < 0.08 && Math.abs(targetPxY - curPxY) < 0.08) {
+        if (Math.abs(targetPxX - curPxX) < PARALLAX_SETTLE_EPS_PX && Math.abs(targetPxY - curPxY) < PARALLAX_SETTLE_EPS_PX) {
             curPxX = targetPxX;
             curPxY = targetPxY;
             parallaxSettled = true;
         } else {
-            curPxX += (targetPxX - curPxX) * 0.16;
-            curPxY += (targetPxY - curPxY) * 0.16;
+            const lerpFactor = 1 - Math.exp(-13 * dtSec);
+            curPxX += (targetPxX - curPxX) * lerpFactor;
+            curPxY += (targetPxY - curPxY) * lerpFactor;
             parallaxSettled = false;
         }
-        const { rotX, rotY } = getParallaxTiltDeg(curPxX, curPxY);
-        applyParallaxLayerVars(curPxX, curPxY, computeParallaxOverscanScale(), rotX, rotY);
-        drawDepthParticlesFrame();
+        applyParallaxLayerVars(curPxX, curPxY, fxMetricsCache.overscanScale);
+        if (!depthParticlesPaintedKey) drawDepthParticlesFrame();
     } else {
         syncParallaxTransformOnly();
-        drawDepthParticlesFrame();
+        if (depthParticlesPaintedKey || (parallaxCanvas && parallaxCanvas.style.display !== "none")) {
+            drawDepthParticlesFrame();
+        }
     }
 
-    drawWeatherFrame(dtSec);
+    if (weatherActive || (weatherCanvas && weatherCanvas.style.display !== "none")) {
+        const weatherMinMs = getWeatherCadenceMs();
+        const weatherGateMs = Math.max(12.0, weatherMinMs - 1.5);
+        const shouldDrawWeather = !weatherActive || !hasExplicitTs || weatherLastDrawTs <= 0 || (now - weatherLastDrawTs) >= weatherGateMs;
+        if (shouldDrawWeather) {
+            const weatherDtSec = (weatherLastDrawTs > 0 && now >= weatherLastDrawTs)
+                ? Math.min(0.10, Math.max(0.008, (now - weatherLastDrawTs) / 1000))
+                : dtSec;
+            weatherLastDrawTs = now;
+            drawWeatherFrame(weatherDtSec);
+        }
+    }
 
     if (!fxSyncRafDetected && shouldContinueFxLoop()) {
         scheduleFxFrame();
+    } else {
+        fxLastRenderTs = 0;
     }
 }
 
 function syncParallaxAndWeatherRuntime(redrawStatic = false) {
     if (!fxRuntimeInitialized) return;
     if (typeof syncShaderRuntime === "function") syncShaderRuntime();
+    syncLiveFxBudgetAndBlurFlags();
+    refreshFxMetricsCache();
     const parallaxActive = isParallaxActive();
     const weatherActive = isWeatherActive();
     setRootFlag(document.documentElement, "agyParallax", parallaxActive ? "1" : null);
     syncParallaxTransformOnly();
     if (!parallaxActive) {
-        if (parallaxCanvas) parallaxCanvas.style.display = "none";
-        clearFxCanvas(parallaxCanvas);
-    } else if (redrawStatic || parallaxSettled) {
         drawDepthParticlesFrame();
+    } else if (redrawStatic || !depthParticlesPaintedKey) {
+        drawDepthParticlesFrame(Boolean(redrawStatic));
+    } else {
+        drawDepthParticlesFrame(false);
     }
     if (!weatherActive) {
+        const weatherDisabled = getEffectiveWeatherMode() === "off" || Boolean(state.reduceMotion);
         if (weatherCanvas) weatherCanvas.style.display = "none";
         clearFxCanvas(weatherCanvas);
-        weatherActiveModeKey = "";
+        if (weatherDisabled) {
+            weatherActiveModeKey = "";
+            weatherParticles = [];
+            weatherSplashes = [];
+            weatherHiddenSinceTs = 0;
+        } else if (!weatherHiddenSinceTs) {
+            weatherHiddenSinceTs = Date.now();
+        }
+        weatherLastDrawTs = 0;
     } else if (redrawStatic) {
+        if (weatherHiddenSinceTs > 0) {
+            weatherHiddenSinceTs = 0;
+            resyncWeatherParticlesToEpoch();
+        }
+        refreshWeatherCanvasInset(true);
+        weatherLastDrawTs = 0;
         drawWeatherFrame(0.016);
     }
     updateWeatherAudioState();
     if (!shouldContinueFxLoop()) {
         cancelFxFrame();
         fxLastFrameTs = 0;
+        fxLastRenderTs = 0;
+        weatherLastDrawTs = 0;
     } else {
+        fxLastRenderTs = 0;
+        weatherLastDrawTs = 0;
         if (weatherActive) fxSyncRafDetected = false;
         scheduleFxFrame();
     }
 }
 
+let tabEnterAnimTimer = null;
+function triggerTabEnterMicroAnim() {
+    if (typeof document === "undefined" || !document.documentElement) return;
+    if (state.reduceMotion || (typeof isBootReducedMotion === "function" && isBootReducedMotion())) return;
+    if (typeof bootGate !== "undefined" && bootGate.phase !== "ready") return;
+    if (tabEnterAnimTimer) {
+        clearTimeout(tabEnterAnimTimer);
+        tabEnterAnimTimer = null;
+    }
+    setRootFlag(document.documentElement, "agyTabEnter", null);
+    // Double-rAF toggles the compositor-only micro-settle cleanly without forcing sync layout flush
+    const arm = () => {
+        if (!fxTabVisible || state.reduceMotion) return;
+        setRootFlag(document.documentElement, "agyTabEnter", "1");
+        tabEnterAnimTimer = setTimeout(() => {
+            tabEnterAnimTimer = null;
+            setRootFlag(document.documentElement, "agyTabEnter", null);
+        }, 230);
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(arm);
+    else arm();
+}
+
 function setFxViewportState(opts = {}) {
     const nextTabVisible = typeof opts.tabVisible === "boolean" ? opts.tabVisible : fxTabVisible;
     const nextWinFocused = typeof opts.windowFocused === "boolean" ? opts.windowFocused : fxWindowFocused;
-    const stateChanged = nextTabVisible !== fxTabVisible || nextWinFocused !== fxWindowFocused;
-    const canFlushHidden = pendingHiddenDomSync && nextTabVisible && !(typeof document !== "undefined" && document.hidden);
-    if (!stateChanged && !canFlushHidden) return;
+    const docHidden = isDocumentHidden();
+    const wasHiddenBefore = !fxTabVisible;
+    if (Number.isFinite(Number(opts.videoEpochMs)) && Number(opts.videoEpochMs) > 0) {
+        sharedVideoEpochMs = Number(opts.videoEpochMs);
+    }
+    if (Number.isFinite(Number(opts.weatherEpochMs)) && Number(opts.weatherEpochMs) > 0) {
+        sharedWeatherEpochMs = Number(opts.weatherEpochMs);
+    }
+    const incomingParallax = opts.parallax && Number.isFinite(Number(opts.parallax.nx)) && Number.isFinite(Number(opts.parallax.ny))
+        ? {
+            nx: Math.max(-1, Math.min(1, Number(opts.parallax.nx))),
+            ny: Math.max(-1, Math.min(1, Number(opts.parallax.ny))),
+        }
+        : null;
+    const stateChanged = nextTabVisible !== fxTabVisible || nextWinFocused !== fxWindowFocused || docHidden !== fxLastDocHidden;
+    const canFlushHidden = pendingHiddenDomSync && nextTabVisible && !docHidden;
+    if (nextTabVisible && typeof document !== "undefined" && document.documentElement) {
+        setRootFlag(document.documentElement, "agyPrepaintWait", null);
+    }
+    if (!stateChanged && !canFlushHidden && !incomingParallax) return;
     fxTabVisible = nextTabVisible;
     fxWindowFocused = nextWinFocused;
+    fxLastDocHidden = docHidden;
     setRootFlag(document.documentElement, "agyTabHidden", nextTabVisible ? null : "1");
-    if (!fxWindowFocused || !fxTabVisible) {
-        targetNormX = 0;
-        targetNormY = 0;
-    } else if (canFlushHidden) {
+    setRootFlag(document.documentElement, "agyWindowBlurred", fxWindowFocused ? null : "1");
+    if (!fxWindowFocused || !fxTabVisible || docHidden) {
+        // Keep current parallax coordinates frozen (ZERO snap-to-center jump on tab switch or blur)
+        parallaxSettled = true;
+        if (tabEnterAnimTimer) {
+            clearTimeout(tabEnterAnimTimer);
+            tabEnterAnimTimer = null;
+        }
+        setRootFlag(document.documentElement, "agyTabEnter", null);
+    } else {
+        // Ensure consistent FX cadence, Sidebar inset, parallax pose & video filter parity across every account tab on activation
+        fxSyncRafDetected = false;
+        weatherInsetCache.ts = 0;
+        weatherInsetDirty = true;
+        cachedWeatherCanvasInfo.insetLeft = -1;
+        attachWeatherSidebarResizeObserver();
+        refreshFxMetricsCache();
+        if (incomingParallax && state.parallaxEnabled && !state.reduceMotion && resolveBgModeLocal() !== "solid") {
+            targetNormX = incomingParallax.nx;
+            targetNormY = incomingParallax.ny;
+            curPxX = -targetNormX * fxMetricsCache.maxPx;
+            curPxY = -targetNormY * fxMetricsCache.maxPx * 0.78;
+            parallaxSettled = true;
+            applyParallaxLayerVars(curPxX, curPxY, fxMetricsCache.overscanScale);
+        }
+        if (wasHiddenBefore && opts.tabSwitch) {
+            triggerTabEnterMicroAnim();
+        }
+        try { applyVideoFilterFast(); } catch {}
+        if (!invalidateStaleBakedSceneImgIfNeeded(120) && activeMediaEl === sceneImg && sceneImg && sceneImg.src && !String(sceneImg.src).startsWith("blob:") && sceneImg.complete && Number(sceneImg.naturalWidth || 0) > 0) {
+            scheduleBakeStaticSceneImg(120);
+        }
+        if (canFlushHidden) {
         const useFull = pendingHiddenDirty.full;
         const doBrowser = pendingHiddenDirty.browser;
         const doEditor = pendingHiddenDirty.editor;
@@ -3512,13 +5087,247 @@ function setFxViewportState(opts = {}) {
                 }
             }
         }
+        }
     }
     syncParallaxAndWeatherRuntime(true);
 }
 
+window.__agyGetParallaxNorm = function getCurrentParallaxNorm() {
+    try {
+        if (!fxMetricsCache.valid) refreshFxMetricsCache();
+        const maxPx = Number(fxMetricsCache.maxPx) || 28;
+        const maxPy = maxPx * 0.78;
+        const nx = Math.max(-1, Math.min(1, Math.round((-curPxX / maxPx) * 10000) / 10000));
+        const ny = Math.max(-1, Math.min(1, Math.round((-curPxY / maxPy) * 10000) / 10000));
+        return { nx, ny };
+    } catch {
+        return { nx: targetNormX || 0, ny: targetNormY || 0 };
+    }
+};
+
+window.__agySetParallaxTarget = function setParallaxTargetFromBar(nx, ny) {
+    if (!isParallaxActive()) return;
+    const cNx = Math.max(-1, Math.min(1, Number(nx) || 0));
+    const cNy = Math.max(-1, Math.min(1, Number(ny) || 0));
+    if (Math.abs(cNx - targetNormX) > 0.002 || Math.abs(cNy - targetNormY) > 0.002) {
+        targetNormX = cNx;
+        targetNormY = cNy;
+        parallaxSettled = false;
+        fxSyncRafDetected = false;
+        if (fxVideoCbId !== null) cancelFxFrame();
+        scheduleFxFrame();
+    }
+};
+
+window.__agySyncParallaxImmediate = function syncParallaxImmediateBeforeShow(p) {
+    try {
+        if (!p || !Number.isFinite(Number(p.nx)) || !Number.isFinite(Number(p.ny))) return false;
+        if (!state.parallaxEnabled || state.reduceMotion || resolveBgModeLocal() === "solid") return false;
+        refreshFxMetricsCache();
+        targetNormX = Math.max(-1, Math.min(1, Number(p.nx)));
+        targetNormY = Math.max(-1, Math.min(1, Number(p.ny)));
+        curPxX = -targetNormX * fxMetricsCache.maxPx;
+        curPxY = -targetNormY * fxMetricsCache.maxPx * 0.78;
+        initialParallaxSynced = true;
+        parallaxSettled = true;
+        applyParallaxLayerVars(curPxX, curPxY, fxMetricsCache.overscanScale);
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+window.__agyPreSyncFrame = function preSyncTabFrame(detail = {}) {
+    const fastWarm = Boolean(detail && detail.fastWarm);
+    const skipVideoWait = Boolean(detail && detail.skipVideoWait);
+    try {
+        if (typeof window.__agyDismissOnboardingIfNeeded === "function") {
+            try { window.__agyDismissOnboardingIfNeeded(); } catch {}
+        }
+        try { window.__agyPrivacy?.refresh?.(); } catch {}
+        try { window.__agySyncWidgetsNow?.(); } catch {}
+        if (!fastWarm) {
+            try { window.__agyI18n?.refresh?.(); } catch {}
+            try { if (typeof syncEditorPaneTags === "function") syncEditorPaneTags(document); } catch {}
+            try { if (typeof syncPanelSurfaces === "function") syncPanelSurfaces(document); } catch {}
+        }
+        try { if (typeof syncBrowserChrome === "function") syncBrowserChrome(); } catch {}
+        if (detail && Number.isFinite(Number(detail.videoEpochMs)) && Number(detail.videoEpochMs) > 0) {
+            sharedVideoEpochMs = Number(detail.videoEpochMs);
+        }
+        if (detail && Number.isFinite(Number(detail.weatherEpochMs)) && Number(detail.weatherEpochMs) > 0) {
+            sharedWeatherEpochMs = Number(detail.weatherEpochMs);
+        }
+        const p = detail && detail.parallax;
+        if (p && Number.isFinite(Number(p.nx)) && Number.isFinite(Number(p.ny)) && state.parallaxEnabled && !state.reduceMotion && resolveBgModeLocal() !== "solid") {
+            refreshFxMetricsCache();
+            targetNormX = Math.max(-1, Math.min(1, Number(p.nx)));
+            targetNormY = Math.max(-1, Math.min(1, Number(p.ny)));
+            curPxX = -targetNormX * fxMetricsCache.maxPx;
+            curPxY = -targetNormY * fxMetricsCache.maxPx * 0.78;
+            parallaxSettled = true;
+            applyParallaxLayerVars(curPxX, curPxY, fxMetricsCache.overscanScale);
+        }
+        if (isWeatherActive()) {
+            try {
+                weatherLastDrawTs = 0;
+                refreshWeatherCanvasInset(true);
+                if (!weatherParticles.length || weatherHiddenSinceTs > 0) {
+                    weatherHiddenSinceTs = 0;
+                    resyncWeatherParticlesToEpoch();
+                }
+                drawWeatherFrame(0.016);
+            } catch {}
+        }
+        if (detail && detail.fromTabSwitch && typeof bootGate !== "undefined" && bootGate.phase === "ready") {
+            bootGate.everVisiblyRevealed = true;
+            bootGate.pendingFirstReveal = false;
+            bootGate.hostRevealReceived = true;
+        }
+        if (detail && detail.noWaitPaint) {
+            return true;
+        }
+        const waitPaint = () => {
+            const syncAfterFrame = () => {
+                if (typeof document !== "undefined" && document.documentElement) {
+                    setRootFlag(document.documentElement, "agyPrepaintWait", null);
+                }
+                if (detail && detail.fromTabSwitch) {
+                    try { window.__agyI18n?.refresh?.(); } catch {}
+                    try { window.__agyPrivacy?.refresh?.(); } catch {}
+                }
+            };
+            if (typeof requestAnimationFrame !== "function") {
+                syncAfterFrame();
+                return Promise.resolve(true);
+            }
+            return new Promise((resolve) => {
+                let done = false;
+                const finish = () => {
+                    if (!done) {
+                        done = true;
+                        clearTimeout(tid);
+                        syncAfterFrame();
+                        resolve(true);
+                    }
+                };
+                const tid = setTimeout(finish, 140);
+                requestAnimationFrame(() => {
+                    if (done) return;
+                    requestAnimationFrame(finish);
+                });
+            });
+        };
+        if (resolveBgModeLocal() === "wallpaper" && state.wallpaperEnabled !== false) {
+            if (activeMediaEl === sceneImg && sceneImg) {
+                if (!sceneImg.src && deferredSceneImgSrc) {
+                    const nextImgSrc = deferredSceneImgSrc;
+                    deferredSceneImgSrc = "";
+                    sceneImgRawSrc = nextImgSrc;
+                    sceneImgDecodedSrc = "";
+                    sceneImg.src = nextImgSrc;
+                    armSceneImgDecodeWatch(sceneImg, nextImgSrc);
+                }
+                if (sceneImg.src && typeof sceneImg.decode === "function" && (!sceneImg.complete || !sceneImg.naturalWidth)) {
+                    return Promise.race([sceneImg.decode().catch(() => {}), new Promise((r) => setTimeout(r, 240))]).then(waitPaint);
+                }
+            } else if (activeMediaEl === bgVideo && bgVideo && !state.staticWallpaperMode && !state.paused) {
+                const pendingVidSrc = deferredBgVideoSrc || detachedBgVideoSrc || "";
+                if (!bgVideo.src && pendingVidSrc) {
+                    const resumeT = (!deferredBgVideoSrc && detachedBgVideoSrc && Number.isFinite(detachedBgVideoTime) && detachedBgVideoTime > 0)
+                        ? detachedBgVideoTime
+                        : 0;
+                    deferredBgVideoSrc = "";
+                    detachedBgVideoSrc = "";
+                    detachedBgVideoTime = 0;
+                    bgVideo.src = pendingVidSrc;
+                    if (INITIAL_MEDIA && INITIAL_MEDIA.posterUrl && (!state.currentId || state.currentId === INITIAL_MEDIA.id) && !bgVideo.getAttribute?.("poster")) {
+                        try { bgVideo.setAttribute?.("poster", INITIAL_MEDIA.posterUrl); } catch {}
+                    }
+                    const curBgPoster = bgVideo.getAttribute?.("poster") || "";
+                    if (curBgPoster && sceneImg?.getAttribute?.("data-agy-video-poster") !== "1") {
+                        showVideoPosterBackdrop(curBgPoster);
+                    }
+                    if (typeof bgVideo.addEventListener === "function") {
+                        const clearPreSyncPoster = () => {
+                            try { bgVideo.removeAttribute?.("poster"); } catch {}
+                        };
+                        bgVideo.addEventListener("playing", clearPreSyncPoster, { once: true });
+                        bgVideo.addEventListener("loadeddata", clearPreSyncPoster, { once: true });
+                    }
+                    if (resumeT > 0) {
+                        const seekOnLoad = () => {
+                            try {
+                                const dur = Number(bgVideo.duration);
+                                if (Number.isFinite(dur) && dur > 0.3 && resumeT < dur - 0.15) {
+                                    bgVideo.currentTime = resumeT;
+                                }
+                            } catch {}
+                        };
+                        try { bgVideo.addEventListener("loadedmetadata", seekOnLoad, { once: true }); } catch {}
+                    }
+                    markLiveVideoBootIntent();
+                    try { bgVideo.play().catch(() => {}); } catch {}
+                }
+                const hasDecodedPosterImg = Boolean(
+                    sceneImg &&
+                    sceneImg.getAttribute?.("data-agy-video-poster") === "1" &&
+                    sceneImg.complete &&
+                    Number(sceneImg.naturalWidth || 0) > 0
+                );
+                if (!hasDecodedPosterImg && bgVideo.src && Number(bgVideo.readyState || 0) < 2) {
+                    const hasPreSyncPoster = Boolean(bgVideo.getAttribute?.("poster") || (sceneImg && sceneImg.getAttribute?.("data-agy-video-poster") === "1"));
+                    const allowPrepaintWait = Boolean(detail && detail.fromTabSwitch && !detail.skipPrepaintWait);
+                    if (allowPrepaintWait && typeof document !== "undefined" && document.documentElement) {
+                        setRootFlag(document.documentElement, "agyPrepaintWait", "1");
+                    }
+                    const baseWaitMs = hasPreSyncPoster ? 55 : 210;
+                    const maxCapMs = (detail && Number.isFinite(Number(detail.maxWaitMs)) && Number(detail.maxWaitMs) > 0)
+                        ? Math.min(baseWaitMs, Math.max(45, Number(detail.maxWaitMs) - 60))
+                        : baseWaitMs;
+                    return new Promise((resolve) => {
+                        let done = false;
+                        const finish = () => {
+                            if (!done) {
+                                done = true;
+                                clearTimeout(vtid);
+                                if (typeof document !== "undefined" && document.documentElement) {
+                                    setRootFlag(document.documentElement, "agyPrepaintWait", null);
+                                }
+                                waitPaint().then(resolve);
+                            }
+                        };
+                        const vtid = setTimeout(finish, maxCapMs);
+                        bgVideo.addEventListener?.("loadeddata", finish, { once: true });
+                        bgVideo.addEventListener?.("playing", finish, { once: true });
+                        bgVideo.addEventListener?.("canplay", finish, { once: true });
+                        bgVideo.addEventListener?.("error", finish, { once: true });
+                        if (sceneImg && sceneImg.getAttribute?.("data-agy-video-poster") === "1" && typeof sceneImg.addEventListener === "function") {
+                            sceneImg.addEventListener("load", finish, { once: true });
+                        }
+                        if (typeof bgVideo.requestVideoFrameCallback === "function") {
+                            try { bgVideo.requestVideoFrameCallback(finish); } catch {}
+                        }
+                    });
+                }
+            }
+        }
+        return waitPaint();
+    } catch {}
+    return Promise.resolve(true);
+};
+
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("agy-host-focus", (e) => {
         setFxViewportState({ windowFocused: Boolean(e && e.detail && e.detail.focused) });
+    });
+    window.addEventListener("blur", () => {
+        if (!window.__agyHostFocusSync) setFxViewportState({ windowFocused: false });
+    });
+    window.addEventListener("focus", () => {
+        const hasDocFocus = typeof document !== "undefined" && typeof document.hasFocus === "function" && document.hasFocus();
+        if (hasDocFocus) window.__agyHostWindowFocused = true;
+        if (!window.__agyHostFocusSync || hasDocFocus) setFxViewportState({ windowFocused: true });
     });
 }
 
@@ -3564,47 +5373,78 @@ function refreshLiveWeather(force = false) {
 
 if (typeof window.addEventListener === "function") {
     let lastResizeTs = 0;
+    let resizeTrailingTimer = null;
     window.addEventListener("pointermove", (e) => {
-        if (e && resolveBgModeLocal() === "shader") {
-            const { vw, vh } = getViewportSizePx();
+        const shaderActive = Boolean(e && resolveBgModeLocal() === "shader");
+        const parallaxActive = Boolean(e && isParallaxActive());
+        if (!shaderActive && !parallaxActive) return;
+        const { vw, vh } = getViewportSizePx();
+        if (shaderActive) {
             shaderMouseX = Math.max(0, Math.min(1, (Number(e.clientX) || 0) / vw));
             shaderMouseY = Math.max(0, Math.min(1, 1 - (Number(e.clientY) || 0) / vh));
             if (ideShaderEngine) ideShaderEngine.setUniformState({ mouseX: shaderMouseX, mouseY: shaderMouseY });
         }
-        if (!isParallaxActive() || !e) return;
-        const { vw, vh } = getViewportSizePx();
+        if (!parallaxActive) return;
         const nx = Math.max(-1, Math.min(1, ((Number(e.clientX) || 0) / vw - 0.5) * 2));
         const ny = Math.max(-1, Math.min(1, ((Number(e.clientY) || 0) / vh - 0.5) * 2));
-        if (Math.abs(nx - targetNormX) > 0.008 || Math.abs(ny - targetNormY) > 0.008) {
+        if (Math.abs(nx - targetNormX) > 0.002 || Math.abs(ny - targetNormY) > 0.002) {
             targetNormX = nx;
             targetNormY = ny;
             parallaxSettled = false;
             fxSyncRafDetected = false;
+            if (fxVideoCbId !== null) cancelFxFrame();
             scheduleFxFrame();
         }
-    }, { passive: true });
-    window.addEventListener("mouseleave", () => {
-        if (!isParallaxActive()) return;
-        targetNormX = 0;
-        targetNormY = 0;
-        parallaxSettled = false;
-        scheduleFxFrame();
     }, { passive: true });
     window.addEventListener("pointerdown", () => {
         if (shouldPlayWeatherAudio() && weatherAudioState.ctx && weatherAudioState.ctx.state === "suspended") {
             weatherAudioState.ctx.resume().catch(() => {});
         }
     }, { passive: true });
-    window.addEventListener("resize", () => {
-        const now = Date.now();
-        if (now - lastResizeTs < 80) return;
-        lastResizeTs = now;
+    const handleWindowResize = () => {
+        weatherInsetDirty = true;
+        refreshFxMetricsCache();
+        invalidateStaleBakedSceneImgIfNeeded(120);
         if (isParallaxActive() || isWeatherActive()) {
             syncParallaxAndWeatherRuntime(true);
         }
+    };
+    window.addEventListener("resize", () => {
+        const now = Date.now();
+        const elapsed = now - lastResizeTs;
+        if (elapsed >= 80) {
+            lastResizeTs = now;
+            if (resizeTrailingTimer) { clearTimeout(resizeTrailingTimer); resizeTrailingTimer = null; }
+            handleWindowResize();
+        } else if (!resizeTrailingTimer && typeof setTimeout === "function") {
+            resizeTrailingTimer = setTimeout(() => {
+                resizeTrailingTimer = null;
+                lastResizeTs = Date.now();
+                handleWindowResize();
+            }, Math.max(16, 80 - elapsed));
+        }
     }, { passive: true });
     window.addEventListener("pagehide", () => {
+        if (resizeTrailingTimer) {
+            clearTimeout(resizeTrailingTimer);
+            resizeTrailingTimer = null;
+        }
+        if (weatherSidebarResizeObs) {
+            try { weatherSidebarResizeObs.disconnect(); } catch {}
+            weatherSidebarResizeObs = null;
+            weatherObservedSidebarEl = null;
+            weatherObservedTitlebarEl = null;
+        }
+        clearHiddenVideoDetachTimer();
+        revokeBakedSceneImgBlob();
         cancelFxFrame();
+        fxLastFrameTs = 0;
+        fxLastRenderTs = 0;
+        weatherLastDrawTs = 0;
+        depthParticlesPaintedKey = "";
+        clearFxCanvas(parallaxCanvas);
+        clearFxCanvas(parallaxFgCanvas);
+        clearFxCanvas(weatherCanvas);
         if (ideShaderEngine) {
             try { ideShaderEngine.dispose(); } catch {}
             ideShaderEngine = null;
@@ -3619,6 +5459,8 @@ if (typeof window.addEventListener === "function") {
         }
         fogNoiseTileCanvas = null;
         fogNoiseTileTheme = "";
+        snowSpriteCanvasDark = null;
+        snowSpriteCanvasLight = null;
         closeWeatherAudio();
     });
 }
@@ -3781,13 +5623,22 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
         if (ideShaderEngine) ideShaderEngine.setUniformState({ agentBusy: shaderAgentBusy });
     });
     if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-        document.addEventListener("visibilitychange", () => syncShaderRuntime());
+        document.addEventListener("visibilitychange", () => {
+            fxLastDocHidden = isDocumentHidden();
+            if (fxLastDocHidden) {
+                // Keep targetNormX/Y frozen (NEVER reset to 0,0 — prevents wallpaper twitch/drift on tab switch!)
+                parallaxSettled = true;
+            }
+            syncShaderRuntime();
+            syncParallaxAndWeatherRuntime(false);
+        });
     }
 }
 
 if (typeof setInterval === "function") {
     weatherAutoSyncTimer = setInterval(() => {
         if (state.weatherMode !== "auto") return;
+        if (!fxTabVisible || isDocumentHidden()) return;
         const city = typeof state.weatherCity === "string" ? state.weatherCity.trim() : "";
         if (!city) return;
         if (Date.now() - lastWeatherFetchTs >= WEATHER_AUTO_REFRESH_MS || lastWeatherFetchCity !== city) {
@@ -3797,8 +5648,582 @@ if (typeof setInterval === "function") {
 }
 
 fxRuntimeInitialized = true;
+refreshFxMetricsCache();
+if ((targetNormX !== 0 || targetNormY !== 0) && !initialParallaxSynced && state.parallaxEnabled && !state.reduceMotion && resolveBgModeLocal() !== "solid") {
+    curPxX = -targetNormX * fxMetricsCache.maxPx;
+    curPxY = -targetNormY * fxMetricsCache.maxPx * 0.78;
+    initialParallaxSynced = true;
+    parallaxSettled = true;
+}
 syncParallaxAndWeatherRuntime(true);
 syncShaderRuntime();
+
+// ===== First-Frame Paint Gate & Two-Phase Compositor-Only Cold-Start Reveal =====
+// Phase 1 (READY): hold data-agy-boot="pending" until real IDE chrome + widgets + first media frame are ready, then POST /ui/ready.
+// Phase 2 (REVEAL): wait for host agy-reveal (sent AFTER BaseWindow.show() / view.setVisible(true)) + VSync rAF, then animate opacity/transform.
+const BOOT_GATE_TIMEOUT_MS = 1600;
+const BOOT_MEDIA_TIMEOUT_MS = 120;
+const BOOT_HOST_REVEAL_FALLBACK_MS = 550;
+const BOOT_REVEAL_DURATION_MS = 620;
+const BOOT_VEIL_MAX_HOLD_MS = 12000;
+const bootGate = {
+    phase: "pending",
+    domReady: false,
+    mediaReady: false,
+    uiReadySent: false,
+    uiReadyDomSent: false,
+    hostRevealReceived: false,
+    pendingFirstReveal: !INITIAL_TAB_VISIBLE,
+    hasRevealedOnce: false,
+    reason: "",
+    partialDomSeenAt: 0,
+    partialDomTimer: null,
+    onboardingTimer: null,
+    domObserver: null,
+    veilObserver: null,
+    veilTimer: null,
+    veilMaxTimer: null,
+    veilPartialStartAt: 0,
+    veilPartialTimer: null,
+    fallbackTimer: null,
+    mediaTimer: null,
+    hostRevealTimer: null,
+    revealFrameTimer: null,
+    revealTimer: null,
+    firstVisMediaTimer: null,
+    disposed: false,
+};
+
+function isBootReducedMotion() {
+    if (state.reduceMotion) return true;
+    if (typeof document !== "undefined" && document.documentElement?.dataset?.agyReduceMotion === "1") return true;
+    try {
+        if (typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            return true;
+        }
+    } catch {}
+    return false;
+}
+
+function isPrimaryIdeDomReady() {
+    if (typeof document === "undefined") return true;
+    try {
+        const hasQ = typeof document.querySelector === "function";
+        const rootEl = (typeof document.getElementById === "function" && (document.getElementById("root") || document.getElementById("app"))) || null;
+        if (hasQ) {
+            const hasSidebar = Boolean(document.querySelector('[aria-label="Sidebar"], [data-testid="sidebar"]'));
+            const hasBodyChrome = Boolean(document.querySelector('.surface-composer, [data-main-content-body]'));
+            const hasTitlebar = Boolean(document.querySelector('[data-testid="title-menu-bar"]'));
+            if (hasSidebar && hasBodyChrome) return true;
+            if (hasSidebar || hasBodyChrome || hasTitlebar) {
+                if (!bootGate.partialDomSeenAt) bootGate.partialDomSeenAt = Date.now();
+                return (Date.now() - bootGate.partialDomSeenAt) >= 130;
+            }
+        }
+        // In real Antigravity, #root/#app starts with a loading wrapper BEFORE React mounts Sidebar/Titlebar/Composer:
+        // NEVER release the paint gate just because #root has a loading child!
+        if (rootEl) return false;
+    } catch {}
+    return true;
+}
+
+function isInitialMediaFrameReady() {
+    const bgMode = resolveBgModeLocal();
+    if (bgMode === "solid" || state.wallpaperEnabled === false) return true;
+    if (!fxTabVisible || isDocumentHidden()) return true;
+    if (bgMode === "shader") {
+        return Boolean(!ideShaderEngine || !ideShaderEngine.supported || ideShaderEngine.hasProgram);
+    }
+    if (!INITIAL_MEDIA || !INITIAL_MEDIA.src) return true;
+    if (activeMediaEl === sceneImg) {
+        if (!sceneImg || !sceneImg.src) return true;
+        return Boolean(sceneImg.complete && Number(sceneImg.naturalWidth || 0) > 0);
+    }
+    if (activeMediaEl === bgVideo) {
+        if (!bgVideo || !bgVideo.src) return true;
+        return Number(bgVideo.readyState || 0) >= 2;
+    }
+    return true;
+}
+
+function clearBootGateWaiters() {
+    if (bootGate.domObserver) {
+        try { bootGate.domObserver.disconnect(); } catch {}
+        bootGate.domObserver = null;
+    }
+    for (const k of ["fallbackTimer", "mediaTimer", "partialDomTimer", "onboardingTimer", "firstVisMediaTimer"]) {
+        if (bootGate[k]) {
+            clearTimeout(bootGate[k]);
+            bootGate[k] = null;
+        }
+    }
+}
+
+function syncPreRevealLayers() {
+    try { if (typeof window.__agyDismissOnboardingIfNeeded === "function") window.__agyDismissOnboardingIfNeeded(); } catch {}
+    try { if (typeof window.__agyI18n?.refresh === "function") window.__agyI18n.refresh(); } catch {}
+    try { if (typeof window.__agyPrivacy?.refresh === "function") window.__agyPrivacy.refresh(); } catch {}
+    try { if (typeof window.__agySyncWidgetsNow === "function") window.__agySyncWidgetsNow(); } catch {}
+    try { if (typeof syncEditorPaneTags === "function") syncEditorPaneTags(document); } catch {}
+    try { if (typeof syncPanelSurfaces === "function") syncPanelSurfaces(document); } catch {}
+    try { if (typeof syncBrowserChrome === "function") syncBrowserChrome(); } catch {}
+    try { refreshWeatherCanvasInset(true); } catch {}
+    try { attachWeatherSidebarResizeObserver(); } catch {}
+    try { syncParallaxAndWeatherRuntime(false); } catch {}
+    try { syncLiveFxBudgetAndBlurFlags(); } catch {}
+    try { applyVideoFilterFast(); } catch {}
+    try {
+        if (resolveBgModeLocal() === "shader" && (!ideShaderEngine || !ideShaderEngine.hasProgram)) {
+            syncShaderRuntime();
+        }
+    } catch {}
+}
+
+function notifyMainUiReady(reason) {
+    if (bootGate.uiReadySent || bootGate.disposed) return;
+    bootGate.uiReadySent = true;
+    const isDomReady = Boolean(bootGate.domReady);
+    if (isDomReady) bootGate.uiReadyDomSent = true;
+    const profileName = String(__wpBoot.profile || "default");
+    try {
+        window.dispatchEvent(new CustomEvent("agy-ui-ready", { detail: { view: "tab", profile: profileName, reason, domReady: isDomReady } }));
+    } catch {}
+    if (Number(__wpBoot.port || 0) > 0 && typeof fetch === "function") {
+        try {
+            apiFetch("/ui/ready", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ view: "tab", profile: profileName, reason, domReady: isDomReady }),
+            }).catch(() => {});
+        } catch {}
+    }
+}
+
+function notifyVeilDomMountedIfNeeded() {
+    if (bootGate.disposed || bootGate.uiReadyDomSent) return;
+    bootGate.domReady = true;
+    bootGate.uiReadyDomSent = true;
+    const profileName = String(__wpBoot.profile || "default");
+    try {
+        window.dispatchEvent(new CustomEvent("agy-ui-ready", { detail: { view: "tab", profile: profileName, reason: "veil-dom-mounted", domReady: true } }));
+    } catch {}
+    if (Number(__wpBoot.port || 0) > 0 && typeof fetch === "function") {
+        try {
+            apiFetch("/ui/ready", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ view: "tab", profile: profileName, reason: "veil-dom-mounted", domReady: true }),
+            }).catch(() => {});
+        } catch {}
+    }
+}
+
+function scheduleBootRevealFrame(fn) {
+    if (bootGate.disposed) return;
+    let ran = false;
+    const run = () => {
+        if (ran || bootGate.disposed) return;
+        ran = true;
+        if (bootGate.revealFrameTimer) {
+            clearTimeout(bootGate.revealFrameTimer);
+            bootGate.revealFrameTimer = null;
+        }
+        fn();
+    };
+    if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+            if (bootGate.disposed) return;
+            requestAnimationFrame(run);
+        });
+        if (typeof setTimeout === "function") {
+            bootGate.revealFrameTimer = setTimeout(run, 64);
+        }
+    } else {
+        run();
+    }
+}
+
+function hasInteractiveAuthOrIdeDom() {
+    if (isPrimaryIdeDomReady()) return true;
+    if (typeof document === "undefined" || typeof document.querySelector !== "function") return false;
+    try {
+        const hasSidebar = Boolean(document.querySelector('[aria-label="Sidebar"], [data-testid="sidebar"]'));
+        if (hasSidebar) {
+            if (!fxTabVisible) return true;
+            if (!bootGate.veilPartialStartAt) bootGate.veilPartialStartAt = Date.now();
+            if ((Date.now() - bootGate.veilPartialStartAt) >= 140) return true;
+            if (!bootGate.veilPartialTimer && typeof setTimeout === "function") {
+                bootGate.veilPartialTimer = setTimeout(() => {
+                    bootGate.veilPartialTimer = null;
+                    if (!bootGate.disposed && hasInteractiveAuthOrIdeDom()) releaseBootSpinnerVeil();
+                }, 150);
+            }
+            return false;
+        }
+        return Boolean(document.querySelector('#root button, #root input, #app button, #app input'));
+    } catch {
+        return false;
+    }
+}
+
+function clearBootVeilWatchers() {
+    if (bootGate.veilObserver) {
+        try { bootGate.veilObserver.disconnect(); } catch {}
+        bootGate.veilObserver = null;
+    }
+    for (const k of ["veilTimer", "veilMaxTimer", "veilPartialTimer"]) {
+        if (bootGate[k]) {
+            clearTimeout(bootGate[k]);
+            bootGate[k] = null;
+        }
+    }
+}
+
+function releaseBootSpinnerVeil() {
+    if (bootGate.disposed || typeof document === "undefined" || !document.documentElement) return;
+    clearBootVeilWatchers();
+    const cur = document.documentElement.dataset?.agyBootVeil;
+    if (!cur) return;
+    if (hasInteractiveAuthOrIdeDom()) {
+        syncPreRevealLayers();
+        bootGate.lastPreSyncTs = Date.now();
+        notifyVeilDomMountedIfNeeded();
+    }
+    if (!fxTabVisible || isBootReducedMotion() || typeof setTimeout !== "function") {
+        setRootFlag(document.documentElement, "agyBootVeil", null);
+        return;
+    }
+    setRootFlag(document.documentElement, "agyBootVeil", "fading");
+    bootGate.veilTimer = setTimeout(() => {
+        bootGate.veilTimer = null;
+        if (!bootGate.disposed && document.documentElement) {
+            setRootFlag(document.documentElement, "agyBootVeil", null);
+        }
+    }, 290);
+}
+
+function armBootSpinnerVeilIfNeeded() {
+    if (bootGate.disposed || typeof document === "undefined" || !document.documentElement) return;
+    if (hasInteractiveAuthOrIdeDom()) {
+        if (document.documentElement.dataset?.agyBootVeil === "1") releaseBootSpinnerVeil();
+        return;
+    }
+    setRootFlag(document.documentElement, "agyBootVeil", "1");
+    if (!bootGate.veilObserver && typeof MutationObserver === "function") {
+        const obsTarget = (typeof document.getElementById === "function" && (document.getElementById("root") || document.getElementById("app"))) || document.body || document.documentElement;
+        if (obsTarget) {
+            try {
+                bootGate.veilObserver = new MutationObserver(() => {
+                    if (hasInteractiveAuthOrIdeDom()) releaseBootSpinnerVeil();
+                });
+                bootGate.veilObserver.observe(obsTarget, { childList: true, subtree: true });
+            } catch {}
+        }
+    }
+    if (!bootGate.veilMaxTimer && typeof setTimeout === "function") {
+        bootGate.veilMaxTimer = setTimeout(() => {
+            bootGate.veilMaxTimer = null;
+            releaseBootSpinnerVeil();
+        }, BOOT_VEIL_MAX_HOLD_MS);
+    }
+}
+
+function startBootRevealAnimation(reason = "ready", opts = {}) {
+    if (bootGate.disposed) return;
+    if (bootGate.hostRevealTimer) {
+        clearTimeout(bootGate.hostRevealTimer);
+        bootGate.hostRevealTimer = null;
+    }
+    if (bootGate.revealTimer) {
+        clearTimeout(bootGate.revealTimer);
+        bootGate.revealTimer = null;
+    }
+    bootGate.pendingFirstReveal = false;
+    bootGate.hasRevealedOnce = true;
+    bootGate.everVisiblyRevealed = Boolean(fxTabVisible && !(typeof document !== "undefined" && document.hidden));
+    bootGate.reason = reason;
+    if (!(opts && opts.preSynced)) syncPreRevealLayers();
+    if (!hasInteractiveAuthOrIdeDom()) {
+        armBootSpinnerVeilIfNeeded();
+    } else {
+        clearBootVeilWatchers();
+        if (document.documentElement) setRootFlag(document.documentElement, "agyBootVeil", null);
+    }
+    if (isBootReducedMotion()) {
+        bootGate.phase = "ready";
+        if (document.documentElement) setRootFlag(document.documentElement, "agyBoot", "ready");
+        return;
+    }
+    const enterRevealing = () => {
+        if (bootGate.disposed) return;
+        bootGate.everVisiblyRevealed = Boolean(fxTabVisible && !(typeof document !== "undefined" && document.hidden));
+        bootGate.phase = "revealing";
+        if (document.documentElement) {
+            // Ensure focus/blur pause never freezes the active entrance animation on first paint
+            if (fxWindowFocused) setRootFlag(document.documentElement, "agyWindowBlurred", null);
+            setRootFlag(document.documentElement, "agyBoot", "revealing");
+        }
+        if (typeof setTimeout === "function") {
+            bootGate.revealTimer = setTimeout(() => {
+                bootGate.revealTimer = null;
+                if (bootGate.disposed) return;
+                bootGate.phase = "ready";
+                if (document.documentElement) setRootFlag(document.documentElement, "agyBoot", "ready");
+                // Re-measure Sidebar inset after translate3d reveal completes so weather aligns identically in all accounts
+                try {
+                    weatherInsetDirty = true;
+                    weatherInsetCache.ts = 0;
+                    cachedWeatherCanvasInfo.insetLeft = -1;
+                    attachWeatherSidebarResizeObserver();
+                    if (isWeatherActive()) refreshWeatherCanvasInset(true);
+                } catch {}
+            }, BOOT_REVEAL_DURATION_MS);
+        } else {
+            bootGate.phase = "ready";
+            if (document.documentElement) setRootFlag(document.documentElement, "agyBoot", "ready");
+        }
+    };
+    if (opts && opts.immediateFrame) enterRevealing();
+    else scheduleBootRevealFrame(enterRevealing);
+}
+
+function triggerBootReveal(reason = "ready", opts = {}) {
+    if (bootGate.disposed) return;
+    clearBootGateWaiters();
+    const recentlyPreSynced = !opts.forcePreSync && bootGate.lastPreSyncTs && (Date.now() - bootGate.lastPreSyncTs) < 28;
+    if (!recentlyPreSynced) {
+        syncPreRevealLayers();
+        bootGate.lastPreSyncTs = Date.now();
+    }
+    notifyMainUiReady(reason);
+    if (!fxTabVisible) {
+        // Pre-warm hidden background tabs to data-agy-boot="ready" immediately so first click shows finished UI on frame 0 with ZERO black screen or flying panels
+        bootGate.phase = "ready";
+        bootGate.pendingFirstReveal = false;
+        bootGate.hasRevealedOnce = true;
+        bootGate.everVisiblyRevealed = false;
+        bootGate.reason = reason;
+        if (document.documentElement) setRootFlag(document.documentElement, "agyBoot", "ready");
+        if (!hasInteractiveAuthOrIdeDom()) {
+            armBootSpinnerVeilIfNeeded();
+        } else {
+            clearBootVeilWatchers();
+            if (document.documentElement) setRootFlag(document.documentElement, "agyBootVeil", null);
+        }
+        return;
+    }
+    bootGate.reason = reason;
+    if (isBootReducedMotion()) {
+        startBootRevealAnimation(reason, { immediateFrame: true, preSynced: true });
+        return;
+    }
+    if (opts.forceShow || bootGate.hostRevealReceived) {
+        startBootRevealAnimation(reason, { immediateFrame: Boolean(opts.immediateFrame), preSynced: true });
+        return;
+    }
+    // Hold at data-agy-boot="pending" until host dispatches agy-reveal AFTER showing BaseWindow / WebContentsView,
+    // with a local safety fallback so standalone/dev loads never stay hidden.
+    bootGate.phase = "pending";
+    if (document.documentElement) setRootFlag(document.documentElement, "agyBoot", "pending");
+    if (typeof setTimeout === "function") {
+        if (bootGate.hostRevealTimer) clearTimeout(bootGate.hostRevealTimer);
+        bootGate.hostRevealTimer = setTimeout(() => {
+            bootGate.hostRevealTimer = null;
+            if (!bootGate.hasRevealedOnce && fxTabVisible && !bootGate.disposed) {
+                startBootRevealAnimation(reason + ":host-fallback", { immediateFrame: true, preSynced: true });
+            }
+        }, BOOT_HOST_REVEAL_FALLBACK_MS);
+    } else {
+        startBootRevealAnimation(reason, { immediateFrame: true, preSynced: true });
+    }
+}
+
+function tryReleaseBootGate(reason = "synced") {
+    if (bootGate.disposed || bootGate.hasRevealedOnce) return;
+    if (bootGate.uiReadySent) return;
+    if (bootGate.domReady && bootGate.mediaReady) {
+        triggerBootReveal(reason);
+    }
+}
+
+function handleColdTabFirstVisible(reason = "tab-activated") {
+    if (bootGate.disposed || !fxTabVisible) return;
+    if (bootGate.hasRevealedOnce && !bootGate.pendingFirstReveal) return;
+    bootGate.hostRevealReceived = true;
+    bootGate.domReady = bootGate.domReady || isPrimaryIdeDomReady();
+    if (!bootGate.domReady) {
+        // React is still finishing its workspace mount — stay cleanly pending until DOM observer or timeout fires,
+        // and because hostRevealReceived=true it will animate the instant DOM+media land.
+        return;
+    }
+    if (resolveBgModeLocal() === "wallpaper" && state.wallpaperEnabled !== false) {
+        if (activeMediaEl === bgVideo && bgVideo && bgVideo.src && bgVideo.paused && !state.paused && !state.staticWallpaperMode) {
+            markLiveVideoBootIntent();
+        }
+        const mediaAlreadyReady = (activeMediaEl === sceneImg)
+            ? (!sceneImg?.src || Boolean(sceneImg.complete && Number(sceneImg.naturalWidth || 0) > 0))
+            : (!bgVideo?.src || Number(bgVideo.readyState || 0) >= 2);
+        if (!mediaAlreadyReady && typeof setTimeout === "function") {
+            let done = false;
+            const finish = (r) => {
+                if (done || bootGate.disposed) return;
+                done = true;
+                if (bootGate.firstVisMediaTimer) {
+                    clearTimeout(bootGate.firstVisMediaTimer);
+                    bootGate.firstVisMediaTimer = null;
+                }
+                triggerBootReveal(r, { forceShow: true });
+            };
+            if (activeMediaEl === sceneImg && typeof sceneImg.addEventListener === "function") {
+                sceneImg.addEventListener("load", () => finish(reason + ":img"), { once: true });
+                sceneImg.addEventListener("error", () => finish(reason + ":img-err"), { once: true });
+            } else if (activeMediaEl === bgVideo && typeof bgVideo.addEventListener === "function") {
+                bgVideo.addEventListener("loadeddata", () => finish(reason + ":vid"), { once: true });
+                bgVideo.addEventListener("canplay", () => finish(reason + ":vid"), { once: true });
+                bgVideo.addEventListener("error", () => finish(reason + ":vid-err"), { once: true });
+            }
+            bootGate.firstVisMediaTimer = setTimeout(() => finish(reason + ":media-grace"), 220);
+            return;
+        }
+    }
+    triggerBootReveal(reason, { forceShow: true });
+}
+
+window.__agyHandleBootVisibilityReveal = handleColdTabFirstVisible;
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("agy-reveal", (e) => {
+        const det = e && e.detail ? e.detail : {};
+        bootGate.hostRevealReceived = true;
+        if (bootGate.hostRevealTimer) {
+            clearTimeout(bootGate.hostRevealTimer);
+            bootGate.hostRevealTimer = null;
+        }
+        if (!fxTabVisible) return;
+        if (bootGate.pendingFirstReveal) {
+            handleColdTabFirstVisible(det.cold ? "host-cold-reveal" : "host-reveal");
+            return;
+        }
+        const canReplayUnseen = INITIAL_TAB_VISIBLE && bootGate.hasRevealedOnce && !bootGate.everVisiblyRevealed && (det.cold || det.firstReveal || det.replayReveal);
+        if ((bootGate.uiReadySent && !bootGate.hasRevealedOnce) || canReplayUnseen) {
+            startBootRevealAnimation(det.reason || "host-reveal", { preSynced: canReplayUnseen });
+        }
+    });
+    window.addEventListener("pagehide", () => {
+        bootGate.disposed = true;
+        clearBootGateWaiters();
+        clearBootVeilWatchers();
+        clearLiveVideoBootIntent();
+        for (const k of ["hostRevealTimer", "revealFrameTimer", "revealTimer"]) {
+            if (bootGate[k]) {
+                clearTimeout(bootGate[k]);
+                bootGate[k] = null;
+            }
+        }
+    });
+}
+
+// Start First-Frame Paint Gate evaluation
+bootGate.domReady = isPrimaryIdeDomReady();
+bootGate.mediaReady = isInitialMediaFrameReady();
+if (bootGate.domReady && bootGate.mediaReady) {
+    triggerBootReveal("immediate");
+} else {
+    const checkDomProgress = () => {
+        if (bootGate.domReady || bootGate.disposed) return;
+        if (isPrimaryIdeDomReady()) {
+            bootGate.domReady = true;
+            if (bootGate.partialDomTimer) { clearTimeout(bootGate.partialDomTimer); bootGate.partialDomTimer = null; }
+            if (bootGate.onboardingTimer) { clearTimeout(bootGate.onboardingTimer); bootGate.onboardingTimer = null; }
+            if (bootGate.domObserver) {
+                try { bootGate.domObserver.disconnect(); } catch {}
+                bootGate.domObserver = null;
+            }
+            tryReleaseBootGate("dom-mounted");
+            return;
+        }
+        // If one primary shell panel landed, give its sibling 140ms to commit together
+        if (bootGate.partialDomSeenAt > 0 && !bootGate.partialDomTimer && typeof setTimeout === "function") {
+            bootGate.partialDomTimer = setTimeout(() => {
+                bootGate.partialDomTimer = null;
+                if (!bootGate.domReady && !bootGate.disposed) {
+                    bootGate.domReady = true;
+                    if (bootGate.domObserver) {
+                        try { bootGate.domObserver.disconnect(); } catch {}
+                        bootGate.domObserver = null;
+                    }
+                    tryReleaseBootGate("dom-partial-settled");
+                }
+            }, 140);
+        }
+        // If an onboarding/login screen mounted interactive buttons inside #root without Sidebar, release cleanly after 90ms
+        if (!bootGate.onboardingTimer && typeof setTimeout === "function" && typeof document.querySelector === "function") {
+            const hasAuthControl = Boolean(document.querySelector('#root button, #root input, #app button, #app input'));
+            if (hasAuthControl) {
+                bootGate.onboardingTimer = setTimeout(() => {
+                    bootGate.onboardingTimer = null;
+                    if (!bootGate.domReady && !bootGate.disposed) {
+                        bootGate.domReady = true;
+                        if (bootGate.domObserver) {
+                            try { bootGate.domObserver.disconnect(); } catch {}
+                            bootGate.domObserver = null;
+                        }
+                        tryReleaseBootGate("dom-interactive-ready");
+                    }
+                }, 90);
+            }
+        }
+    };
+    if (!bootGate.domReady && typeof MutationObserver === "function" && typeof document !== "undefined") {
+        const obsTarget = (typeof document.getElementById === "function" && (document.getElementById("root") || document.getElementById("app"))) || document.body || document.documentElement;
+        if (obsTarget) {
+            try {
+                bootGate.domObserver = new MutationObserver(checkDomProgress);
+                bootGate.domObserver.observe(obsTarget, { childList: true, subtree: true });
+            } catch {
+                bootGate.domReady = true;
+            }
+        } else {
+            bootGate.domReady = true;
+        }
+    } else if (!bootGate.domReady) {
+        bootGate.domReady = true;
+    }
+    if (!bootGate.mediaReady) {
+        const markMediaReady = (r) => {
+            if (bootGate.mediaReady || bootGate.disposed) return;
+            bootGate.mediaReady = true;
+            if (bootGate.mediaTimer) {
+                clearTimeout(bootGate.mediaTimer);
+                bootGate.mediaTimer = null;
+            }
+            tryReleaseBootGate(r);
+        };
+        if (activeMediaEl === sceneImg && sceneImg && typeof sceneImg.addEventListener === "function") {
+            sceneImg.addEventListener("load", () => markMediaReady("img-load"), { once: true });
+            sceneImg.addEventListener("error", () => markMediaReady("img-error"), { once: true });
+        } else if (activeMediaEl === bgVideo && bgVideo && typeof bgVideo.addEventListener === "function") {
+            bgVideo.addEventListener("loadeddata", () => markMediaReady("video-loadeddata"), { once: true });
+            bgVideo.addEventListener("canplay", () => markMediaReady("video-canplay"), { once: true });
+            bgVideo.addEventListener("error", () => markMediaReady("video-error"), { once: true });
+        }
+        if (typeof setTimeout === "function") {
+            bootGate.mediaTimer = setTimeout(() => markMediaReady("media-timeout"), BOOT_MEDIA_TIMEOUT_MS);
+        } else {
+            bootGate.mediaReady = true;
+        }
+    }
+    if (bootGate.domReady && bootGate.mediaReady) {
+        tryReleaseBootGate("synced");
+    } else if (typeof setTimeout === "function") {
+        bootGate.fallbackTimer = setTimeout(() => {
+            bootGate.fallbackTimer = null;
+            if (!bootGate.uiReadySent && !bootGate.hasRevealedOnce) {
+                triggerBootReveal("timeout-fallback", { forceShow: bootGate.hostRevealReceived });
+            }
+        }, BOOT_GATE_TIMEOUT_MS);
+    }
+}
 
 window.__agyAppearanceSanitizer = { scan: scanNativeAppearanceBlocks };
 window.__agyThemeApi = {
@@ -3845,12 +6270,12 @@ window.__agyThemeApi = {
         targetNormY = Math.max(-1, Math.min(1, Number(ny) || 0));
         parallaxSettled = false;
         if (isParallaxActive()) {
-            const maxPx = getParallaxMaxShiftPx();
+            if (!fxMetricsCache.valid) refreshFxMetricsCache();
+            const maxPx = fxMetricsCache.maxPx;
             curPxX = -targetNormX * maxPx;
             curPxY = -targetNormY * maxPx * 0.78;
-            const { rotX, rotY } = getParallaxTiltDeg(curPxX, curPxY);
-            applyParallaxLayerVars(curPxX, curPxY, computeParallaxOverscanScale(), rotX, rotY);
-            drawDepthParticlesFrame();
+            applyParallaxLayerVars(curPxX, curPxY, fxMetricsCache.overscanScale);
+            if (!depthParticlesPaintedKey) drawDepthParticlesFrame();
             parallaxSettled = true;
         } else {
             syncParallaxTransformOnly();
@@ -3858,10 +6283,13 @@ window.__agyThemeApi = {
     },
     getFxRuntimeSnapshot: () => ({
         parallaxActive: isParallaxActive(),
+        parallaxSettled,
         parallaxX: Number(curPxX.toFixed(2)),
         parallaxY: Number(curPxY.toFixed(2)),
         parallaxMaxShiftPx: Number(getParallaxMaxShiftPx().toFixed(2)),
         mediaScale: Number(lastMediaScaleStr || 1),
+        cachedViewportWidth: fxMetricsCache.vw,
+        cachedViewportHeight: fxMetricsCache.vh,
         weatherActive: isWeatherActive(),
         weatherMode: state.weatherMode,
         effectiveWeatherMode: getEffectiveWeatherMode(),
@@ -3869,10 +6297,33 @@ window.__agyThemeApi = {
         liveWeatherEffect,
         liveWeatherMeta,
         weatherSoundPlaying: shouldPlayWeatherAudio(),
-        rafScheduled: fxRafId !== null,
+        rafScheduled: fxRafId !== null || fxVideoCbId !== null,
         parallaxCanvasVisible: parallaxCanvas ? parallaxCanvas.style.display !== "none" : false,
+        parallaxFgCanvasVisible: parallaxFgCanvas ? parallaxFgCanvas.style.display !== "none" : false,
         weatherCanvasVisible: weatherCanvas ? weatherCanvas.style.display !== "none" : false,
+        fxBudgetActive: isLiveFxBudgetActive(),
+        liveVideoActive: isLiveVideoOrShaderActive(),
+        weatherSyncedToVideo: fxVideoCbId !== null,
+        windowBlurred: !fxWindowFocused,
+        fxTargetFrameMs: getFxTargetFrameMs(),
+        weatherCanvasWidth: weatherCanvas ? weatherCanvas.width : 0,
+        weatherCanvasHeight: weatherCanvas ? weatherCanvas.height : 0,
+        weatherInsetLeft: weatherInsetCache.left,
+        weatherInsetTop: weatherInsetCache.top,
+        bakedSceneImgActive: Boolean(bakedSceneImgBlobUrl),
+        videoFilterPrebaked: Boolean(activeVideoBakedFilter && bgVideo && bgVideo.style.filter === "none"),
     }),
+    getBootState: () => ({
+        phase: bootGate.phase,
+        domReady: bootGate.domReady,
+        mediaReady: bootGate.mediaReady,
+        uiReadySent: bootGate.uiReadySent,
+        pendingFirstReveal: bootGate.pendingFirstReveal,
+        hasRevealedOnce: bootGate.hasRevealedOnce,
+        reason: bootGate.reason,
+        bootAttr: (typeof document !== "undefined" && document.documentElement?.dataset?.agyBoot) || "",
+    }),
+    forceBootRevealForTest: (reason = "test") => triggerBootReveal(reason),
     getState: () => ({ ...state }),
     setState: (patch) => {
         hydrateFromObject(patch);

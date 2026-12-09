@@ -197,12 +197,14 @@ function parseTbLrc(lrc) {
     return out;
 }
 
+const tbNowMs = () => (typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now());
+
 function getTbInterpolatedPos() {
     const d = tbMedia.data;
     if (!d || !d.title) return 0;
     let pos = tbMedia.anchorPos;
     if (d.status === "Playing" && tbMedia.anchorTs > 0) {
-        pos += (performance.now() - tbMedia.anchorTs) / 1000;
+        pos += (tbNowMs() - tbMedia.anchorTs) / 1000;
     }
     if (d.dur > 0) pos = Math.min(d.dur, pos);
     return Math.max(0, pos);
@@ -271,14 +273,46 @@ function pushTbVolume(vol, muted) {
     }, 35);
 }
 
+const tbSwapTimers = new WeakMap();
+function triggerTbSwap(el, cls = "tb-media-swap") {
+    if (!el || !el.classList || isTabbarReducedMotion()) return;
+    if (typeof document !== "undefined" && document.documentElement?.dataset?.agyBoot === "pending") return;
+    const prev = tbSwapTimers.get(el);
+    if (prev) {
+        if (prev.raf && typeof cancelAnimationFrame === "function") { try { cancelAnimationFrame(prev.raf); } catch {} }
+        if (prev.timer) clearTimeout(prev.timer);
+    }
+    el.classList.remove(cls);
+    const arm = () => {
+        if (!el.isConnected && el.isConnected !== undefined) return;
+        el.classList.add(cls);
+        const timer = typeof setTimeout === "function" ? setTimeout(() => {
+            tbSwapTimers.delete(el);
+            el.classList?.remove?.(cls);
+        }, 190) : null;
+        tbSwapTimers.set(el, { raf: 0, timer });
+    };
+    if (typeof requestAnimationFrame === "function") {
+        const raf = requestAnimationFrame(arm);
+        tbSwapTimers.set(el, { raf, timer: null });
+    } else {
+        arm();
+    }
+}
+
 function setTbTextSafe(text, isLyric) {
     tbMedia.pendingText = text;
     tbMedia.pendingIsLyric = Boolean(isLyric);
     if (tbMedia.hoverFrozen) return;
     const el = document.getElementById("tb-pl-text");
     if (!el) return;
-    if (el.textContent !== text) el.textContent = text;
+    const prevTxt = el.textContent;
+    const changed = prevTxt !== text;
+    if (changed) el.textContent = text;
     el.classList.toggle("is-lyric", Boolean(isLyric));
+    if (changed && prevTxt) {
+        triggerTbSwap(el, "tb-media-swap");
+    }
 }
 
 function syncTbLyricTimer() {
@@ -587,7 +621,7 @@ function applyTbMediaData(d) {
     const sameTrack = tk === prevTk && tbMedia.data.status === d.status;
     if (!sameTrack || d.status !== "Playing" || Math.abs(incomingPos - getTbInterpolatedPos()) >= 1.2) {
         tbMedia.anchorPos = incomingPos;
-        tbMedia.anchorTs = performance.now();
+        tbMedia.anchorTs = tbNowMs();
     }
     tbMedia.data = d;
     if (Date.now() > tbMedia.volLockUntil && Number.isFinite(Number(d.volume))) {
@@ -611,20 +645,52 @@ function applyTbMediaData(d) {
     syncTbLyricTimer();
 }
 
+let tbPlayerCloseTimer = null;
+function removeDomNodeSafe(node, parent) {
+    if (!node) return;
+    if (typeof node.remove === "function") {
+        node.remove();
+        return;
+    }
+    if (parent && Array.isArray(parent.children)) {
+        const idx = parent.children.indexOf(node);
+        if (idx >= 0) parent.children.splice(idx, 1);
+    }
+}
+
 function renderTbPlayer() {
     const root = document.getElementById("tb-player");
     if (!root) {
         updateTbPlayerTier();
         return;
     }
-    if (!shouldShowTbPlayer()) {
-        root.style.display = "none";
+    const wantShow = shouldShowTbPlayer();
+    const wasVisible = root.style.display === "inline-flex";
+    if (!wantShow) {
         syncTbLyricTimer();
         updateTbPlayerTier();
+        if (tbPlayerCloseTimer) { clearTimeout(tbPlayerCloseTimer); tbPlayerCloseTimer = null; }
+        root.classList?.remove?.("tb-pl-enter");
+        if (wasVisible && !isTabbarReducedMotion() && typeof setTimeout === "function" && typeof document !== "undefined" && document.documentElement?.dataset?.agyBoot === "ready") {
+            root.setAttribute?.("data-agy-closing", "1");
+            tbPlayerCloseTimer = setTimeout(() => {
+                tbPlayerCloseTimer = null;
+                root.removeAttribute?.("data-agy-closing");
+                root.style.display = "none";
+            }, 160);
+        } else {
+            root.removeAttribute?.("data-agy-closing");
+            root.style.display = "none";
+        }
         return;
     }
+    if (tbPlayerCloseTimer) { clearTimeout(tbPlayerCloseTimer); tbPlayerCloseTimer = null; }
+    root.removeAttribute?.("data-agy-closing");
     ensureTbPlayerMounted();
     root.style.display = "inline-flex";
+    if (!wasVisible && !isTabbarReducedMotion() && typeof document !== "undefined" && document.documentElement?.dataset?.agyBoot === "ready") {
+        triggerTbSwap(root, "tb-pl-enter");
+    }
     const ru = themeState.lang !== "en";
     const d = tbMedia.data || {};
     const hasTrack = Boolean(d.title);
@@ -636,7 +702,11 @@ function renderTbPlayer() {
     const imgEl = document.getElementById("tb-pl-img");
     if (imgEl) {
         if (hasTrack && tbMedia.coverUrl) {
-            if (imgEl.src !== tbMedia.coverUrl) imgEl.src = tbMedia.coverUrl;
+            const covChanged = imgEl.src !== tbMedia.coverUrl;
+            if (covChanged) {
+                imgEl.src = tbMedia.coverUrl;
+                triggerTbSwap(imgEl, "tb-media-swap");
+            }
             imgEl.style.display = "block";
         } else {
             imgEl.removeAttribute("src");
@@ -763,10 +833,70 @@ function syncActiveTabHighlight() {
     renderTbPlayer();
 }
 
+const _seenTabIds = new Set();
+const _tabElsById = new Map();
+const _tabExitTimers = new Map();
+let _hintEl = null;
+let _addBtnEl = null;
+let _hasCompletedInitialTabRender = false;
+
+function scheduleTabExitRemoval(id, tabEl, tabsEl) {
+    if (!tabEl) return;
+    const prevTid = _tabExitTimers.get(id);
+    if (prevTid) { clearTimeout(prevTid); _tabExitTimers.delete(id); }
+    _tabElsById.delete(id);
+    if (isTabbarReducedMotion() || typeof setTimeout !== "function" || (typeof document !== "undefined" && document.documentElement?.dataset?.agyBoot !== "ready")) {
+        removeDomNodeSafe(tabEl, tabsEl);
+        return;
+    }
+    tabEl.classList?.remove?.("active", "agy-tab-enter");
+    tabEl.classList?.add?.("agy-tab-exit");
+    tabEl.setAttribute?.("aria-hidden", "true");
+    const done = () => {
+        const cur = _tabExitTimers.get(id);
+        if (cur) clearTimeout(cur);
+        _tabExitTimers.delete(id);
+        if (!_tabElsById.has(id)) {
+            removeDomNodeSafe(tabEl, tabsEl);
+        }
+    };
+    const tid = setTimeout(done, 155);
+    _tabExitTimers.set(id, tid);
+}
+
+function reconcileTabChildren(tabsEl, desiredNodes) {
+    if (!tabsEl) return;
+    if (typeof tabsEl.insertBefore !== "function") {
+        // Fallback for lightweight VM DOM stubs without insertBefore: preserve closing tabs at end
+        const exiting = [];
+        if (Array.isArray(tabsEl.children)) {
+            for (const c of tabsEl.children) {
+                if (c && c.classList && c.classList.contains("agy-tab-exit")) exiting.push(c);
+            }
+        }
+        if (typeof tabsEl.replaceChildren === "function") tabsEl.replaceChildren(...desiredNodes, ...exiting);
+        else tabsEl.children = [...desiredNodes, ...exiting];
+        return;
+    }
+    let anchor = tabsEl.firstElementChild || null;
+    for (let i = 0; i < desiredNodes.length; i++) {
+        const want = desiredNodes[i];
+        while (anchor && anchor.classList && anchor.classList.contains("agy-tab-exit")) {
+            anchor = anchor.nextElementSibling;
+        }
+        if (anchor === want) {
+            anchor = anchor.nextElementSibling;
+            continue;
+        }
+        tabsEl.insertBefore(want, anchor);
+    }
+}
+
 function render() {
     hideTbCustomTip();
     const nextStructSig = computeTabbarStructureSig(snapshot);
     const tabsEl = document.getElementById("tabs");
+    const barEl = document.getElementById("bar");
     if (lastTabbarStructureSig === nextStructSig && tabsEl && tabsEl.children && tabsEl.children.length > 0) {
         syncActiveTabHighlight();
         return;
@@ -783,17 +913,69 @@ function render() {
 
     const accById = new Map((snapshot.accounts || []).map((a) => [a.id, a]));
     const openIds = (snapshot.openTabOrder || []).filter((id) => accById.has(id));
-    tabsEl.innerHTML = "";
+    const tabCountStr = String(Math.max(1, Math.min(6, openIds.length)));
+    if (barEl && barEl.style && typeof barEl.style.setProperty === "function") {
+        barEl.style.setProperty("--agy-tab-count", tabCountStr);
+    }
+    if (tabsEl && tabsEl.style && typeof tabsEl.style.setProperty === "function") {
+        tabsEl.style.setProperty("--agy-tab-count", tabCountStr);
+    }
 
     if (openIds.length === 0) {
-        const hint = document.createElement("span");
-        hint.className = "hint";
-        hint.textContent = ru ? "Выберите аккаунт на экране ниже" : "Select an account below to open a tab";
-        tabsEl.appendChild(hint);
+        for (const [prevId, prevNode] of [..._tabElsById.entries()]) {
+            scheduleTabExitRemoval(prevId, prevNode, tabsEl);
+        }
+        if (_addBtnEl) {
+            removeDomNodeSafe(_addBtnEl, tabsEl);
+            _addBtnEl = null;
+        }
+        _seenTabIds.clear();
+        if (!_hintEl) {
+            _hintEl = document.createElement("span");
+            _hintEl.className = "hint";
+        }
+        _hintEl.textContent = ru ? "Выберите аккаунт на экране ниже" : "Select an account below to open a tab";
+        reconcileTabChildren(tabsEl, [_hintEl]);
         renderTbPlayer();
         return;
     }
 
+    if (_hintEl) {
+        removeDomNodeSafe(_hintEl, tabsEl);
+        _hintEl = null;
+    }
+
+    // Batch FLIP layout reads before mutating order/DOM
+    const reduced = isTabbarReducedMotion();
+    const canFlip = !reduced && _hasCompletedInitialTabRender && typeof tabsEl?.children?.[0]?.getBoundingClientRect === "function";
+    const prevLeftById = new Map();
+    if (canFlip) {
+        for (const [eid, eNode] of _tabElsById.entries()) {
+            if (eNode && eNode.isConnected !== false) {
+                try {
+                    const r = eNode.getBoundingClientRect();
+                    if (r && Number.isFinite(r.left)) prevLeftById.set(eid, r.left);
+                } catch {}
+            }
+        }
+    }
+
+    const nextOpenSet = new Set(openIds);
+    for (const prevId of [..._seenTabIds]) {
+        if (!nextOpenSet.has(prevId)) _seenTabIds.delete(prevId);
+    }
+    for (const [prevId, prevNode] of [..._tabElsById.entries()]) {
+        if (!nextOpenSet.has(prevId)) {
+            scheduleTabExitRemoval(prevId, prevNode, tabsEl);
+        }
+    }
+
+    const isRevealedOrAsyncTabs = _hasCompletedInitialTabRender || (typeof document !== "undefined" && document.documentElement?.dataset?.agyBoot === "ready");
+    const animateDynamicNewTabs = isRevealedOrAsyncTabs && !reduced;
+    const orderedNodes = [];
+    const newlyEnteredTabs = [];
+
+    let tabIdx = 0;
     for (const id of openIds) {
         const acc = accById.get(id);
         const isActive = snapshot.viewMode === "tab" && snapshot.activeId === id;
@@ -801,10 +983,66 @@ function render() {
         const title = getAccountTitle(acc, ru);
         const subEmail = acc.email && acc.email !== title ? acc.email : "";
         const showActiveStatus = st.key === "working" || st.key === "waiting" || st.key === "starting" || st.key === "error";
+        const isNewlyAddedTab = animateDynamicNewTabs && !_seenTabIds.has(id);
+        _seenTabIds.add(id);
 
-        const tab = document.createElement("div");
-        tab.className = "tab" + (isActive ? " active" : "");
+        if (_tabExitTimers.has(id)) {
+            clearTimeout(_tabExitTimers.get(id));
+            _tabExitTimers.delete(id);
+        }
+
+        let tab = _tabElsById.get(id);
+        let refs = tab && tab.__agyRefs;
+        if (!tab) {
+            tab = document.createElement("div");
+            const av = document.createElement("div");
+            av.className = "tab-av";
+            const dot = document.createElement("span");
+            dot.className = "tab-status-dot";
+            const meta = document.createElement("div");
+            meta.className = "tab-meta";
+            const nameRow = document.createElement("div");
+            nameRow.className = "tab-name-row";
+            const nameEl = document.createElement("span");
+            nameRow.appendChild(nameEl);
+            const subEl = document.createElement("div");
+            subEl.className = "tab-sub";
+            meta.append(nameRow, subEl);
+            const closeBtn = document.createElement("button");
+            closeBtn.className = "tab-close";
+            closeBtn.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+            closeBtn.onclick = (e) => {
+                e.stopPropagation();
+                apiFetch("/tabs/close", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ id }),
+                }).catch(() => {});
+            };
+            tab.onclick = () => {
+                apiFetch("/tabs/open", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ id }),
+                }).catch(() => {});
+            };
+            tab.append(av, dot, meta, closeBtn);
+            refs = { av, dot, meta, nameEl, subEl, closeBtn, avSig: "", metaSig: "" };
+            tab.__agyRefs = refs;
+            _tabElsById.set(id, tab);
+        }
+
+        tab.removeAttribute?.("aria-hidden");
+        tab.className = "tab" + (isActive ? " active" : "") + (isNewlyAddedTab ? " agy-tab-enter" : "");
+        if (isNewlyAddedTab) {
+            newlyEnteredTabs.push(tab);
+        }
+        if (tab.style && typeof tab.style.setProperty === "function") {
+            tab.style.setProperty("--agy-stagger", String(Math.min(6, tabIdx)));
+        }
+        tabIdx++;
         if (tab.dataset) tab.dataset.accId = id;
+
         const isEmailTitle = title.includes("@");
         const isPrivTitle = isAccountTitlePrivate(acc, title);
         const dispTitle = formatPrivacyValue(title, isEmailTitle, isPrivTitle);
@@ -813,59 +1051,87 @@ function render() {
             ? (acc.id === "default" ? (ru ? "Основной аккаунт" : "Primary account") : (ru ? "Аккаунт" : "Account"))
             : getSafePrivacyTip(title);
         setTbTip(tab, safeTipTitle + (!themeState.privacyMode && acc.email ? " (" + acc.email + ")" : "") + (showActiveStatus ? (" — " + st.label) : ""));
+        setTbTip(refs.closeBtn, ru ? "Закрыть вкладку" : "Close tab");
 
-        const av = document.createElement("div");
-        av.className = "tab-av";
-        mountShellAvatar(av, acc);
+        const avSig = [
+            acc.avatar || "", acc.avatarKey || "", title,
+            themeState.privacyMode ? 1 : 0, themeState.privacyHideStyle || "",
+        ].join("|");
+        if (refs.avSig !== avSig) {
+            refs.avSig = avSig;
+            mountShellAvatar(refs.av, acc);
+        }
 
-        const dot = document.createElement("span");
-        dot.className = "tab-status-dot";
-        if (st && st.color) dot.style.background = st.color;
-
-        const meta = document.createElement("div");
-        meta.className = "tab-meta";
-        meta.innerHTML =
-            '<div class="tab-name-row">' +
-                '<span class="tab-name' + (title.includes("@") ? ' tab-email' : (isPrivTitle ? ' tab-private' : '')) + '">' + esc(dispTitle) + '</span>' +
-            '</div>' +
-            '<div class="tab-sub">' +
+        if (st && st.color && refs.dot.style.background !== st.color) {
+            refs.dot.style.background = st.color;
+        }
+        const metaSig = [dispTitle, isEmailTitle ? 1 : 0, isPrivTitle ? 1 : 0, showActiveStatus ? 1 : 0, st.color || "", st.label || "", dispSubEmail, subEmail ? 1 : 0].join("|");
+        if (refs.metaSig !== metaSig) {
+            refs.metaSig = metaSig;
+            refs.nameEl.className = "tab-name" + (isEmailTitle ? " tab-email" : (isPrivTitle ? " tab-private" : ""));
+            if (refs.nameEl.textContent !== dispTitle) refs.nameEl.textContent = dispTitle;
+            refs.subEl.innerHTML =
                 (showActiveStatus ? ('<span class="st-text" style="color:' + st.color + ';">' + esc(st.label) + '</span>' + (subEmail ? '<span>·</span>' : '')) : '') +
-                (subEmail ? '<span class="tab-email" style="overflow:hidden;text-overflow:ellipsis;">' + esc(dispSubEmail) + '</span>' : (!showActiveStatus ? '<span>' + esc(st.label) + '</span>' : '')) +
-            '</div>';
+                (subEmail ? '<span class="tab-email" style="overflow:hidden;text-overflow:ellipsis;">' + esc(dispSubEmail) + '</span>' : (!showActiveStatus ? '<span>' + esc(st.label) + '</span>' : ''));
+        }
 
-        const closeBtn = document.createElement("button");
-        closeBtn.className = "tab-close";
-        setTbTip(closeBtn, ru ? "Закрыть вкладку" : "Close tab");
-        closeBtn.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-        closeBtn.onclick = (e) => {
-            e.stopPropagation();
-            apiFetch("/tabs/close", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ id }),
-            }).catch(() => {});
-        };
-
-        tab.onclick = () => {
-            apiFetch("/tabs/open", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ id }),
-            }).catch(() => {});
-        };
-
-        tab.append(av, dot, meta, closeBtn);
-        tabsEl.appendChild(tab);
+        orderedNodes.push(tab);
     }
 
-    const addBtn = document.createElement("button");
-    addBtn.className = "tab-add-btn";
-    setTbTip(addBtn, ru ? "Открыть или добавить аккаунт" : "Open or add account");
-    addBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
-    addBtn.onclick = () => {
-        apiFetch("/tabs/show-picker", { method: "POST" }).catch(() => {});
-    };
-    tabsEl.appendChild(addBtn);
+    if (!_addBtnEl) {
+        _addBtnEl = document.createElement("button");
+        _addBtnEl.className = "tab-add-btn";
+        _addBtnEl.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
+        _addBtnEl.onclick = () => {
+            apiFetch("/tabs/show-picker", { method: "POST" }).catch(() => {});
+        };
+    }
+    setTbTip(_addBtnEl, ru ? "Открыть или добавить аккаунт" : "Open or add account");
+    orderedNodes.push(_addBtnEl);
+
+    reconcileTabChildren(tabsEl, orderedNodes);
+
+    if (newlyEnteredTabs.length && typeof setTimeout === "function") {
+        setTimeout(() => {
+            for (const nt of newlyEnteredTabs) nt.classList?.remove?.("agy-tab-enter");
+        }, 320);
+    }
+
+    // Batch FLIP layout transition for existing tabs that shifted horizontally
+    if (canFlip && prevLeftById.size > 0 && typeof requestAnimationFrame === "function") {
+        const shifted = [];
+        for (const [fid, fNode] of _tabElsById.entries()) {
+            if (!prevLeftById.has(fid) || fNode.classList.contains("agy-tab-enter")) continue;
+            try {
+                const nextR = fNode.getBoundingClientRect();
+                const dx = Math.round((prevLeftById.get(fid) || 0) - (nextR?.left || 0));
+                if (Math.abs(dx) >= 2 && Math.abs(dx) <= 640) {
+                    shifted.push({ el: fNode, dx });
+                }
+            } catch {}
+        }
+        if (shifted.length) {
+            for (const item of shifted) {
+                item.el.style.transition = "none";
+                item.el.style.transform = `translate3d(${item.dx}px, 0, 0)`;
+            }
+            requestAnimationFrame(() => {
+                for (const item of shifted) {
+                    item.el.style.transition = "transform 160ms cubic-bezier(0.16, 1, 0.3, 1)";
+                    item.el.style.transform = "";
+                }
+                if (typeof setTimeout === "function") {
+                    setTimeout(() => {
+                        for (const item of shifted) {
+                            item.el.style.transition = "";
+                        }
+                    }, 180);
+                }
+            });
+        }
+    }
+
+    _hasCompletedInitialTabRender = true;
     renderTbPlayer();
 }
 
@@ -889,6 +1155,12 @@ window.__agyTabbarApi = {
     updateTbDesiredTextWidth,
     updateTbPlayerTier,
     setTbTextSafe,
+    getBootState: () => ({
+        phase: tabbarBoot.phase,
+        uiReadySent: tabbarBoot.uiReadySent,
+        reason: tabbarBoot.reason,
+        bootAttr: (typeof document !== "undefined" && document.documentElement?.getAttribute?.("data-agy-boot")) || "",
+    }),
     getState: () => ({
         prefs: Object.assign({}, tbPlayerPrefs),
         desiredTextW: tbMedia.desiredTextW,
@@ -896,18 +1168,159 @@ window.__agyTabbarApi = {
     }),
 };
 
+const TABBAR_HOST_REVEAL_FALLBACK_MS = 550;
+const TABBAR_REVEAL_DURATION_MS = 620;
+const tabbarBoot = {
+    phase: "pending",
+    uiReadySent: false,
+    hostRevealReceived: false,
+    hasRevealedOnce: false,
+    reason: "",
+    hostRevealTimer: null,
+    revealFrameTimer: null,
+    revealTimer: null,
+    disposed: false,
+};
+function isTabbarReducedMotion() {
+    if (themeState.reduceMotion) return true;
+    if (typeof document !== "undefined" && document.documentElement?.dataset?.agyReduceMotion === "1") return true;
+    try {
+        if (typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            return true;
+        }
+    } catch {}
+    return false;
+}
+function scheduleTabbarRevealFrame(fn) {
+    if (tabbarBoot.disposed) return;
+    let ran = false;
+    const run = () => {
+        if (ran || tabbarBoot.disposed) return;
+        ran = true;
+        if (tabbarBoot.revealFrameTimer) { clearTimeout(tabbarBoot.revealFrameTimer); tabbarBoot.revealFrameTimer = null; }
+        fn();
+    };
+    if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+            if (tabbarBoot.disposed) return;
+            requestAnimationFrame(run);
+        });
+        if (typeof setTimeout === "function") {
+            tabbarBoot.revealFrameTimer = setTimeout(run, 64);
+        }
+    } else {
+        run();
+    }
+}
+function startTabbarRevealAnimation(reason = "host-reveal", opts = {}) {
+    if (tabbarBoot.disposed || (tabbarBoot.hasRevealedOnce && !(opts && opts.replay))) return;
+    if (tabbarBoot.hostRevealTimer) { clearTimeout(tabbarBoot.hostRevealTimer); tabbarBoot.hostRevealTimer = null; }
+    if (tabbarBoot.revealTimer) { clearTimeout(tabbarBoot.revealTimer); tabbarBoot.revealTimer = null; }
+    syncBarHeight();
+    tabbarBoot.hasRevealedOnce = true;
+    tabbarBoot.reason = reason;
+    const docEl = typeof document !== "undefined" ? document.documentElement : null;
+    if (isTabbarReducedMotion()) {
+        tabbarBoot.phase = "ready";
+        if (docEl) docEl.setAttribute?.("data-agy-boot", "ready");
+        return;
+    }
+    const enterRevealing = () => {
+        if (tabbarBoot.disposed) return;
+        tabbarBoot.phase = "revealing";
+        if (docEl) docEl.setAttribute?.("data-agy-boot", "revealing");
+        if (typeof setTimeout === "function") {
+            tabbarBoot.revealTimer = setTimeout(() => {
+                tabbarBoot.revealTimer = null;
+                if (tabbarBoot.disposed) return;
+                tabbarBoot.phase = "ready";
+                if (docEl) docEl.setAttribute?.("data-agy-boot", "ready");
+            }, TABBAR_REVEAL_DURATION_MS);
+        } else {
+            tabbarBoot.phase = "ready";
+            if (docEl) docEl.setAttribute?.("data-agy-boot", "ready");
+        }
+    };
+    if (opts && opts.immediateFrame) enterRevealing();
+    else scheduleTabbarRevealFrame(enterRevealing);
+}
+function revealTabbarNow(reason = "boot") {
+    if (tabbarBoot.disposed) return;
+    syncBarHeight();
+    if (!tabbarBoot.uiReadySent) {
+        tabbarBoot.uiReadySent = true;
+        try {
+            window.dispatchEvent(new CustomEvent("agy-ui-ready", { detail: { view: "tabbar", reason } }));
+        } catch {}
+        if (typeof apiFetch === "function") {
+            apiFetch("/ui/ready", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ view: "tabbar", reason }),
+            }).catch(() => {});
+        }
+    }
+    if (tabbarBoot.hasRevealedOnce) return;
+    tabbarBoot.reason = reason;
+    if (isTabbarReducedMotion()) {
+        startTabbarRevealAnimation(reason, { immediateFrame: true });
+        return;
+    }
+    if (tabbarBoot.hostRevealReceived) {
+        startTabbarRevealAnimation(reason);
+        return;
+    }
+    const docEl = typeof document !== "undefined" ? document.documentElement : null;
+    tabbarBoot.phase = "pending";
+    if (docEl) docEl.setAttribute?.("data-agy-boot", "pending");
+    if (typeof setTimeout === "function") {
+        if (tabbarBoot.hostRevealTimer) clearTimeout(tabbarBoot.hostRevealTimer);
+        tabbarBoot.hostRevealTimer = setTimeout(() => {
+            tabbarBoot.hostRevealTimer = null;
+            if (!tabbarBoot.hasRevealedOnce && !tabbarBoot.disposed) {
+                startTabbarRevealAnimation(reason + ":host-fallback", { immediateFrame: true });
+            }
+        }, TABBAR_HOST_REVEAL_FALLBACK_MS);
+    } else {
+        startTabbarRevealAnimation(reason, { immediateFrame: true });
+    }
+}
+window.addEventListener("agy-reveal", (e) => {
+    const det = e && e.detail ? e.detail : {};
+    tabbarBoot.hostRevealReceived = true;
+    if (tabbarBoot.hostRevealTimer) { clearTimeout(tabbarBoot.hostRevealTimer); tabbarBoot.hostRevealTimer = null; }
+    // Never reset an already-revealed TabBar back to data-agy-boot="pending" (prevents 67ms blank flash + staggered replay on splash dismiss)
+    if (tabbarBoot.hasRevealedOnce) return;
+    if (tabbarBoot.uiReadySent) {
+        startTabbarRevealAnimation(det.reason || "host-reveal");
+    }
+});
+
 const INITIAL_CONFIG = __boot.initialConfig || {};
 const INITIAL_EXTRAS = __boot.initialExtras || {};
 const INITIAL_ACCOUNTS = __boot.initialAccounts || {};
+const INITIAL_FONTS = Array.isArray(__boot.initialFonts) ? __boot.initialFonts : [];
+const INITIAL_MEDIA = __boot.initialMedia && typeof __boot.initialMedia === "object" ? __boot.initialMedia : null;
+if (INITIAL_FONTS.length && typeof registerShellCustomFonts === "function") {
+    registerShellCustomFonts(INITIAL_FONTS);
+}
 hydrateTheme(INITIAL_CONFIG, INITIAL_EXTRAS);
 hydrateTbPlayerPrefs(INITIAL_EXTRAS);
+// Pre-seed lastReportedHeight from initial fontSizePx so cold boot never sends a redundant POST /tabs/bar-height reflow
+{
+    const initF = Math.max(12, Math.min(18, Math.round(Number(themeState.fontSizePx) || 14)));
+    lastReportedHeight = Math.max(34, Math.min(56, Math.round(40 * (initF / 14))));
+}
 updateTbDesiredTextWidth();
 applySharedThemeVars();
 if (INITIAL_ACCOUNTS && Array.isArray(INITIAL_ACCOUNTS.accounts)) snapshot = INITIAL_ACCOUNTS;
 let lastConfigSig = computeShellConfigSig();
 let lastAccountsSig = computeAccountsSnapSig(snapshot);
 render();
-syncBarHeight();
+if (MEDIA_ENABLED && INITIAL_MEDIA && (INITIAL_MEDIA.title || INITIAL_MEDIA.status)) {
+    applyTbMediaData(INITIAL_MEDIA);
+}
+revealTabbarNow("boot");
 
 function refreshAll() {
     Promise.all([
@@ -945,7 +1358,16 @@ function refreshAll() {
     });
 }
 
-refreshAll();
+let tabbarDeferredRefreshTimer = null;
+const hasSyncTabbarBootstrap = Boolean(INITIAL_ACCOUNTS && Array.isArray(INITIAL_ACCOUNTS.accounts) && INITIAL_ACCOUNTS.accounts.length > 0);
+if (hasSyncTabbarBootstrap && typeof setTimeout === "function") {
+    tabbarDeferredRefreshTimer = setTimeout(() => {
+        tabbarDeferredRefreshTimer = null;
+        if (!tabbarBoot.disposed) refreshAll();
+    }, 1200);
+} else {
+    refreshAll();
+}
 
 try {
     const es = new EventSource(withToken(BASE_URL + "/events"));
@@ -1034,10 +1456,32 @@ try {
     }
     document.addEventListener("visibilitychange", syncTbLyricTimer);
     window.addEventListener("resize", () => syncBarHeight());
+    let _tbParallaxLastTs = 0;
+    window.addEventListener("pointermove", (e) => {
+        if (!e || document.hidden || typeof apiFetch !== "function") return;
+        const now = Date.now();
+        if (now - _tbParallaxLastTs < 34) return;
+        _tbParallaxLastTs = now;
+        const w = Math.max(1, Number(window.innerWidth) || 1280);
+        const nx = Math.max(-1, Math.min(1, ((Number(e.clientX) || 0) / w - 0.5) * 2));
+        apiFetch("/tabs/parallax", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ nx, ny: -1 }),
+        }).catch(() => {});
+    }, { passive: true });
     try {
         navigator.windowControlsOverlay?.addEventListener?.("geometrychange", () => syncBarHeight());
     } catch {}
     window.addEventListener("pagehide", () => {
+        tabbarBoot.disposed = true;
+        if (tabbarDeferredRefreshTimer) { clearTimeout(tabbarDeferredRefreshTimer); tabbarDeferredRefreshTimer = null; }
+        for (const k of ["hostRevealTimer", "revealFrameTimer", "revealTimer"]) {
+            if (tabbarBoot[k]) { clearTimeout(tabbarBoot[k]); tabbarBoot[k] = null; }
+        }
+        if (tbPlayerCloseTimer) { clearTimeout(tbPlayerCloseTimer); tbPlayerCloseTimer = null; }
+        for (const tid of _tabExitTimers.values()) clearTimeout(tid);
+        _tabExitTimers.clear();
         if (tbMedia.lyricTimer) { clearInterval(tbMedia.lyricTimer); tbMedia.lyricTimer = null; }
         clearTimeout(tbMedia.volTimer);
         clearTimeout(tbMedia.volHoverTimer);

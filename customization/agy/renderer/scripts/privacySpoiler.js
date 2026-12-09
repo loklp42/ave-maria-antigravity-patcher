@@ -25,17 +25,57 @@ function setLivePrivacyDisplayName(name) {
     livePrivacyDisplayName = String(name || "").trim();
 }
 
+const PRIVACY_SAFE_STOPWORDS = new Set([
+    "primary", "account", "primary account", "основной", "аккаунт", "основной аккаунт",
+    "new", "profile", "new profile", "новый", "профиль", "новый профиль",
+    "google", "business", "default", "user", "admin", "guest", "local", "work", "personal",
+    "workspace", "antigravity", "gemini", "claude", "opus", "sonnet", "flash", "model",
+    "agent", "chat", "code", "file", "files", "open", "edit", "view", "save", "help",
+    "info", "mail", "gmail", "outlook", "yahoo", "proton", "icloud", "dev", "pro", "ultra",
+    "plus", "free", "vip", "test", "the", "and", "for", "with", "from", "into", "this",
+    "that", "your", "app", "api", "web", "everyone", "everybody", "there", "all", "team",
+    "world", "assistant", "все", "всем", "мир", "back", "morning", "afternoon", "evening", "night",
+    "in", "as", "at", "on", "to", "of", "is", "are", "was", "were", "by", "be", "or", "an", "signed", "logged",
+    "what", "where", "when", "why", "who", "how", "can", "could", "would", "should", "let", "lets", "let's",
+    "ready", "build", "work", "thanks", "thank", "please", "pick", "start", "get", "started", "setup",
+    "continue", "done", "more", "today", "now", "here",
+]);
+const PRIVACY_GREETING_NAME_RE = /(?:^|[.!?\n]\s*)(?:Good\s+(?:morning|afternoon|evening|night)|Welcome\s+back|Welcome(?!\s+(?:to|back)\b)|Hello|Hi|Hey|Ready\s+to\s+work|Доброе\s+утро|Добрый\s+(?:день|вечер)|Доброй\s+ночи|С\s+возвращением|Добро\s+пожаловать(?!\s+в\b)|Привет|Готов\s+к\s+работе)\s*,?\s+([^\s,!?.:;()[\]{}]+(?:\s+[^\s,!?.:;()[\]{}]+){0,2})(?=[,!?.:;]|$)/giu;
+const PRIVACY_GREETING_PREFIX_END_RE = /^\s*(?:Good\s+(?:morning|afternoon|evening|night)|Welcome\s+back|Welcome(?!\s+(?:to|back)\b)|Hello|Hi|Hey|Ready\s+to\s+work|Доброе\s+утро|Добрый\s+(?:день|вечер)|Доброй\s+ночи|С\s+возвращением|Добро\s+пожаловать(?!\s+в\b)|Привет|Готов\s+к\s+работе)\s*,?\s*$/iu;
+const PRIVACY_INLINE_TAGS = new Set(["SPAN", "STRONG", "B", "EM", "I", "SMALL", "A", "MARK"]);
+
 function getKnownAccountNames() {
     const out = [];
     const seen = new Set();
-    const pushName = (raw) => {
+    const pushToken = (raw, minLen = 3) => {
         const s = String(raw || "").trim();
-        if (s.length < 3 || s.length > 80) return;
+        if (s.length < minLen || s.length > 80) return;
+        if (!/\p{L}/u.test(s)) return;
         const low = s.toLowerCase();
-        if (low === "primary account" || low === "основной аккаунт" || low === "new profile" || low === "новый профиль") return;
+        if (PRIVACY_SAFE_STOPWORDS.has(low)) return;
         if (!seen.has(low)) {
             seen.add(low);
             out.push(s);
+        }
+    };
+    const pushName = (raw) => {
+        const s = String(raw || "").trim();
+        if (!s) return;
+        pushToken(s, 3);
+        const words = s.split(/[\s,;|/()[\]]+/);
+        for (let i = 0; i < words.length; i++) {
+            pushToken(words[i], 3);
+        }
+    };
+    const pushEmailTokens = (rawEmail) => {
+        const em = String(rawEmail || "").trim();
+        const at = em.indexOf("@");
+        if (at <= 0) return;
+        const local = em.slice(0, at);
+        pushToken(local, 3);
+        const parts = local.split(/[._+-]+/);
+        for (let i = 0; i < parts.length; i++) {
+            pushToken(parts[i], 3);
         }
     };
     if (livePrivacyDisplayName) pushName(livePrivacyDisplayName);
@@ -44,6 +84,10 @@ function getKnownAccountNames() {
             const a = accountsList[i];
             if (a && a.displayName) pushName(a.displayName);
             if (a && a.customLabel) pushName(a.customLabel);
+            if (a && a.name) pushName(a.name);
+            if (a && a.label) pushName(a.label);
+            if (a && a.winUser && !/^agy_/i.test(String(a.winUser))) pushName(a.winUser);
+            if (a && a.email) pushEmailTokens(a.email);
         }
     }
     return out;
@@ -140,6 +184,22 @@ function findSensitiveRanges(rawText, hidePaths = true) {
     }
     const nre = getNameRegex();
     if (nre) collect(nre, "name");
+    if (str.length <= 240) {
+        PRIVACY_GREETING_NAME_RE.lastIndex = 0;
+        let gm;
+        while ((gm = PRIVACY_GREETING_NAME_RE.exec(str))) {
+            const rawName = String(gm[1] || "").trim();
+            const words = rawName.split(/\s+/).filter(Boolean);
+            const hasStopWord = words.some((w) => PRIVACY_SAFE_STOPWORDS.has(w.toLowerCase()));
+            if (rawName.length >= 2 && /\p{L}/u.test(rawName) && !PRIVACY_SAFE_STOPWORDS.has(rawName.toLowerCase()) && !hasStopWord) {
+                const relIdx = gm[0].lastIndexOf(gm[1]);
+                if (relIdx >= 0) {
+                    const start = gm.index + relIdx;
+                    found.push({ start, end: start + gm[1].length, kind: "name" });
+                }
+            }
+        }
+    }
     if (found.length < 2) return found;
     found.sort((a, b) => a.start - b.start || b.end - a.end);
     const merged = [found[0]];
@@ -155,10 +215,9 @@ function findSensitiveRanges(rawText, hidePaths = true) {
     return merged;
 }
 
-function maskSensitiveText(rawText, hidePaths = true) {
+function maskTextByRanges(rawText, ranges) {
     const s = String(rawText || "");
-    const ranges = findSensitiveRanges(s, hidePaths);
-    if (!ranges.length) return s;
+    if (!Array.isArray(ranges) || !ranges.length) return s;
     let out = "";
     let pos = 0;
     for (let i = 0; i < ranges.length; i++) {
@@ -169,6 +228,12 @@ function maskSensitiveText(rawText, hidePaths = true) {
         pos = r.end;
     }
     return out + s.slice(pos);
+}
+
+function maskSensitiveText(rawText, hidePaths = true) {
+    const s = String(rawText || "");
+    const ranges = findSensitiveRanges(s, hidePaths);
+    return maskTextByRanges(s, ranges);
 }
 
 function textHasSensitiveInfo(str, hidePaths = true) {
@@ -305,6 +370,44 @@ function pruneDisconnectedTrackedText() {
     }
 }
 
+function findLeadingGreetingNameRange(val, node, parentEl) {
+    if (!val || val.length > 180 || !parentEl) return null;
+    const leadM = /^\s*([A-Za-zА-Яа-яЁё0-9._'-]+(?:\s+[A-Za-zА-Яа-яЁё0-9._'-]+){0,2})(?=[,!?.:;]|\s*$)/u.exec(val);
+    if (!leadM) return null;
+    const candidate = leadM[1].trim();
+    const words = candidate.split(/\s+/).filter(Boolean);
+    const hasStop = words.some((w) => PRIVACY_SAFE_STOPWORDS.has(w.toLowerCase()));
+    if (
+        candidate.length < 2 ||
+        candidate.length > 60 ||
+        !/\p{L}/u.test(candidate) ||
+        PRIVACY_SAFE_STOPWORDS.has(candidate.toLowerCase()) ||
+        hasStop
+    ) {
+        return null;
+    }
+    const skipBack = (start) => {
+        let cur = start;
+        while (cur) {
+            if (cur.nodeType === 8) { cur = cur.previousSibling; continue; }
+            if (cur.nodeType === 3 && !String(cur.nodeValue || "").trim()) { cur = cur.previousSibling; continue; }
+            return cur;
+        }
+        return null;
+    };
+    let prevSib = skipBack(node ? node.previousSibling : null);
+    if (!prevSib && (PRIVACY_INLINE_TAGS.has(parentEl.tagName) || (parentEl.parentElement && parentEl.parentElement.childNodes && parentEl.parentElement.childNodes.length <= 8))) {
+        prevSib = skipBack(parentEl.previousSibling);
+    }
+    const prevTxt = (prevSib && !(prevSib.nodeType === 1 && prevSib.getAttribute && prevSib.getAttribute("data-agy-spoiler-wrap") === "1"))
+        ? String(prevSib.nodeType === 3 ? prevSib.nodeValue : prevSib.textContent)
+        : "";
+    if (!prevTxt || !PRIVACY_GREETING_PREFIX_END_RE.test(prevTxt)) return null;
+    const start = val.indexOf(candidate);
+    if (start < 0) return null;
+    return { start, end: start + candidate.length, kind: "name" };
+}
+
 function applyTextNodePrivacy(textNode, priv) {
     if (!textNode || textNode.nodeType !== 3) return;
     const val = textNode.nodeValue;
@@ -316,6 +419,10 @@ function applyTextNodePrivacy(textNode, priv) {
     if (p.getAttribute && p.getAttribute("data-agy-spoiler-wrap") === "1") return;
 
     const ranges = findSensitiveRanges(val, priv.hidePaths);
+    if (!ranges.length) {
+        const gRange = findLeadingGreetingNameRange(val, textNode, p);
+        if (gRange) ranges.push(gRange);
+    }
 
     if (priv.hideStyle === "mask") {
         if (PRIVACY_LAST_MASKED.get(textNode) === val) return;
@@ -326,7 +433,7 @@ function applyTextNodePrivacy(textNode, priv) {
         pruneDisconnectedTrackedText();
         PRIVACY_TEXT_ORIGINALS.set(textNode, val);
         PRIVACY_TRACKED_TEXT.add(textNode);
-        const masked = maskSensitiveText(val, priv.hidePaths);
+        const masked = maskTextByRanges(val, ranges);
         PRIVACY_LAST_MASKED.set(textNode, masked);
         textNode.nodeValue = masked;
         p.removeAttribute("data-agy-spoiler");
@@ -370,8 +477,12 @@ function scanPrivacySpoilers(targetRoot) {
         const hasChildren = Boolean(target.children && target.children.length > 0);
         if (!isDocRoot && !hasChildren && target.childNodes && target.childNodes.length <= 2) {
             if (target.getAttribute && target.getAttribute("data-agy-spoiler") === "1") {
-                if (!textHasSensitiveInfo(target.textContent || "", priv.hidePaths)) {
-                    target.removeAttribute("data-agy-spoiler");
+                const rawTargetTxt = target.textContent || "";
+                const targetIsWrap = target.getAttribute("data-agy-spoiler-wrap") === "1";
+                const stillGreeting = Boolean(findLeadingGreetingNameRange(rawTargetTxt, targetIsWrap ? target : (target.firstChild || target), targetIsWrap ? target.parentElement : target));
+                if (!textHasSensitiveInfo(rawTargetTxt, priv.hidePaths) && !stillGreeting) {
+                    if (targetIsWrap) unwrapSpoilerWrap(target);
+                    else target.removeAttribute("data-agy-spoiler");
                 }
             }
             for (let i = 0; i < target.childNodes.length; i++) {
@@ -390,8 +501,16 @@ function scanPrivacySpoilers(targetRoot) {
                     else ex.removeAttribute("data-agy-spoiler");
                     continue;
                 }
-                if (!findSensitiveRanges(ex.textContent || "", priv.hidePaths).length) {
-                    ex.removeAttribute("data-agy-spoiler");
+                const exTxt = ex.textContent || "";
+                const exIsWrap = ex.getAttribute("data-agy-spoiler-wrap") === "1";
+                if (exIsWrap && priv.hideStyle === "mask") {
+                    unwrapSpoilerWrap(ex);
+                    continue;
+                }
+                const exStillGreeting = Boolean(findLeadingGreetingNameRange(exTxt, exIsWrap ? ex : (ex.firstChild || ex), exIsWrap ? ex.parentElement : ex));
+                if (!findSensitiveRanges(exTxt, priv.hidePaths).length && !exStillGreeting) {
+                    if (exIsWrap) unwrapSpoilerWrap(ex);
+                    else ex.removeAttribute("data-agy-spoiler");
                 }
             }
             const tipNodes = target.querySelectorAll("[title], [aria-label], [data-agy-tip]");
@@ -474,6 +593,99 @@ function syncPrivacyObserverState(enabled) {
         pendingHiddenPrivacyScan = false;
     }
 }
+function textMightHaveSensitiveInfoFast(rawText, hidePaths = true) {
+    const s = String(rawText || "");
+    if (!s || s.length > PRIVACY_MAX_TEXT_LEN) return false;
+    if (s.indexOf("@") !== -1) return true;
+    if (hidePaths) {
+        const low = s.toLowerCase();
+        if (low.includes("users") || low.includes("/home/")) return true;
+    }
+    const names = getKnownAccountNames();
+    if (names.length > 0) {
+        const low = s.toLowerCase();
+        for (let i = 0; i < names.length; i++) {
+            if (low.includes(names[i].toLowerCase())) return true;
+        }
+    }
+    return false;
+}
+
+const pendingDeferredPrivacyNodes = new Set();
+let privacyDeferredRaf = 0;
+function isBootPendingPrivacy() {
+    try {
+        return typeof document !== "undefined" && document.documentElement?.dataset?.agyBoot === "pending";
+    } catch {
+        return false;
+    }
+}
+function drainPendingPrivacyNodes(priv) {
+    if (privacyDeferredRaf && typeof cancelAnimationFrame === "function") {
+        try { cancelAnimationFrame(privacyDeferredRaf); } catch {}
+    }
+    privacyDeferredRaf = 0;
+    if (!priv || !priv.enabled || pendingDeferredPrivacyNodes.size === 0) {
+        pendingDeferredPrivacyNodes.clear();
+        return;
+    }
+    for (const n of pendingDeferredPrivacyNodes) {
+        pendingDeferredPrivacyNodes.delete(n);
+        if (!n || n.isConnected === false) continue;
+        if (n.nodeType === 3) {
+            applyTextNodePrivacy(n, priv);
+        } else if (n.nodeType === 1) {
+            if (isPrivacySkipContext(n)) continue;
+            scrubPrivacyAttrsOnElement(n);
+            const rawTxt = n.textContent || "";
+            if (textMightHaveSensitiveInfoFast(rawTxt, priv.hidePaths)) {
+                scanPrivacySpoilers(n);
+            }
+        }
+    }
+}
+function flushDeferredPrivacyNodes() {
+    privacyDeferredRaf = 0;
+    const priv = getPrivacyPrefs();
+    if (!priv.enabled || !privacyTabVisible || (typeof document !== "undefined" && document.hidden)) {
+        pendingDeferredPrivacyNodes.clear();
+        return;
+    }
+    if (typeof document !== "undefined" && document.documentElement?.dataset?.agyScrolling === "1" && typeof requestAnimationFrame === "function") {
+        if (pendingDeferredPrivacyNodes.size > 0) {
+            privacyDeferredRaf = requestAnimationFrame(flushDeferredPrivacyNodes);
+        }
+        return;
+    }
+    const t0 = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+    for (const n of pendingDeferredPrivacyNodes) {
+        pendingDeferredPrivacyNodes.delete(n);
+        if (!n || n.isConnected === false) continue;
+        if (n.nodeType === 3) {
+            applyTextNodePrivacy(n, priv);
+        } else if (n.nodeType === 1) {
+            if (isPrivacySkipContext(n)) continue;
+            scrubPrivacyAttrsOnElement(n);
+            const rawTxt = n.textContent || "";
+            if (textMightHaveSensitiveInfoFast(rawTxt, priv.hidePaths)) {
+                scanPrivacySpoilers(n);
+            }
+        }
+        const now = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+        if ((now - t0) >= 3.0) break;
+    }
+    if (pendingDeferredPrivacyNodes.size > 0 && typeof requestAnimationFrame === "function") {
+        privacyDeferredRaf = requestAnimationFrame(flushDeferredPrivacyNodes);
+    }
+}
+function queueDeferredPrivacyNode(n) {
+    if (!n) return;
+    pendingDeferredPrivacyNodes.add(n);
+    if (!privacyDeferredRaf && typeof requestAnimationFrame === "function") {
+        privacyDeferredRaf = requestAnimationFrame(flushDeferredPrivacyNodes);
+    }
+}
+
 try {
     const privacyObserver = new MutationObserver((mutations) => {
         const priv = getPrivacyPrefs();
@@ -485,14 +697,45 @@ try {
         for (let mIdx = 0; mIdx < mutations.length; mIdx++) {
             const m = mutations[mIdx];
             const tgtEl = m.target && (m.target.nodeType === 1 ? m.target : m.target.parentElement);
+            let inConvList = false;
             if (tgtEl) {
                 const tid = tgtEl.id || "";
                 if (tid === "agy-wp-shadow-host" || tid === "agy-extras-shadow-host" || tid === "agy-wallpaper-layer") continue;
                 if (isPrivacySkipContext(tgtEl)) continue;
+                inConvList = Boolean(typeof tgtEl.closest === "function" && tgtEl.closest('[data-testid="conversation-list-sidebar"]'));
             }
+            const invalidateSiblingGreeting = (parentNode) => {
+                if (!parentNode || parentNode.nodeType !== 1 || !parentNode.childNodes || parentNode.childNodes.length > 8) return;
+                if (parentNode.id === "agy-wp-shadow-host" || parentNode.id === "agy-extras-shadow-host" || parentNode.id === "agy-wallpaper-layer") return;
+                if (isPrivacySkipContext(parentNode)) return;
+                const pTxt = String(parentNode.textContent || "");
+                if (pTxt.length > 240) return;
+                if (PRIVACY_GREETING_PREFIX_END_RE.test(pTxt) || PRIVACY_GREETING_NAME_RE.test(pTxt)) {
+                    PRIVACY_GREETING_NAME_RE.lastIndex = 0;
+                    for (let c = 0; c < parentNode.childNodes.length; c++) {
+                        const ch = parentNode.childNodes[c];
+                        if (ch.nodeType === 3) PRIVACY_CLEAN.delete(ch);
+                        else if (ch.nodeType === 1 && ch.childNodes) {
+                            for (let k = 0; k < ch.childNodes.length; k++) {
+                                if (ch.childNodes[k].nodeType === 3) PRIVACY_CLEAN.delete(ch.childNodes[k]);
+                            }
+                        }
+                    }
+                    scanPrivacySpoilers(parentNode);
+                }
+            };
             if (m.type === "characterData") {
                 const node = m.target;
-                applyTextNodePrivacy(node, priv);
+                if (inConvList && !isBootPendingPrivacy() && typeof requestAnimationFrame === "function") {
+                    if (textMightHaveSensitiveInfoFast(node?.nodeValue || "", priv.hidePaths)) queueDeferredPrivacyNode(node);
+                } else {
+                    applyTextNodePrivacy(node, priv);
+                    if (tgtEl && tgtEl.parentElement && tgtEl.parentElement.childNodes.length <= 8) {
+                        invalidateSiblingGreeting(tgtEl.parentElement);
+                    } else {
+                        invalidateSiblingGreeting(tgtEl);
+                    }
+                }
             } else if (m.type === "attributes") {
                 scrubPrivacyAttrsOnElement(m.target);
             } else if (m.type === "childList") {
@@ -500,11 +743,21 @@ try {
                 for (let i = 0; i < added.length; i++) {
                     const n = added[i];
                     if (n.nodeType === 3) {
-                        applyTextNodePrivacy(n, priv);
+                        if (inConvList && typeof requestAnimationFrame === "function") {
+                            if (textMightHaveSensitiveInfoFast(n.nodeValue || "", priv.hidePaths)) queueDeferredPrivacyNode(n);
+                        } else {
+                            applyTextNodePrivacy(n, priv);
+                        }
                     } else if (n.nodeType === 1) {
                         if (n.id === "agy-wp-shadow-host" || n.id === "agy-extras-shadow-host" || n.id === "agy-wallpaper-layer") continue;
                         if (n.getAttribute && n.getAttribute("data-agy-spoiler-wrap") === "1") continue;
                         if (isPrivacySkipContext(n)) continue;
+                        // 60fps virtualized chat-list scroll & bulk boot trees: coalesce into rAF budget while letting tiny boot nodes mask inline
+                        const isBulkMount = added.length > 20 || (n.children && n.children.length > 14);
+                        if ((inConvList && !isBootPendingPrivacy() && typeof requestAnimationFrame === "function") || (isBulkMount && typeof requestAnimationFrame === "function")) {
+                            queueDeferredPrivacyNode(n);
+                            continue;
+                        }
                         scrubPrivacyAttrsOnElement(n);
                         if ((!n.children || n.children.length === 0) && n.firstChild && n.firstChild.nodeType === 3 && n.childNodes.length === 1) {
                             applyTextNodePrivacy(n.firstChild, priv);
@@ -518,6 +771,10 @@ try {
                             scanPrivacySpoilers(n);
                         }
                     }
+                }
+                if (!inConvList && tgtEl && added.length > 0) {
+                    if (tgtEl.childNodes && tgtEl.childNodes.length <= 8) invalidateSiblingGreeting(tgtEl);
+                    else if (tgtEl.parentElement && tgtEl.parentElement.childNodes.length <= 8) invalidateSiblingGreeting(tgtEl.parentElement);
                 }
             }
         }
@@ -542,16 +799,24 @@ if (document.readyState === "loading") {
 }
 window.addEventListener("agy-tab-visibility", (e) => {
     privacyTabVisible = e?.detail?.visible !== false;
-    if (privacyTabVisible && !(typeof document !== "undefined" && document.hidden) && pendingHiddenPrivacyScan) {
-        pendingHiddenPrivacyScan = false;
-        if (getPrivacyPrefs().enabled) scanPrivacySpoilers();
+    if (privacyTabVisible && !(typeof document !== "undefined" && document.hidden)) {
+        const priv = getPrivacyPrefs();
+        drainPendingPrivacyNodes(priv);
+        if (pendingHiddenPrivacyScan) {
+            pendingHiddenPrivacyScan = false;
+            if (priv.enabled) scanPrivacySpoilers();
+        }
     }
 });
 if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     document.addEventListener("visibilitychange", () => {
-        if (!document.hidden && privacyTabVisible && pendingHiddenPrivacyScan) {
-            pendingHiddenPrivacyScan = false;
-            if (getPrivacyPrefs().enabled) scanPrivacySpoilers();
+        if (!document.hidden && privacyTabVisible) {
+            const priv = getPrivacyPrefs();
+            drainPendingPrivacyNodes(priv);
+            if (pendingHiddenPrivacyScan) {
+                pendingHiddenPrivacyScan = false;
+                if (priv.enabled) scanPrivacySpoilers();
+            }
         }
     });
 }
@@ -566,4 +831,19 @@ window.addEventListener("agy-privacy-sync", (ev) => {
     updateAccountButtonUi();
     renderAccountsMenu();
 });
-if (typeof bootExtrasRuntime === "function") bootExtrasRuntime();
+    if (typeof window !== "undefined") {
+        window.__agyPrivacy = {
+            refresh(targetRoot) {
+                PRIVACY_CLEAN = new WeakMap();
+                pendingHiddenPrivacyScan = false;
+                const priv = getPrivacyPrefs();
+                drainPendingPrivacyNodes(priv);
+                if (priv.enabled) {
+                    scanPrivacySpoilers(targetRoot);
+                } else {
+                    restorePrivacyAttrs(targetRoot);
+                }
+            },
+        };
+    }
+    if (typeof bootExtrasRuntime === "function") bootExtrasRuntime();

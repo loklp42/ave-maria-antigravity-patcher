@@ -341,6 +341,19 @@ function syncBrowserChrome(docRef = document) {
     syncAttrSet(docRef, "[data-agy-browser-chrome]", "data-agy-browser-chrome", nextChromes);
     syncAttrSet(docRef, "[data-agy-browser-bar]", "data-agy-browser-bar", nextBars);
     syncAttrSet(docRef, "[data-agy-browser-omnibox]", "data-agy-browser-omnibox", nextOmnibox);
+    const reduced = Boolean(docRef.documentElement?.getAttribute?.("data-agy-reduce-motion") === "1");
+    let enteredTabs = 0;
+    for (const [tEl] of nextTabs.entries()) {
+        if (!tEl || typeof tEl.hasAttribute !== "function") continue;
+        if (!tEl.hasAttribute("data-agy-btab-seen")) {
+            tEl.setAttribute("data-agy-btab-seen", "1");
+            if (!reduced && enteredTabs < 4 && typeof setTimeout === "function") {
+                enteredTabs++;
+                tEl.setAttribute("data-agy-btab-enter", "1");
+                setTimeout(() => { try { tEl.removeAttribute("data-agy-btab-enter"); } catch {} }, 175);
+            }
+        }
+    }
     syncAttrSet(docRef, "[data-agy-browser-tab]", "data-agy-browser-tab", nextTabs);
     return nextBars.size;
 }

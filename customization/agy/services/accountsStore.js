@@ -962,7 +962,9 @@ function getAccountsSnapshot(predecoratedAccounts = null) {
     const tm = getTabManager();
     const viewMode = tm && typeof tm.getViewMode === "function" ? tm.getViewMode() : "tab";
     const activeTabId = tm && typeof tm.getActiveAccountId === "function" ? tm.getActiveAccountId() : getActiveProfileId();
-    const openTabOrder = tm && typeof tm.getOpenAccountIds === "function" ? tm.getOpenAccountIds() : [];
+    const openTabOrder = tm && typeof tm.getDisplayTabOrder === "function"
+        ? tm.getDisplayTabOrder()
+        : (tm && typeof tm.getOpenAccountIds === "function" ? tm.getOpenAccountIds() : []);
     const meta = readAccountsMeta();
     return {
         activeId: activeTabId || "",

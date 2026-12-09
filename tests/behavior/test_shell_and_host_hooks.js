@@ -131,8 +131,8 @@ async function run() {
             // 2. agyShellViews transitions
             assert(shellViewsCode.includes("@keyframes agyPulseGlow"), "agyPulseGlow keyframes missing in agyShellViews");
             assert(shellViewsCode.includes(".st-sq.working, .st-sq.ready"), "Status square pulse glow missing");
-            assert(shellViewsCode.includes("transform: translateY(-2px)"), "Card hover lift transition missing");
-            assert(shellViewsCode.includes("width 0.45s cubic-bezier"), "Quota progress fill animation missing");
+            assert(shellViewsCode.includes("transform: translate3d(0, -2px, 0)"), "Card hover lift GPU transform transition missing");
+            assert(shellViewsCode.includes("transition: transform 0.45s cubic-bezier"), "Quota progress fill GPU transform animation missing");
             assert(shellViewsCode.includes(".btn:hover:not(:disabled)"), "Button hover transitions missing");
         }
 
@@ -247,7 +247,7 @@ async function run() {
         const shellHtmlTab = shell.renderTabBarHtml(12345, "t");
         const shellHtmlPick = shell.renderPickerHtml(12345, "t");
         assert(shellHtmlTab.includes("safeTipTitle"), "TabBar must hide email from tab.title in privacy mode");
-        assert(shellHtmlTab.includes("title.includes(\"@\") ? ' tab-email'"), "TabBar must tag fallback email with .tab-email");
+        assert(shellHtmlTab.includes('title.includes("@")') && /isEmailTitle\s*\?\s*"\s*tab-email"/.test(shellHtmlTab), "TabBar must tag fallback email with .tab-email");
         assert(!shellHtmlTab.includes(".tab:hover .tab-email"), "TabBar must NOT reveal email merely by hovering entire .tab");
         assert(!shellHtmlPick.includes(".card:hover .ident-email"), "Picker must NOT reveal email merely by hovering entire .card");
         assert(shellHtmlPick.includes('[data-agy-privacy-reveal="hover"] .ident-email:hover'), "Picker hover reveal must apply only directly to the hidden element");
@@ -1948,7 +1948,7 @@ async function run() {
                         if (!tbMap24.has(id)) tbMap24.set(id, mkTbEl24("div", id));
                         return tbMap24.get(id);
                     },
-                    querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {},
+                    querySelector: (s) => (s === ".bar" ? tbDoc30.getElementById("bar") : null), querySelectorAll: () => [], addEventListener() {}, removeEventListener() {},
                 };
                 const sbTb24 = {
                     window: { document: tbDoc24, innerWidth: 1280, addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
@@ -2019,7 +2019,7 @@ async function run() {
                         if (!tbMap25.has(id)) tbMap25.set(id, mkTbEl25("div", id));
                         return tbMap25.get(id);
                     },
-                    querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {},
+                    querySelector: (s) => (s === ".bar" ? tbDoc30.getElementById("bar") : null), querySelectorAll: () => [], addEventListener() {}, removeEventListener() {},
                 };
                 const sbTb25 = {
                     window: { document: tbDoc25, innerWidth: 1280, addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
@@ -2039,9 +2039,9 @@ async function run() {
                         accounts: [{ id: "a1", displayName: "One" }, { id: "a2", displayName: "Two" }],
                     }),
                 });
-                const clearsAfterMount = tabsInnerClears25;
-                assert(clearsAfterMount >= 1, "Initial tab list mount renders #tabs");
                 const tabsEl25 = tbMap25.get("tabs");
+                const clearsAfterMount = tabsInnerClears25;
+                assert(tabsEl25.children.length >= 2, "Initial tab list mount renders #tabs");
                 const firstTabRef = tabsEl25.children[0];
                 const secondTabRef = tabsEl25.children[1];
                 assert(firstTabRef.classList.contains("active") && !secondTabRef.classList.contains("active"));
@@ -2054,6 +2054,8 @@ async function run() {
                     }),
                 });
                 assert.strictEqual(tabsInnerClears25, clearsAfterMount, "Switching active tab must NOT rebuild #tabs innerHTML");
+                assert.strictEqual(tabsEl25.children[0], firstTabRef, "Keyed TabBar reconciler must preserve #tabs[0] DOM identity");
+                assert.strictEqual(tabsEl25.children[1], secondTabRef, "Keyed TabBar reconciler must preserve #tabs[1] DOM identity");
                 assert(!firstTabRef.classList.contains("active") && secondTabRef.classList.contains("active"), "Active tab switch must update .active class in-place");
                 tbTimers25.forEach((h) => clearTimeout(h));
                 tbIntervals25.forEach((h) => clearInterval(h));
@@ -2126,7 +2128,7 @@ async function run() {
                         if (!pElMap26.has(id)) pElMap26.set(id, mkShEl26(id === "bg-video" ? "video" : "div", id));
                         return pElMap26.get(id);
                     },
-                    querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {},
+                    querySelector: (s) => (s === ".bar" ? tbDoc30.getElementById("bar") : null), querySelectorAll: () => [], addEventListener() {}, removeEventListener() {},
                 };
                 const pSse26 = new Map();
                 const sbP26 = {
@@ -2488,6 +2490,7 @@ async function run() {
                 updSb.globalThis = updSb;
                 vm.runInNewContext(updBundle, updSb, { filename: "settingsModal.updater.test.js" });
                 await new Promise((r) => setImmediate(r));
+                updSb.window.__agyEnsureModalUiBuilt?.();
                 const uShadow = uDocEl.querySelector("#agy-wp-shadow-host").shadowRoot;
                 const uBtn = uShadow.querySelector("#btn-check-updates");
                 const uLbl = uShadow.querySelector("#t-check-updates");
@@ -2573,6 +2576,1186 @@ async function run() {
             const appLifecycleSrc = fs.readFileSync(path.join(ROOT, "customization/agy/host/appLifecycle.js"), "utf8");
             assert(appLifecycleSrc.includes("_storageSyncSub = storageManager.onDidChange"), "appLifecycle.js must subscribe to storageManager.onDidChange for inactive tabs");
             assert(!fs.readFileSync(path.join(ROOT, "customization/hooks/host-hooks.json"), "utf8").includes("dist/storage.js"), "host-hooks.json must not patch dist/storage.js");
+        }
+
+        console.log("[25/25] Testing Picker delayed hidden video decoder detach, 10px glass blur budget & zero static will-change locks...");
+        {
+            const shellCss25 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/shell.css"), "utf8");
+            assert(!/\.bg-layer video,\s*\.bg-layer img,\s*\.bg-layer #bg-shader\s*\{[^}]*will-change:\s*transform/.test(shellCss25), "Picker .bg-layer media must NOT lock permanent will-change: transform");
+            assert(!/\.tb-pl-eq\s+span\s*\{[^}]*will-change:\s*transform/.test(shellCss25), "TabBar .tb-pl-eq span must NOT lock permanent will-change: transform");
+            assert(shellCss25.includes("blur(min(var(--agy-panel-blur, 20px), 10px))"), "shell.css must cap Picker panel blur at 10px over live backgrounds");
+
+            const pickerHtml25 = shell.renderPickerHtml(43219, "tok_p25");
+            const pickerScript25 = pickerHtml25.match(/<script>([\s\S]*?)<\/script>/)[1];
+            const pTimers25 = [];
+            let pTid25 = 1;
+            const pWinEvs25 = new Map();
+            let pRemovedSrc25 = 0;
+            let pLoadCalls25 = 0;
+            const mkPNode25 = (id = "") => {
+                const attrs = new Map();
+                const node = {
+                    id, tagName: "DIV", dataset: {}, children: [], innerHTML: "", textContent: "", value: "",
+                    src: "", paused: true, currentTime: 4.5, duration: 20,
+                    style: { display: "", filter: "", objectFit: "", setProperty() {}, getPropertyValue: () => "" },
+                    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+                    setAttribute(k, v) { attrs.set(k, String(v)); },
+                    getAttribute(k) { return k === "src" ? (node.src || null) : (attrs.has(k) ? attrs.get(k) : null); },
+                    removeAttribute(k) { attrs.delete(k); if (k === "src") { node.src = ""; pRemovedSrc25++; } },
+                    appendChild(c) { node.children.push(c); return c; },
+                    append(...cs) { node.children.push(...cs); },
+                    addEventListener() {}, removeEventListener() {},
+                    querySelector: () => mkPNode25(), querySelectorAll: () => [],
+                    pause() { node.paused = true; },
+                    play() { node.paused = false; return Promise.resolve(); },
+                    load() { pLoadCalls25++; },
+                    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 24, right: 100, bottom: 24 }),
+                };
+                return node;
+            };
+            const pEls25 = new Map();
+            const getP25 = (id) => { if (!pEls25.has(id)) pEls25.set(id, mkPNode25(id)); return pEls25.get(id); };
+            const pDocEl25 = mkPNode25("html");
+            const pDoc25 = {
+                documentElement: pDocEl25, head: mkPNode25("head"), body: mkPNode25("body"), hidden: false,
+                getElementById: getP25, createElement: () => mkPNode25(), querySelector: () => mkPNode25(), querySelectorAll: () => [],
+                addEventListener() {}, removeEventListener() {},
+            };
+            const pWin25 = {
+                document: pDoc25, innerWidth: 1920, innerHeight: 1080,
+                matchMedia: () => ({ matches: true, addEventListener() {} }),
+                addEventListener(ev, fn) { if (!pWinEvs25.has(ev)) pWinEvs25.set(ev, []); pWinEvs25.get(ev).push(fn); },
+                removeEventListener() {},
+                CustomEvent: MockCustomEvent,
+            };
+            pWin25.window = pWin25;
+            const pSb25 = vm.createContext({
+                window: pWin25, globalThis: pWin25, document: pDoc25, console,
+                CustomEvent: MockCustomEvent,
+                EventSource: class { addEventListener() {} close() {} },
+                fetch: (u) => {
+                    const s = String(u || "");
+                    if (s.includes("/list")) return Promise.resolve({ json: () => Promise.resolve({ videos: [{ id: "vid1", index: 0, kind: "video" }] }) });
+                    if (s.includes("/config") && !s.includes("/extras/")) return Promise.resolve({ json: () => Promise.resolve({ bgMode: "wallpaper", currentId: "vid1", wallpaperEnabled: true }) });
+                    return Promise.resolve({ json: () => Promise.resolve({ accounts: [], fonts: [] }) });
+                },
+                setTimeout: (fn, ms) => { const item = { id: pTid25++, fn, ms: Number(ms) || 0, cleared: false }; pTimers25.push(item); return item.id; },
+                clearTimeout: (id) => { for (const t of pTimers25) if (t.id === id) t.cleared = true; },
+                setInterval: () => 1, clearInterval() {},
+                requestAnimationFrame: (fn) => { fn(); return 1; },
+                Math, Date, Number, String, Boolean, Array, Object, Set, Map, JSON, RegExp, Error, Promise, parseInt, parseFloat, isFinite, isNaN, encodeURIComponent,
+            });
+            vm.runInContext(pickerScript25, pSb25, { filename: "picker.vram25.test.js" });
+            for (let m = 0; m < 8; m++) await Promise.resolve();
+
+            const bgVid25 = getP25("bg-video");
+            assert(bgVid25.src.includes("/stream/0"), "Visible Picker must mount active wallpaper video stream");
+            pTimers25.length = 0;
+            for (const fn of pWinEvs25.get("agy-tab-visibility") || []) fn({ detail: { visible: false } });
+            const detTimer25 = pTimers25.find((t) => !t.cleared && t.ms === 3500);
+            assert(detTimer25, "Hiding Picker must schedule 3500ms video decoder detach timer");
+            detTimer25.fn();
+            assert.strictEqual(bgVid25.src, "", "Hidden Picker video detach must clear src to release VRAM decoder");
+            assert(pRemovedSrc25 >= 1 && pLoadCalls25 >= 1, "Hidden Picker video detach must call removeAttribute('src') + load()");
+
+            for (const fn of pWinEvs25.get("agy-tab-visibility") || []) fn({ detail: { visible: true } });
+            assert(bgVid25.src.includes("/stream/0"), "Returning to Picker must restore detached video stream");
+
+            // Also verify hidden Picker defers & detaches static image wallpaper (bg-img)
+            const pTimersImg25 = [];
+            let pImgTid25 = 1;
+            const pImgWinEvs25 = new Map();
+            let pImgRemovedSrc25 = 0;
+            const pImgEls25 = new Map();
+            const getPImg25 = (id) => {
+                if (!pImgEls25.has(id)) {
+                    const n = mkPNode25(id);
+                    n.removeAttribute = (k) => { if (k === "src") { n.src = ""; pImgRemovedSrc25++; } };
+                    pImgEls25.set(id, n);
+                }
+                return pImgEls25.get(id);
+            };
+            const pImgDoc25 = {
+                documentElement: mkPNode25("html"), head: mkPNode25("head"), body: mkPNode25("body"), hidden: true,
+                getElementById: getPImg25, createElement: () => mkPNode25(), querySelector: () => mkPNode25(), querySelectorAll: () => [],
+                addEventListener() {}, removeEventListener() {},
+            };
+            const pImgWin25 = {
+                document: pImgDoc25, innerWidth: 1920, innerHeight: 1080,
+                matchMedia: () => ({ matches: true, addEventListener() {} }),
+                addEventListener(ev, fn) { if (!pImgWinEvs25.has(ev)) pImgWinEvs25.set(ev, []); pImgWinEvs25.get(ev).push(fn); },
+                removeEventListener() {},
+                CustomEvent: MockCustomEvent,
+            };
+            pImgWin25.window = pImgWin25;
+            const pImgSb25 = vm.createContext({
+                window: pImgWin25, globalThis: pImgWin25, document: pImgDoc25, console,
+                CustomEvent: MockCustomEvent,
+                EventSource: class { addEventListener() {} close() {} },
+                fetch: (u) => {
+                    const s = String(u || "");
+                    if (s.includes("/list")) return Promise.resolve({ json: () => Promise.resolve({ videos: [{ id: "tex1", index: 0, kind: "scene" }] }) });
+                    if (s.includes("/config") && !s.includes("/extras/")) return Promise.resolve({ json: () => Promise.resolve({ bgMode: "wallpaper", currentId: "tex1", wallpaperEnabled: true }) });
+                    return Promise.resolve({ json: () => Promise.resolve({ accounts: [], fonts: [] }) });
+                },
+                setTimeout: (fn, ms) => { const item = { id: pImgTid25++, fn, ms: Number(ms) || 0, cleared: false }; pTimersImg25.push(item); return item.id; },
+                clearTimeout: (id) => { for (const t of pTimersImg25) if (t.id === id) t.cleared = true; },
+                setInterval: () => 1, clearInterval() {},
+                requestAnimationFrame: (fn) => { fn(); return 1; },
+                Math, Date, Number, String, Boolean, Array, Object, Set, Map, JSON, RegExp, Error, Promise, parseInt, parseFloat, isFinite, isNaN, encodeURIComponent,
+            });
+            vm.runInContext(pickerScript25, pImgSb25, { filename: "picker.imgvram25.test.js" });
+            for (let m = 0; m < 8; m++) await Promise.resolve();
+            const bgImg25 = getPImg25("bg-img");
+            assert(bgImg25.src.includes("/stream/0"), "Hidden Picker must pre-load static wallpaper bg-img.src on boot (eliminates black screen on first open)");
+            pImgDoc25.hidden = false;
+            for (const fn of pImgWinEvs25.get("agy-tab-visibility") || []) fn({ detail: { visible: true } });
+            assert(bgImg25.src.includes("/stream/0"), "Showing Picker must keep static wallpaper bg-img stream ready");
+            pTimersImg25.length = 0;
+            pImgRemovedSrc25 = 0;
+            for (const fn of pImgWinEvs25.get("agy-tab-visibility") || []) fn({ detail: { visible: false } });
+            const detImgTimer25 = pTimersImg25.find((t) => !t.cleared && t.ms === 3500);
+            if (detImgTimer25) detImgTimer25.fn();
+            assert(bgImg25.src.includes("/stream/0"), "Hidden Picker must keep static bg-img attached (0% GPU when hidden, zero black flash on return)");
+            assert.strictEqual(pImgRemovedSrc25, 0, "Hidden Picker must not clear static bg-img src");
+            await pImgWin25.__agyPreSyncFrame({ parallax: { nx: 0.4, ny: -0.3 }, videoEpochMs: 1700000000000 });
+            assert(typeof pImgWin25.__agyPreSyncFrame === "function", "Picker must expose __agyPreSyncFrame for zero-twitch pre-show parallax sync");
+            for (const fn of pImgWinEvs25.get("agy-tab-visibility") || []) fn({ detail: { visible: true } });
+            assert(bgImg25.src.includes("/stream/0"), "Returning to Picker must immediately display attached static bg-img");
+
+            // Early Chromium VRAM/MSAA performance switches in appLifecycle.js
+            const appLife25 = require(path.join(ROOT, "customization/agy/host/appLifecycle.js"));
+            const swMap25 = new Map();
+            const mockApp25 = {
+                commandLine: {
+                    hasSwitch: (k) => swMap25.has(k),
+                    appendSwitch: (k, v) => swMap25.set(k, v === undefined ? true : String(v)),
+                },
+            };
+            const applied25 = appLife25.applyEarlyChromiumPerfSwitches(mockApp25);
+            assert.strictEqual(swMap25.get("gpu-rasterization-msaa-sample-count"), "0", "Must disable 4x MSAA tile bloat on 2-CU iGPU");
+            assert.strictEqual(swMap25.get("num-raster-threads"), "2", "Must cap renderer raster threads to 2");
+            assert.strictEqual(swMap25.get("force-gpu-mem-available-mb"), "128", "Must cap Chromium GPU tile/transfer VRAM pool to 128 MB");
+            assert.strictEqual(swMap25.get("enable-gpu-memory-buffer-video-frames"), true, "Must enable zero-copy GPU memory buffer video frames");
+            assert.strictEqual(swMap25.has("enable-zero-copy"), false, "Must NOT force enable-zero-copy (saves ~56 MB Dedicated VRAM on 485 MB iGPU)");
+            assert.strictEqual(swMap25.get("max-active-webgl-contexts"), "2", "Must cap active WebGL contexts");
+            assert.strictEqual(applied25.length, 5);
+            // Respects user override & skips headless
+            const swHeadless25 = new Map([["headless", true]]);
+            assert.deepStrictEqual(appLife25.applyEarlyChromiumPerfSwitches({
+                commandLine: { hasSwitch: (k) => swHeadless25.has(k), appendSwitch: (k, v) => swHeadless25.set(k, v) },
+            }), [], "Must skip GPU switches in headless mode");
+        }
+
+        // === [26/26] Shell Picker & TabBar Synchronous Bootstrap Hydration, Paint Gate & reduceMotion ===
+        {
+            console.log("[26/26] Testing Shell HTML data-agy-boot, Picker initialVideos paint gate, TabBar initialMedia hydration & reduceMotion...");
+            const shellRenderer26 = require(path.join(ROOT, "customization/agy/shell/shellRenderer.js"));
+            const deps26 = {
+                readAppearanceConfig: () => ({
+                    themeMode: "dark",
+                    bgMode: "wallpaper",
+                    wallpaperEnabled: true,
+                    currentId: "img26",
+                    reduceMotion: false,
+                    parallaxEnabled: true,
+                }),
+                readExtrasConfigSync: () => ({ showPlayer: true, playerPosition: "tabbar" }),
+                getAccountsSnapshot: () => ({ activeId: "default", viewMode: "picker", openTabOrder: ["default"], accounts: [{ id: "default", label: "Main", email: "main@test.local" }] }),
+                getMediaEnabled: () => true,
+                scanWallpapers: () => [{ id: "img26", index: 0, kind: "scene", name: "hero.png", isMature: false, isLowRes: false }],
+                scanCustomFonts: () => [{ id: "f26", name: "Inter Custom", cssFamily: "'Inter Custom', sans-serif", url: "/fonts/file/f26" }],
+                getMediaStatus: () => ({ status: "playing", title: "Midnight City", artist: "M83", playing: true, volume: 70, muted: false }),
+            };
+            const pickerHtml26 = shellRenderer26.renderPickerHtml(12326, "tok_26", { ...deps26, initialVisible: true });
+            const tabbarHtml26 = shellRenderer26.renderTabBarHtml(12326, "tok_26", deps26);
+            assert(pickerHtml26.includes('data-agy-boot="pending"'), "Picker HTML must start with data-agy-boot='pending'");
+            assert(tabbarHtml26.includes('data-agy-boot="pending"'), "TabBar HTML must start with data-agy-boot='pending'");
+            assert(pickerHtml26.includes('"initialVideos":[{"id":"img26"'), "Picker HTML must embed initialVideos synchronously for zero-delay wallpaper mount");
+            assert(tabbarHtml26.includes('"initialMedia":{"status":"playing","title":"Midnight City"'), "TabBar HTML must embed cached initialMedia synchronously");
+
+            const reducedDeps26 = { ...deps26, initialVisible: true, readAppearanceConfig: () => ({ themeMode: "dark", bgMode: "solid", wallpaperEnabled: false, reduceMotion: true }) };
+            const pickerRedHtml26 = shellRenderer26.renderPickerHtml(12326, "tok_26", reducedDeps26);
+            assert(pickerRedHtml26.includes('data-agy-reduce-motion="1"'), "Shell HTML must pre-apply data-agy-reduce-motion='1' when reduceMotion is enabled");
+
+            const runShellScript26 = (htmlStr, filename) => {
+                const scriptMatch = htmlStr.match(/<script>([\s\S]*?)<\/script>/);
+                assert(scriptMatch, `${filename}: inline script must exist`);
+                const docAttrs = new Map([["data-agy-boot", "pending"]]);
+                if (htmlStr.includes('data-agy-reduce-motion="1"')) docAttrs.set("data-agy-reduce-motion", "1");
+                const els = new Map();
+                const getEl = (id) => {
+                    if (!els.has(id)) {
+                        const evs = new Map();
+                        const el = {
+                            id,
+                            innerHTML: "",
+                            textContent: "",
+                            value: "",
+                            src: "",
+                            complete: false,
+                            naturalWidth: 0,
+                            readyState: 0,
+                            paused: true,
+                            hidden: false,
+                            disabled: false,
+                            style: {
+                                display: "",
+                                setProperty(k, v) { this[k] = String(v); },
+                                getPropertyValue(k) { return this[k] || ""; },
+                            },
+                            dataset: {},
+                            classList: { _s: new Set(), add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); }, toggle(c, f) { const on = f === undefined ? !this._s.has(c) : Boolean(f); if (on) this._s.add(c); else this._s.delete(c); }, contains(c) { return this._s.has(c); } },
+                            children: [],
+                            appendChild(c) { this.children.push(c); return c; },
+                            append(...args) { this.children.push(...args); },
+                            replaceChildren(...args) { this.children = [...args]; },
+                            setAttribute(k, v) { if (k === "src") this.src = String(v); this._a = this._a || new Map(); this._a.set(k, String(v)); },
+                            getAttribute(k) { if (k === "src") return this.src; return this._a?.get(k) ?? null; },
+                            removeAttribute(k) { if (k === "src") this.src = ""; this._a?.delete(k); },
+                            addEventListener(ev, fn) { if (!evs.has(ev)) evs.set(ev, []); evs.get(ev).push(fn); },
+                            removeEventListener() {},
+                            dispatchEvent(ev) { const t = typeof ev === "string" ? ev : ev?.type; for (const fn of (evs.get(t) || []).slice()) fn(ev); },
+                            play: () => Promise.resolve(),
+                            pause() { this.paused = true; },
+                            load() {},
+                            getBoundingClientRect: () => ({ left: 0, top: 0, width: 120, height: 32, right: 120, bottom: 32 }),
+                            querySelector: () => null,
+                            querySelectorAll: () => [],
+                        };
+                        els.set(id, el);
+                    }
+                    return els.get(id);
+                };
+                const timers = [];
+                let tid = 1;
+                const readyPosts = [];
+                const docEl = {
+                    dataset: new Proxy({}, {
+                        get(_, prop) {
+                            const attr = "data-" + String(prop).replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+                            return docAttrs.get(attr);
+                        },
+                        set(_, prop, val) {
+                            const attr = "data-" + String(prop).replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+                            docAttrs.set(attr, String(val));
+                            return true;
+                        },
+                    }),
+                    style: { _m: new Map(), setProperty(k, v) { this._m.set(k, String(v)); }, getPropertyValue(k) { return this._m.get(k) || ""; } },
+                    getAttribute: (k) => (docAttrs.has(k) ? docAttrs.get(k) : null),
+                    setAttribute: (k, v) => docAttrs.set(k, String(v)),
+                    removeAttribute: (k) => docAttrs.delete(k),
+                };
+                const doc = {
+                    documentElement: docEl,
+                    body: getEl("body"),
+                    head: getEl("head"),
+                    hidden: false,
+                    getElementById: getEl,
+                    createElement: (tag) => {
+                        const tmp = getEl("__el_" + Math.random());
+                        tmp.tagName = String(tag || "DIV").toUpperCase();
+                        return tmp;
+                    },
+                    querySelector: () => null,
+                    querySelectorAll: () => [],
+                    addEventListener() {},
+                    removeEventListener() {},
+                };
+                const winEvs = new Map();
+                const win = {
+                    innerWidth: 1280,
+                    innerHeight: 800,
+                    document: doc,
+                    matchMedia: () => ({ matches: false }),
+                    addEventListener: (ev, fn) => { if (!winEvs.has(ev)) winEvs.set(ev, []); winEvs.get(ev).push(fn); },
+                    removeEventListener() {},
+                    dispatchEvent: (ev) => { for (const fn of (winEvs.get(ev?.type) || []).slice()) fn(ev); },
+                };
+                const ctx = vm.createContext({
+                    window: win,
+                    document: doc,
+                    navigator: {},
+                    performance: { now: () => Date.now() },
+                    CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+                    EventSource: class { addEventListener() {} close() {} },
+                    fetch: (u, o) => {
+                        const s = String(u || "");
+                        if (s.includes("/ui/ready")) {
+                            readyPosts.push(JSON.parse(String(o?.body || "{}")));
+                            return Promise.resolve({ json: async () => ({ ok: true }) });
+                        }
+                        // Intentionally never resolves /list to prove synchronous bootstrap hydration!
+                        if (s.includes("/list")) return new Promise(() => {});
+                        return Promise.resolve({ json: async () => ({}) });
+                    },
+                    setTimeout: (fn, ms) => { const item = { id: tid++, fn, ms: Number(ms) || 0, cleared: false }; timers.push(item); return item.id; },
+                    clearTimeout: (id) => { for (const t of timers) if (t.id === id) t.cleared = true; },
+                    setInterval: () => 1,
+                    clearInterval() {},
+                    requestAnimationFrame: (fn) => { fn(); return 1; },
+                    Math, Date, Number, String, Boolean, Array, Object, Set, Map, JSON, RegExp, Error, Promise, parseInt, parseFloat, isFinite, isNaN, encodeURIComponent,
+                });
+                ctx.globalThis = ctx;
+                vm.runInContext(scriptMatch[1], ctx, { filename });
+                return { win, docEl, docAttrs, getEl, timers, readyPosts };
+            };
+
+            // 1) Picker mounts wallpaper synchronously from initialVideos, waits for image load -> sends /ui/ready while HOLDING pending -> agy-reveal -> revealing -> ready
+            const pk26 = runShellScript26(pickerHtml26, "picker26.test.js");
+            const bgImg26 = pk26.getEl("bg-img");
+            assert(bgImg26.src.includes("/stream/0"), "Picker must mount initial wallpaper synchronously from __boot.initialVideos before /list resolves");
+            assert.strictEqual(pk26.docAttrs.get("data-agy-boot"), "pending", "Picker must hold paint gate in 'pending' until initial wallpaper image loads");
+            assert.strictEqual(pk26.readyPosts.length, 0);
+            bgImg26.complete = true;
+            bgImg26.naturalWidth = 1920;
+            bgImg26.dispatchEvent("load");
+            assert.strictEqual(pk26.readyPosts.length, 1, "Picker must POST /ui/ready once initial wallpaper image loads");
+            assert.strictEqual(pk26.readyPosts[0].view, "picker");
+            assert.strictEqual(pk26.docAttrs.get("data-agy-boot"), "pending", "Picker must hold 'pending' until BaseWindow.show() dispatches agy-reveal (no off-screen animation)");
+            pk26.win.dispatchEvent({ type: "agy-reveal", detail: { cold: true, view: "picker", reason: "ready" } });
+            assert.strictEqual(pk26.docAttrs.get("data-agy-boot"), "revealing", "Picker must enter 'revealing' once host dispatches agy-reveal");
+            const firstCard26 = pk26.getEl("grid").children[0];
+            assert(firstCard26 && firstCard26.style["--agy-stagger"] === "0", "Picker cards must carry --agy-stagger index for cascading reveal");
+            for (const t of pk26.timers.slice()) if (!t.cleared && t.ms === 680) t.fn();
+            assert.strictEqual(pk26.docAttrs.get("data-agy-boot"), "ready", "Picker reveal must finish cleanly into 'ready'");
+
+            // 2) Picker with reduceMotion=true transitions directly to 'ready' (0ms)
+            const pkRed26 = runShellScript26(pickerRedHtml26, "pickerRed26.test.js");
+            assert.strictEqual(pkRed26.docAttrs.get("data-agy-boot"), "ready", "Picker with reduceMotion=true must jump straight to 'ready' (0ms)");
+            assert.strictEqual(pkRed26.readyPosts.length, 1);
+
+            // 3) TabBar hydrates initialMedia synchronously on frame 0, holds pending until agy-reveal, staggers tabs & finishes cleanly into 'ready'
+            const tb26 = runShellScript26(tabbarHtml26, "tabbar26.test.js");
+            assert.strictEqual(tb26.readyPosts.length, 1);
+            assert.strictEqual(tb26.readyPosts[0].view, "tabbar");
+            assert.strictEqual(tb26.docAttrs.get("data-agy-boot"), "pending", "TabBar must hold 'pending' until BaseWindow.show() dispatches agy-reveal");
+            assert(tb26.win.__agyTabbarApi.getState().desiredTextW >= 104, "TabBar must compute track text width synchronously from initialMedia on frame 0");
+            const firstTab26 = tb26.getEl("tabs").children.find((c) => String(c.className || "").includes("tab"));
+            assert(firstTab26 && firstTab26.style["--agy-stagger"] === "0", "TabBar tabs must carry --agy-stagger index for cascading reveal");
+            tb26.win.dispatchEvent({ type: "agy-reveal", detail: { cold: true, view: "tabbar", reason: "ready" } });
+            assert.strictEqual(tb26.docAttrs.get("data-agy-boot"), "revealing", "TabBar must enter 'revealing' on host agy-reveal");
+            for (const t of tb26.timers.slice()) if (!t.cleared && t.ms === 620) t.fn();
+            assert.strictEqual(tb26.docAttrs.get("data-agy-boot"), "ready", "TabBar reveal must finish cleanly into 'ready'");
+
+            // 4) extrasPlugin embeds initialAccounts & initialMedia synchronously into __AGY_EXTRAS_BOOT__ (zero stale placeholder wakeup)
+            const extrasPlugin26 = require(path.join(ROOT, "customization/agy/plugins/extrasPlugin.js"));
+            const bootstrap26 = require(path.join(ROOT, "customization/agy/core/bootstrap.js"));
+            const prevAccSvc26 = bootstrap26.getService("accountsStore");
+            const prevMpSvc26 = bootstrap26.getService("mediaPlugin");
+            bootstrap26.registerService("accountsStore", {
+                getAccountsSnapshot: () => ({ accounts: [{ id: "default", customLabel: "Work", displayName: "Alice", email: "alice@test.local", status: "ready" }] }),
+            });
+            bootstrap26.registerService("mediaPlugin", {
+                getLastStatus: () => ({ status: "Playing", title: "Nightcall", artist: "Kavinsky", volume: 65, muted: false }),
+            });
+            try {
+                const exBundle26 = extrasPlugin26.buildExtrasClientJs("default", 12326, "tok_26", {
+                    includeWallpaper: true, includeMedia: true, includeContext: true, includeAccounts: true, includePrivacy: true,
+                });
+                assert(exBundle26.includes('"initialAccounts":[{"id":"default","customLabel":"Work"'), "extrasPlugin must embed initialAccounts synchronously so sidebar account button renders real identity on frame 0");
+                assert(exBundle26.includes('"initialMedia":{"status":"Playing","title":"Nightcall"'), "extrasPlugin must embed initialMedia synchronously so sidebar player renders real track/volume on frame 0");
+            } finally {
+                if (prevAccSvc26) bootstrap26.registerService("accountsStore", prevAccSvc26);
+                if (prevMpSvc26) bootstrap26.registerService("mediaPlugin", prevMpSvc26);
+            }
+        }
+
+        // [27/27] Picker GPU budget flags (data-agy-live-video / data-agy-parallax) & isolated .bg-layer parallax vars (zero root style recalc)
+        {
+            console.log("[27/27] Testing Picker GPU blur flags & isolated .bg-layer parallax vars...");
+            const pickerSrc27 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/picker.js"), "utf8");
+            assert(
+                pickerSrc27.includes("function syncPickerGpuBudgetFlags()") &&
+                pickerSrc27.includes("docEl.dataset.agyLiveVideo") &&
+                pickerSrc27.includes("docEl.dataset.agyParallax"),
+                "picker.js must sync data-agy-live-video and data-agy-parallax flags for 2-CU iGPU blur budgeting"
+            );
+            assert(
+                pickerSrc27.includes('pickerBgLayerEl = document.querySelector(".bg-layer")') &&
+                pickerSrc27.includes("targetStyle.setProperty(\"--agy-parallax-x\""),
+                "picker.js must isolate parallax CSS variables onto .bg-layer instead of mutating documentElement.style on every pointermove"
+            );
+
+            // Runtime check: execute picker.js with a .bg-layer mock and verify pointermove updates .bg-layer.style, NOT documentElement.style
+            const bgLayerStyleProps = new Map();
+            const docElStyleProps = new Map();
+            const docElDataset = {};
+            const bgLayerEl = {
+                style: {
+                    setProperty(k, v) { bgLayerStyleProps.set(k, String(v)); },
+                    getPropertyValue(k) { return bgLayerStyleProps.get(k) || ""; },
+                },
+            };
+            const makePickerEl27 = (id = "") => ({
+                id,
+                style: { display: "", opacity: "", filter: "", objectFit: "", setProperty() {}, removeProperty() {} },
+                dataset: {},
+                classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+                setAttribute() {},
+                getAttribute: () => null,
+                removeAttribute() {},
+                addEventListener() {},
+                removeEventListener() {},
+                append() {},
+                appendChild() {},
+                prepend() {},
+                replaceChildren() {},
+                querySelector: () => null,
+                querySelectorAll: () => [],
+                play: async () => {},
+                pause() {},
+                load() {},
+            });
+            const els27 = new Map([
+                ["bg-video", makePickerEl27("bg-video")],
+                ["bg-img", makePickerEl27("bg-img")],
+                ["bg-shader", makePickerEl27("bg-shader")],
+                ["grid", makePickerEl27("grid")],
+                ["banner", makePickerEl27("banner")],
+                ["banner-text", makePickerEl27("banner-text")],
+            ]);
+            const winListeners27 = new Map();
+            const doc27 = {
+                documentElement: {
+                    dataset: docElDataset,
+                    style: {
+                        setProperty(k, v) { docElStyleProps.set(k, String(v)); },
+                        getPropertyValue(k) { return docElStyleProps.get(k) || ""; },
+                        removeProperty(k) { docElStyleProps.delete(k); },
+                    },
+                    setAttribute(k, v) { if (k.startsWith("data-")) docElDataset[k] = String(v); },
+                    removeAttribute(k) { delete docElDataset[k]; },
+                    getAttribute(k) { return docElDataset[k] ?? null; },
+                },
+                body: makePickerEl27("body"),
+                head: makePickerEl27("head"),
+                hidden: false,
+                visibilityState: "visible",
+                getElementById: (id) => els27.get(id) || makePickerEl27(id),
+                querySelector: (sel) => (sel === ".bg-layer" ? bgLayerEl : null),
+                querySelectorAll: () => [],
+                createElement: (t) => makePickerEl27(t),
+                addEventListener() {},
+                removeEventListener() {},
+            };
+            const win27 = {
+                document: doc27,
+                innerWidth: 1440,
+                innerHeight: 900,
+                __AGY_SHELL_BOOT__: {
+                    port: 0,
+                    token: "",
+                    initialVisible: true,
+                    initialConfig: {
+                        bgMode: "wallpaper",
+                        wallpaperEnabled: true,
+                        parallaxEnabled: true,
+                        reduceMotion: false,
+                        staticWallpaperMode: false,
+                    },
+                    initialVideos: [{ id: "v0", index: 0, kind: "video", title: "LiveClip" }],
+                    initialFonts: [],
+                    initialAccounts: { accounts: [{ id: "default", status: "ready" }] },
+                },
+                addEventListener(t, fn) {
+                    if (!winListeners27.has(t)) winListeners27.set(t, []);
+                    winListeners27.get(t).push(fn);
+                },
+                removeEventListener() {},
+                dispatchEvent() {},
+                matchMedia: () => ({ matches: true, addEventListener() {} }),
+                __AgyContrast: require(path.join(ROOT, "customization/agy/core/colorContrast.js")),
+            };
+            const sb27 = {
+                window: win27,
+                document: doc27,
+                console,
+                Date,
+                Math,
+                Number,
+                String,
+                Boolean,
+                Array,
+                Object,
+                Set,
+                Map,
+                RegExp,
+                JSON,
+                Promise,
+                encodeURIComponent,
+                setTimeout: () => 1,
+                clearTimeout() {},
+                setInterval: () => 1,
+                clearInterval() {},
+                requestAnimationFrame: (fn) => { fn(); return 1; },
+                cancelAnimationFrame() {},
+                fetch: async () => ({ ok: false, json: async () => ({}) }),
+            };
+            sb27.globalThis = sb27;
+            const sharedSrc27 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/sharedTheme.js"), "utf8");
+            vm.runInNewContext(sharedSrc27 + "\n" + pickerSrc27, sb27);
+
+            assert.strictEqual(docElDataset.agyLiveVideo, "1", "Picker with active video wallpaper must set data-agy-live-video='1'");
+            assert.strictEqual(docElDataset.agyParallax, "1", "Picker with parallax enabled must set data-agy-parallax='1'");
+            docElStyleProps.clear();
+            bgLayerStyleProps.clear();
+            for (const fn of (winListeners27.get("pointermove") || [])) {
+                fn({ clientX: 1100, clientY: 300 });
+            }
+            assert(bgLayerStyleProps.has("--agy-parallax-x"), "Picker pointermove must write --agy-parallax-x directly to .bg-layer.style");
+            assert(!docElStyleProps.has("--agy-parallax-x"), "Picker pointermove must NOT mutate documentElement.style (avoids full-DOM style recalc)");
+        }
+
+        // [28/28] Pure-CSS renderSplashHtml (0 JS, poster/fallback, reduceMotion) & Picker FX Continuity Bus parity
+        {
+            console.log("[28/28] Testing pure-CSS renderSplashHtml (0 JS) & Picker FX continuity/parity (parallax, baked filter, lumaBoost, poster detach)...");
+            const shellMod28 = require(path.join(ROOT, "customization/agy/shell/shellRenderer.js"));
+            let posterBuildTriggered28 = 0;
+
+            // 1) Pure-CSS splash with static image wallpaper: 0 <script> tags, /poster/0 bg, compositor rotate3d spinner
+            const splashImgHtml = shellMod28.renderSplashHtml(45678, "stok28", {
+                readAppearanceConfig: () => ({ bgMode: "wallpaper", wallpaperEnabled: true, themeMode: "dark", dim: 0.4, reduceMotion: false, currentId: "img0" }),
+                scanWallpapers: () => [{ id: "img0", index: 0, kind: "image" }],
+                getCachedWallpaperMetrics: () => ({ id: "img0", adaptiveRgb: "120, 200, 255", lumaBoost: 0.15 }),
+            });
+            assert(!/<script\b/i.test(splashImgHtml), "renderSplashHtml must contain ZERO <script> tags (javascript: false)");
+            assert(splashImgHtml.includes("http://127.0.0.1:45678/poster/0?t=stok28"), "Static image splash must use /poster/:index background");
+            assert(splashImgHtml.includes("@keyframes agySplashSpin") && splashImgHtml.includes("rotate3d(0,0,1,360deg)") && splashImgHtml.includes("will-change:transform"), "Splash spinner must use compositor-only rotate3d + will-change: transform");
+            assert(splashImgHtml.includes('html[data-agy-reduce-motion="1"] .splash-spinner{animation:none;'), "Splash spinner must disable animation under data-agy-reduce-motion='1'");
+            const cc28 = require(path.join(ROOT, "customization/agy/core/colorContrast.js"));
+            const splashBaseDark = cc28.buildUiDesignTokens({ themeMode: "dark", effectiveMode: "dark", tintRgb: "12, 14, 20", accentRgb: "120, 200, 255", panelAlpha: 0.72, reduceBackdropBlur: true, panelBlurPx: 20, dim: 0.4, lumaBoost: 0.15 }).layers.baseAlpha;
+            const expectedSplashImgOp = Math.min(0.94, 1 - (1 - 0.55) * (1 - splashBaseDark)).toFixed(3);
+            assert(splashImgHtml.includes(`opacity:${expectedSplashImgOp}`), `Splash scrim must combine dim+lumaBoost with baseAlpha (expected opacity:${expectedSplashImgOp})`);
+            assert(/scale\(1\.0[5-9]\d{2}\)/.test(splashImgHtml), "Splash background must apply matching parallax overscanScale when parallax is enabled");
+
+            // 1b) Splash honors autoContrast=false (0 boost) and computes light-mode boost from (255 - darkLuma) instead of stale dark lumaBoost
+            const splashNoAutoContrast = shellMod28.renderSplashHtml(45678, "stok28", {
+                readAppearanceConfig: () => ({ bgMode: "wallpaper", wallpaperEnabled: true, themeMode: "dark", dim: 0.4, autoContrast: false, currentId: "img0" }),
+                scanWallpapers: () => [{ id: "img0", index: 0, kind: "image" }],
+                getCachedWallpaperMetrics: () => ({ id: "img0", adaptiveRgb: "120, 200, 255", brightLuma: 220, darkLuma: 30, lumaBoost: 0.25 }),
+            });
+            const expectedNoAutoOp = Math.min(0.94, 1 - (1 - 0.4) * (1 - splashBaseDark)).toFixed(3);
+            assert(splashNoAutoContrast.includes(`opacity:${expectedNoAutoOp}`), `Splash scrim must NOT add lumaBoost when autoContrast=false (expected opacity:${expectedNoAutoOp})`);
+            const splashLightMode = shellMod28.renderSplashHtml(45678, "stok28", {
+                readAppearanceConfig: () => ({ bgMode: "wallpaper", wallpaperEnabled: true, themeMode: "light", dim: 0.36, autoContrast: true, currentId: "img0" }),
+                scanWallpapers: () => [{ id: "img0", index: 0, kind: "image" }],
+                getCachedWallpaperMetrics: () => ({ id: "img0", adaptiveRgb: "120, 200, 255", brightLuma: 10, darkLuma: 20, lumaBoost: 0 }),
+            });
+            const lightBoost28 = cc28.getContrastBoost(255 - 20, 0.36);
+            const splashBaseLight = cc28.buildUiDesignTokens({ themeMode: "light", effectiveMode: "light", tintRgb: "250, 251, 254", accentRgb: "120, 200, 255", panelAlpha: 0.72, reduceBackdropBlur: true, panelBlurPx: 20, dim: 0.36, lumaBoost: lightBoost28 }).layers.baseAlpha;
+            const expectedLightSplashOp = Math.min(0.94, 1 - (1 - Math.min(0.92, 0.36 + lightBoost28)) * (1 - splashBaseLight)).toFixed(3);
+            assert(splashLightMode.includes(`opacity:${expectedLightSplashOp}`), `Light-mode splash must compute lumaBoost from (255 - darkLuma) blended with baseAlpha (expected opacity:${expectedLightSplashOp})`);
+
+            // 2) Video wallpaper WITHOUT cached poster falls back cleanly to gradient (no broken background-image) and triggers async poster build
+            const splashVidNoPoster = shellMod28.renderSplashHtml(45678, "stok28", {
+                readAppearanceConfig: () => ({ bgMode: "wallpaper", wallpaperEnabled: true, themeMode: "dark", reduceMotion: true, currentId: "vid0" }),
+                scanWallpapers: () => [{ id: "vid0", index: 0, kind: "video" }],
+                getExistingVideoPosterPath: () => "",
+                ensureVideoPosterBuild: () => { posterBuildTriggered28++; },
+            });
+            assert(!splashVidNoPoster.includes('class="splash-bg"'), "Video without cached poster must fall back cleanly to theme gradient without broken image");
+            assert.strictEqual(posterBuildTriggered28, 1, "Video without cached poster must trigger background ensureVideoPosterBuild");
+            assert(splashVidNoPoster.includes('data-agy-reduce-motion="1"'), "Splash HTML must mirror reduceMotion=true onto <html>");
+
+            // 3) Video wallpaper WITH cached poster renders /poster/0
+            const splashVidCached = shellMod28.renderSplashHtml(45678, "stok28", {
+                readAppearanceConfig: () => ({ bgMode: "wallpaper", wallpaperEnabled: true, themeMode: "dark", currentId: "vid0" }),
+                scanWallpapers: () => [{ id: "vid0", index: 0, kind: "video" }],
+                getExistingVideoPosterPath: () => "/tmp/poster_abc.jpg",
+            });
+            assert(splashVidCached.includes("http://127.0.0.1:45678/poster/0?t=stok28"), "Video with cached poster must render /poster/:index on splash");
+
+            // 4) shell.css parity: no diverging rotateX/rotateY, no transition: transform on .bg-layer media, no agyShellBgSettle scale jump
+            const shellCss28 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/shell.css"), "utf8");
+            assert(!shellCss28.includes("rotateX(var(--agy-parallax-rx"), "shell.css must not diverge from themeRuntime with rotateX/rotateY");
+            assert(!shellCss28.includes("transition: transform 0.14s ease-out"), "shell.css .bg-layer media must not lag behind host continuity snap with CSS transition");
+            assert(!shellCss28.includes("@keyframes agyShellBgSettle"), "shell.css must not run 1.02->1 scale jump on .bg-layer reveal");
+
+            // 5) Picker runtime FX continuity: agy-tab-visibility snaps parallax without reset on blur/applyWallpaper, applies proxyBakedFilter + lumaBoost + poster before 3.5s detach
+            const pickerSrc28 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/picker.js"), "utf8");
+            const sharedSrc28 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/sharedTheme.js"), "utf8");
+            const contrast28 = require(path.join(ROOT, "customization/agy/core/colorContrast.js"));
+            const winEvs28 = new Map();
+            const sseEvs28 = new Map();
+            const timers28 = [];
+            let tid28 = 1;
+            const bgLayerProps28 = new Map();
+            const docElProps28 = new Map();
+            const mkNode28 = (id = "") => {
+                const attrs = new Map();
+                const evs = new Map();
+                const el = {
+                    id, tagName: "DIV", children: [], dataset: {}, className: "", textContent: "", innerHTML: "",
+                    src: "", currentTime: 5.5, duration: 60, videoWidth: 1280, videoHeight: 720, readyState: 4, paused: true, muted: true, playbackRate: 1,
+                    style: {
+                        display: "", filter: "", objectFit: "",
+                        setProperty(k, v) { if (id === "bg-layer") bgLayerProps28.set(k, String(v)); else if (id === "html") docElProps28.set(k, String(v)); },
+                        getPropertyValue(k) { return (id === "bg-layer" ? bgLayerProps28.get(k) : docElProps28.get(k)) || ""; },
+                    },
+                    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+                    setAttribute(k, v) { attrs.set(k, String(v)); if (k === "src") el.src = String(v); },
+                    getAttribute(k) { return k === "src" ? (el.src || null) : (attrs.has(k) ? attrs.get(k) : null); },
+                    removeAttribute(k) { attrs.delete(k); if (k === "src") el.src = ""; },
+                    appendChild(c) { this.children.push(c); return c; },
+                    append(...args) { for (const c of args) this.children.push(c); },
+                    replaceChildren(...args) { this.children = [...args]; },
+                    remove() {},
+                    addEventListener(ev, fn) { if (!evs.has(ev)) evs.set(ev, []); evs.get(ev).push(fn); },
+                    removeEventListener() {},
+                    querySelector: () => null, querySelectorAll: () => [],
+                    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30, right: 100, bottom: 30 }),
+                    play: () => { el.paused = false; return Promise.resolve(); },
+                    pause: () => { el.paused = true; },
+                    load() {},
+                    getContext: () => ({ drawImage() {} }),
+                    toDataURL: () => "data:image/jpeg;base64,MOCKPOSTER28",
+                };
+                return el;
+            };
+            const bgLayer28 = mkNode28("bg-layer");
+            const bgVid28 = mkNode28("bg-video");
+            const bgImg28 = mkNode28("bg-img");
+            const docEl28 = mkNode28("html");
+            const els28 = new Map([["bg-video", bgVid28], ["bg-img", bgImg28], ["bg-shader", mkNode28("bg-shader")], ["grid", mkNode28("grid")], ["banner", mkNode28("banner")], ["banner-text", mkNode28("banner-text")]]);
+            const doc28 = {
+                documentElement: docEl28, body: mkNode28("body"), head: mkNode28("head"), hidden: false,
+                getElementById: (id) => els28.get(id) || mkNode28(id),
+                querySelector: (sel) => (sel === ".bg-layer" ? bgLayer28 : null),
+                querySelectorAll: () => [],
+                createElement: (t) => mkNode28(t),
+                addEventListener() {}, removeEventListener() {},
+            };
+            const win28 = {
+                document: doc28, innerWidth: 1280, innerHeight: 800,
+                __agyHostFocusSync: true, __agyHostWindowFocused: true,
+                matchMedia: () => ({ matches: true, addEventListener() {} }),
+                addEventListener(ev, fn) { if (!winEvs28.has(ev)) winEvs28.set(ev, []); winEvs28.get(ev).push(fn); },
+                removeEventListener() {},
+                dispatchEvent(ev) { for (const fn of (winEvs28.get(ev.type) || []).slice()) fn(ev); },
+                CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+            };
+            win28.window = win28;
+            const sb28 = {
+                window: win28, document: doc28, console, Math, Date, Number, String, Boolean, Array, Object, Set, Map, JSON, RegExp, Error, Promise, encodeURIComponent,
+                __AgyContrast: contrast28,
+                __AGY_SHELL_BOOT__: {
+                    baseUrl: "http://127.0.0.1:45678", apiToken: "tok28", initialVisible: true,
+                    videoEpochMs: Date.now() - 12000,
+                    initialWallpaperMetrics: { id: "v28", adaptiveRgb: "100, 180, 255", lumaBoost: 0.22 },
+                    initialConfig: { bgMode: "wallpaper", wallpaperEnabled: true, parallaxEnabled: true, parallaxStrength: 1.0, videoSat: 1.4, videoContrast: 1.1, dim: 0.36, currentId: "v28" },
+                    initialAccounts: { accounts: [{ id: "default", displayName: "Primary" }], openTabOrder: [] },
+                    initialVideos: [{ id: "v28", index: 0, kind: "video", proxyBakedFilter: { sat: 1.4, con: 1.1 } }],
+                },
+                CustomEvent: win28.CustomEvent,
+                requestAnimationFrame: (fn) => { fn(); return 1; }, cancelAnimationFrame() {},
+                setTimeout: (fn, ms) => { const item = { id: tid28++, fn, ms: Number(ms) || 0, cleared: false }; timers28.push(item); return item.id; },
+                clearTimeout: (id) => { const it = timers28.find((t) => t.id === id); if (it) it.cleared = true; },
+                setInterval: () => 1, clearInterval() {},
+                EventSource: class { addEventListener(ev, fn) { sseEvs28.set(ev, fn); } close() {} },
+                fetch: async () => ({ ok: false, json: async () => ({}) }),
+            };
+            sb28.globalThis = sb28;
+            vm.runInNewContext(sharedSrc28 + "\n" + pickerSrc28, sb28);
+
+            // Baked filter parity & initial lumaBoost parity
+            assert.strictEqual(bgVid28.style.filter, "none", "Picker must clear CSS filter when active video proxyBakedFilter matches sat/con");
+            assert(parseFloat(docElProps28.get("--agy-scrim-opacity")) >= 0.55, `Picker must include host-cached lumaBoost in --agy-scrim-opacity (got ${docElProps28.get("--agy-scrim-opacity")})`);
+
+            // Host Continuity Bus parallax snap matches themeRuntime formula (28 * 1.0 * 1.0 = 28px -> nx=0.5 => -14.0px, ny=-0.5 => 10.9px)
+            win28.dispatchEvent(new win28.CustomEvent("agy-tab-visibility", { detail: { visible: true, parallax: { nx: 0.5, ny: -0.5 }, videoEpochMs: Date.now() - 15000 } }));
+            assert.strictEqual(bgLayerProps28.get("--agy-parallax-x"), "-14.0px", "Picker parallax X must match themeRuntime math exactly");
+            assert.strictEqual(bgLayerProps28.get("--agy-parallax-y"), "10.9px", "Picker parallax Y must match themeRuntime math exactly");
+
+            // Window blur under __agyHostFocusSync must NOT reset Picker parallax back to 0px
+            win28.dispatchEvent({ type: "blur" });
+            assert.strictEqual(bgLayerProps28.get("--agy-parallax-x"), "-14.0px", "Window blur must preserve Picker parallax X (no snap to 0)");
+
+            // Hiding Picker schedules 3500ms detach which captures poster BEFORE clearing src
+            timers28.length = 0;
+            win28.dispatchEvent(new win28.CustomEvent("agy-tab-visibility", { detail: { visible: false } }));
+            const detach28 = timers28.find((t) => !t.cleared && t.ms === 3500);
+            assert(detach28, "Hiding Picker must schedule 3500ms video detach");
+            detach28.fn();
+            assert.strictEqual(bgVid28.src, "", "Detaching hidden Picker video must clear src");
+            assert.strictEqual(bgVid28.getAttribute("poster"), "data:image/jpeg;base64,MOCKPOSTER28", "Detaching hidden Picker video must set captured poster frame to avoid black flash on return");
+
+            // Regression (Bug #4): Picker disables lumaBoost when autoContrast=false and resets stale lumaBoost when wallpaper ID changes via SSE
+            const cfgSse28 = sseEvs28.get("config");
+            assert(typeof cfgSse28 === "function", "Picker must register SSE config handler");
+            cfgSse28({ data: JSON.stringify({ bgMode: "wallpaper", wallpaperEnabled: true, autoContrast: false, dim: 0.36, currentId: "v28" }) });
+            assert(Math.abs(parseFloat(docElProps28.get("--agy-scrim-opacity")) - 0.36) < 0.01, `Picker must zero lumaBoost when autoContrast=false (got ${docElProps28.get("--agy-scrim-opacity")})`);
+            cfgSse28({ data: JSON.stringify({ bgMode: "wallpaper", wallpaperEnabled: true, autoContrast: true, dim: 0.36, currentId: "v28_other" }) });
+            assert(Math.abs(parseFloat(docElProps28.get("--agy-scrim-opacity")) - 0.36) < 0.01, `Picker must reset stale lumaBoost when switching to another wallpaper ID (got ${docElProps28.get("--agy-scrim-opacity")})`);
+        }
+
+        // 29) TabBar active tab must NOT render bottom accent underline strip (.tab::after) while preserving active fill & border
+        {
+            console.log("[29/29] Testing removal of TabBar active-tab bottom accent strip (.tab::after)...");
+            const shellRenderer29 = require(path.join(ROOT, "customization/agy/shell/shellRenderer.js"));
+            const tabbarHtml29 = shellRenderer29.renderTabBarHtml(12345, "tok_29");
+            assert(!tabbarHtml29.includes(".tab::after"), "Rendered TabBar HTML must not contain .tab::after bottom strip rules");
+            assert(!tabbarHtml29.includes(".tab.active::after"), "Rendered TabBar HTML must not contain .tab.active::after bottom strip rule");
+            const activeRule29 = /\.tab\.active\s*\{([^}]*)\}/.exec(tabbarHtml29);
+            assert(activeRule29 && activeRule29[1].includes("background:") && activeRule29[1].includes("border-color:"), "TabBar .tab.active must retain its accent background and border styling");
+        }
+
+        // 30) 60 FPS Motion Architecture: TabBar/Picker Keyed Reconciliation, Strict Stagger Order, Scale Progress Bars & Safe Exit Timers
+        {
+            console.log("[30/30] Testing TabBar/Picker keyed reconciliation, strict stagger order, GPU scale fills & safe exit choreography...");
+            const shRenderer30 = require(path.join(ROOT, "customization/agy/shell/shellRenderer.js"));
+            const shellCss30 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/shell.css"), "utf8");
+            assert(!/\.bar\.boot-anim\s*\{[^}]*translate3d\(\s*0\s*,\s*-?\d+px/i.test(shellCss30) && !/@keyframes\s+agyShellBarEnter\s*\{[^}]*translate3d\(\s*0\s*,\s*-?[1-9]/i.test(shellCss30), "TabBar bar enter must preserve 0px vertical join");
+
+            // A) TabBar Keyed Reconciliation VM Test: empty hint -> async accounts -> add 4th tab -> close tab -> swap -> reduceMotion
+            const tbHtml30 = shRenderer30.renderTabBarHtml(40130, "tok_sh_30", {
+                getAccountsSnapshot: () => ({ activeId: "a1", viewMode: "tab", openTabOrder: [], accounts: [], platform: process.platform }),
+            });
+            const tbScript30 = /<script>([\s\S]*)<\/script>/.exec(tbHtml30)[1];
+            const tbSse30 = new Map();
+            const tbTimers30 = [];
+            const tbEls30 = new Map();
+            const mkTb30 = (tag, id = "") => {
+                const cls = new Set();
+                const attrs = new Map();
+                let childrenArr = [];
+                const styleMap = new Map();
+                const styleObj = {
+                    display: "", background: "", color: "", transform: "", opacity: "",
+                    setProperty: (k, v) => styleMap.set(k, String(v)),
+                    getPropertyValue: (k) => styleMap.get(k) || "",
+                    removeProperty: (k) => styleMap.delete(k),
+                };
+                const el = {
+                    nodeType: 1, tagName: String(tag).toUpperCase(), id, dataset: {}, style: styleObj,
+                    get children() { return childrenArr; },
+                    set children(v) { childrenArr = Array.isArray(v) ? v : []; },
+                    get firstElementChild() { return childrenArr[0] || null; },
+                    get nextElementSibling() { return this._next || null; },
+                    get className() { return Array.from(cls).join(" "); },
+                    set className(v) { cls.clear(); String(v || "").split(/\s+/).filter(Boolean).forEach((x) => cls.add(x)); },
+                    classList: {
+                        add: (...a) => a.forEach((x) => cls.add(x)),
+                        remove: (...a) => a.forEach((x) => cls.delete(x)),
+                        toggle: (c, f) => { const on = f === undefined ? !cls.has(c) : Boolean(f); if (on) cls.add(c); else cls.delete(c); return on; },
+                        contains: (c) => cls.has(c),
+                    },
+                    innerHTML: "", textContent: "",
+                    setAttribute: (k, v) => attrs.set(k, String(v)),
+                    getAttribute: (k) => attrs.get(k) ?? null,
+                    hasAttribute: (k) => attrs.has(k),
+                    removeAttribute: (k) => attrs.delete(k),
+                    insertBefore(node, ref) {
+                        const prevIdx = childrenArr.indexOf(node);
+                        if (prevIdx >= 0) childrenArr.splice(prevIdx, 1);
+                        const idx = ref ? childrenArr.indexOf(ref) : -1;
+                        if (idx >= 0) childrenArr.splice(idx, 0, node);
+                        else childrenArr.push(node);
+                        node.parentElement = el;
+                        node.parentNode = el;
+                        for (let i = 0; i < childrenArr.length; i++) childrenArr[i]._next = childrenArr[i + 1] || null;
+                        return node;
+                    },
+                    appendChild(c) { return this.insertBefore(c, null); },
+                    append(...ns) { ns.forEach((n) => this.appendChild(n)); },
+                    replaceChildren(...ns) { childrenArr = ns.slice(); for (let i = 0; i < childrenArr.length; i++) { childrenArr[i].parentElement = el; childrenArr[i].parentNode = el; childrenArr[i]._next = childrenArr[i + 1] || null; } },
+                    removeChild(c) { const idx = childrenArr.indexOf(c); if (idx >= 0) { childrenArr.splice(idx, 1); c.parentElement = null; c.parentNode = null; } return c; },
+                    remove() { if (el.parentNode && typeof el.parentNode.removeChild === "function") el.parentNode.removeChild(el); },
+                    addEventListener() {}, removeEventListener() {},
+                    getBoundingClientRect: () => ({ left: 10 + childrenArr.indexOf(el) * 90, top: 2, width: 88, height: 28, right: 98, bottom: 30 }),
+                    querySelector: () => null, querySelectorAll: () => [], contains: () => false, closest: () => null,
+                };
+                return el;
+            };
+            const tbDoc30 = {
+                documentElement: mkTb30("html"), body: mkTb30("body"), hidden: false,
+                createElement: (t) => mkTb30(t),
+                getElementById: (id) => { if (!tbEls30.has(id)) tbEls30.set(id, mkTb30("div", id)); return tbEls30.get(id); },
+                querySelector: (s) => (s === ".bar" ? tbDoc30.getElementById("bar") : null), querySelectorAll: () => [], addEventListener() {}, removeEventListener() {},
+            };
+            const tbWin30 = {
+                document: tbDoc30, innerWidth: 1280,
+                matchMedia: () => ({ matches: false, addEventListener() {} }),
+                addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+            };
+            const sbTb30 = {
+                window: tbWin30, document: tbDoc30,
+                EventSource: class { addEventListener(ev, fn) { tbSse30.set(ev, fn); } close() {} },
+                fetch: () => Promise.resolve({ json: () => Promise.resolve({}) }),
+                requestAnimationFrame: (fn) => { fn(); return 1; }, cancelAnimationFrame() {},
+                setTimeout: (fn, ms) => { const e = { fn, ms, cleared: false }; tbTimers30.push(e); return e; },
+                clearTimeout: (e) => { if (e) e.cleared = true; },
+                setInterval: () => 1, clearInterval() {},
+                Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, Promise, RegExp, encodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+            };
+            sbTb30.window.window = sbTb30.window;
+            vm.runInNewContext(tbScript30, sbTb30, { filename: "tabbar30.motion.test.js" });
+
+            // First async account delivery mounts tabs keyed cleanly with stagger indexes
+            tbSse30.get("accounts")({
+                data: JSON.stringify({
+                    activeId: "a1", viewMode: "tab", openTabOrder: ["a1", "a2", "a3"],
+                    accounts: [{ id: "a1", displayName: "One" }, { id: "a2", displayName: "Two" }, { id: "a3", displayName: "Three" }],
+                }),
+            });
+            const tabsContainer30 = tbEls30.get("tabs");
+            const tabNodes30 = tabsContainer30.children.filter((n) => n.classList.contains("tab"));
+            assert.strictEqual(tabNodes30.length, 3, "Keyed reconciler must mount 3 account tabs");
+            assert.strictEqual(tabNodes30[0].style.getPropertyValue("--agy-stagger"), "0");
+            assert.strictEqual(tabNodes30[2].style.getPropertyValue("--agy-stagger"), "2");
+            assert.strictEqual(tbEls30.get("bar")?.style.getPropertyValue("--agy-tab-count"), "3", ".bar must receive --agy-tab-count for strict reveal order");
+            assert.strictEqual(tabsContainer30.style.getPropertyValue("--agy-tab-count"), "3", "#tabs must receive --agy-tab-count");
+            tbDoc30.documentElement.dataset.agyBoot = "ready";
+
+            // Add a4 and switch active tab -> existing nodes keep exact identity, only a4 gets .agy-tab-enter
+            tbSse30.get("accounts")({
+                data: JSON.stringify({
+                    activeId: "a2", viewMode: "tab", openTabOrder: ["a1", "a2", "a3", "a4"],
+                    accounts: [{ id: "a1", displayName: "One" }, { id: "a2", displayName: "Two" }, { id: "a3", displayName: "Three" }, { id: "a4", displayName: "Four" }],
+                }),
+            });
+            const tabsAfterAdd = tabsContainer30.children.filter((n) => n.classList.contains("tab"));
+            assert.strictEqual(tabsAfterAdd[0], tabNodes30[0], "Adding tab must preserve existing a1 DOM node");
+            assert.strictEqual(tabsAfterAdd[1], tabNodes30[1], "Adding tab must preserve existing a2 DOM node");
+            assert(tabsAfterAdd[3].classList.contains("agy-tab-enter"), "Newly opened tab a4 must get .agy-tab-enter");
+            assert(!tabsAfterAdd[0].classList.contains("agy-tab-enter"), "Existing tab a1 must NOT re-play .agy-tab-enter");
+
+            // Close a3 -> node stays briefly with .agy-tab-exit then detaches after timer
+            tbSse30.get("accounts")({
+                data: JSON.stringify({
+                    activeId: "a2", viewMode: "tab", openTabOrder: ["a1", "a2", "a4"],
+                    accounts: [{ id: "a1", displayName: "One" }, { id: "a2", displayName: "Two" }, { id: "a4", displayName: "Four" }],
+                }),
+            });
+            assert(tabNodes30[2].classList.contains("agy-tab-exit"), "Closed tab a3 must transition smoothly via .agy-tab-exit before removal");
+            for (const t of tbTimers30) if (!t.cleared) t.fn();
+            assert(!tabsContainer30.children.includes(tabNodes30[2]), "Closed tab a3 must detach cleanly after exit timer completes");
+
+            // B) Picker Keyed Reconciler + GPU Scale Quota Bars + Closing Modals
+            const pkHtml30 = shRenderer30.renderPickerHtml(40131, "tok_pk_30", {
+                getAccountsSnapshot: () => ({
+                    activeId: "a1", viewMode: "picker", openTabOrder: ["a1"],
+                    accounts: [{ id: "a1", displayName: "Alpha", quotas: [{ label: "Claude Models", remainingFraction: 0.8 }] }],
+                    platform: process.platform,
+                }),
+            });
+            const pkScript30 = /<script>([\s\S]*)<\/script>/.exec(pkHtml30)[1];
+            const pkSse30 = new Map();
+            const pkTimers30 = [];
+            const pkEls30 = new Map();
+            const mkPk30 = (tag, id = "") => mkTb30(tag, id);
+            const pkDoc30 = {
+                documentElement: mkPk30("html"), body: mkPk30("body"), hidden: false,
+                activeElement: null,
+                createElement: (t) => mkPk30(t),
+                getElementById: (id) => { if (!pkEls30.has(id)) pkEls30.set(id, mkPk30("div", id)); return pkEls30.get(id); },
+                querySelector: (s) => (s === ".bar" ? tbDoc30.getElementById("bar") : null), querySelectorAll: () => [], addEventListener() {}, removeEventListener() {},
+            };
+            const pkWin30 = {
+                document: pkDoc30, innerWidth: 1280, innerHeight: 800,
+                matchMedia: () => ({ matches: false, addEventListener() {} }),
+                addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+            };
+            const sbPk30 = {
+                window: pkWin30, document: pkDoc30,
+                EventSource: class { addEventListener(ev, fn) { pkSse30.set(ev, fn); } close() {} },
+                fetch: () => Promise.resolve({ json: () => Promise.resolve({}) }),
+                requestAnimationFrame: (fn) => { fn(); return 1; }, cancelAnimationFrame() {},
+                setTimeout: (fn, ms) => { const e = { fn, ms, cleared: false }; pkTimers30.push(e); return e; },
+                clearTimeout: (e) => { if (e) e.cleared = true; },
+                setInterval: () => 1, clearInterval() {},
+                Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, Promise, RegExp, encodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+            };
+            sbPk30.window.window = sbPk30.window;
+            vm.runInNewContext(pkScript30, sbPk30, { filename: "picker30.motion.test.js" });
+            const pkGrid30 = pkEls30.get("grid");
+            const firstCard30 = pkGrid30.children[0];
+            const collectHtml30 = (el) => (!el ? "" : (el.innerHTML || "") + (el.children || []).map(collectHtml30).join(""));
+            const cardHtml30 = collectHtml30(firstCard30);
+            assert(firstCard30 && cardHtml30.includes("transform:scaleX(") && !/q-fill"[^>]*width:\s*80%/.test(cardHtml30), "Picker card quota bar must render via GPU scaleX() transform rather than layout width%");
+            pkDoc30.documentElement.dataset.agyBoot = "ready";
+            pkSse30.get("accounts")({
+                data: JSON.stringify({
+                    activeId: "a1", viewMode: "picker", openTabOrder: ["a1", "a2"],
+                    accounts: [
+                        { id: "a1", displayName: "Alpha", quotas: [{ label: "Claude Models", remainingFraction: 0.6 }] },
+                        { id: "a2", displayName: "Beta", quotas: [{ label: "Claude Models", remainingFraction: 0.9 }] },
+                    ],
+                }),
+            });
+            assert.strictEqual(pkGrid30.children[0], firstCard30, "Keyed Picker reconciler must reuse existing a1 card node");
+            assert(pkGrid30.children[1].classList.contains("agy-card-enter"), "Newly added account card a2 must receive .agy-card-enter");
+            pkSse30.get("accounts")({
+                data: JSON.stringify({
+                    activeId: "a1", viewMode: "picker", openTabOrder: ["a1"],
+                    accounts: [{ id: "a1", displayName: "Alpha" }],
+                }),
+            });
+            assert(pkGrid30.children.some((c) => c.classList.contains("agy-card-exit")), "Removed account card a2 must exit smoothly via .agy-card-exit");
+            for (const t of pkTimers30) if (!t.cleared) t.fn();
+            assert.strictEqual(pkGrid30.children.length, 1, "Removed account card a2 must be detached after exit timer");
+        }
+
+        // [31/31] Picker pre-sync replay guard (0ms bright flash & 0ms header blank) + deferred accounts flush + TabBar parallax bridge
+        {
+            console.log("[31/31] Testing Picker preSync everVisiblyRevealed guard, deferred render flush & /tabs/parallax route...");
+            const shRenderer31 = require(path.join(ROOT, "customization/agy/shell/shellRenderer.js"));
+            const pkHtml31 = shRenderer31.renderPickerHtml(40132, "tok_pk_31", {
+                initialVisible: false,
+                getAccountsSnapshot: () => ({
+                    activeId: "a1", viewMode: "tab", openTabOrder: ["a1"],
+                    accounts: [{ id: "a1", displayName: "Alpha" }],
+                    platform: process.platform,
+                }),
+            });
+            const pkScript31 = /<script>([\s\S]*)<\/script>/.exec(pkHtml31)[1];
+            const pkSse31 = new Map();
+            const pkEls31 = new Map();
+            const pkWinEvs31 = new Map();
+            const mkPk31 = (tag, id = "") => {
+                const a = new Map();
+                const ch = [];
+                const e = {
+                    nodeType: 1, tagName: String(tag).toUpperCase(), id, className: "", dataset: {}, hidden: false,
+                    children: ch, childNodes: ch, style: { display: "", opacity: "", transform: "", filter: "", setProperty() {}, getPropertyValue: () => "", removeProperty() {} },
+                    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+                    setAttribute(k, v) { a.set(k, String(v)); if (k.startsWith("data-")) e.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v); },
+                    getAttribute: (k) => a.get(k) ?? null,
+                    removeAttribute(k) { a.delete(k); if (k.startsWith("data-")) delete e.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())]; },
+                    appendChild(c) { ch.push(c); return c; }, append(...ns) { ns.forEach((c) => ch.push(c)); },
+                    replaceChildren(...ns) { ch.length = 0; ch.push(...ns); },
+                    addEventListener() {}, removeEventListener() {},
+                };
+                return e;
+            };
+            const pkDoc31 = {
+                documentElement: mkPk31("html"), body: mkPk31("body"), hidden: true,
+                createElement: (t) => mkPk31(t),
+                getElementById: (id) => { if (!pkEls31.has(id)) pkEls31.set(id, mkPk31("div", id)); return pkEls31.get(id); },
+                querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {},
+            };
+            const CE31 = class { constructor(t, o) { this.type = t; this.detail = o?.detail; } };
+            const pkWin31 = {
+                document: pkDoc31, innerWidth: 1920, innerHeight: 1080, CustomEvent: CE31,
+                matchMedia: () => ({ matches: false, addEventListener() {} }),
+                addEventListener(ev, fn) { if (!pkWinEvs31.has(ev)) pkWinEvs31.set(ev, []); pkWinEvs31.get(ev).push(fn); },
+                removeEventListener() {},
+                dispatchEvent(ev) { for (const fn of (pkWinEvs31.get(ev.type) || []).slice()) fn(ev); },
+            };
+            const sbPk31 = {
+                window: pkWin31, document: pkDoc31, CustomEvent: CE31,
+                EventSource: class { addEventListener(ev, fn) { pkSse31.set(ev, fn); } close() {} },
+                fetch: () => Promise.resolve({ ok: true, json: async () => ({}) }),
+                requestAnimationFrame: (fn) => { fn(); return 1; }, cancelAnimationFrame() {},
+                setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+                Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, Promise, RegExp, encodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+            };
+            sbPk31.window.window = sbPk31.window;
+            vm.runInNewContext(pkScript31, sbPk31, { filename: "picker31.presync.test.js" });
+
+            const pkGrid31 = pkEls31.get("grid");
+            assert.strictEqual(pkGrid31.children.length, 1);
+            // Simulate hidden SSE update queued while Picker is invisible
+            pkSse31.get("accounts")({
+                data: JSON.stringify({
+                    activeId: "a1", viewMode: "tab", openTabOrder: ["a1", "a2"],
+                    accounts: [{ id: "a1", displayName: "Alpha" }, { id: "a2", displayName: "Beta" }],
+                }),
+            });
+            assert.strictEqual(pkGrid31.children.length, 1, "Hidden Picker must defer SSE re-render until preSync/show");
+            // Open Picker from active tab -> __agyPreSyncFrame must flush deferred render & mark ready WITHOUT triggering later cold replay flash
+            pkDoc31.hidden = false;
+            await pkWin31.__agyPreSyncFrame({ fromTabSwitch: true, parallax: { nx: 0.25, ny: -0.5 } });
+            assert.strictEqual(pkGrid31.children.length, 2, "__agyPreSyncFrame must flush deferred accounts render BEFORE raising Picker above tab");
+            assert.strictEqual(pkDoc31.documentElement.getAttribute("data-agy-boot"), "ready");
+            // Even if host sends a late cold reveal event, already pre-synced Picker must NEVER revert data-agy-boot back to 'pending' (bright flash / blank header!)
+            pkWin31.dispatchEvent(new CE31("agy-reveal", { detail: { cold: true, firstReveal: true, view: "picker", fromTabSwitch: true } }));
+            assert.strictEqual(pkDoc31.documentElement.getAttribute("data-agy-boot"), "ready", "Pre-synced Picker must NEVER reset data-agy-boot back to 'pending' on agy-reveal");
+
+            // Check /tabs/parallax route & tabbar pointermove bridge wiring
+            const accPluginSrc31 = fs.readFileSync(path.join(ROOT, "customization/agy/plugins/accountsPlugin.js"), "utf8");
+            const tbJsSrc31 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/tabbar.js"), "utf8");
+            assert(accPluginSrc31.includes('"/tabs/parallax"') && tbJsSrc31.includes('"/tabs/parallax"'), "accountsPlugin.js and tabbar.js must wire /tabs/parallax cursor continuity bridge");
+        }
+
+        // Antigravity 2.39.0 parity: windowState transientBounds guard, dynamic RUN_IN_BACKGROUND tray,
+        // CUA sub-flags refresh, exitComputerFgStage ordering before flushTrackedWindowState, and RU i18n
+        {
+            const hooks239 = JSON.parse(fs.readFileSync(path.join(ROOT, "customization/hooks/host-hooks.json"), "utf8"));
+            const wsEntry = hooks239.files.find((f) => f.target === "dist/windowState.js");
+            assert(wsEntry && wsEntry.hooks[0].code.includes("transientBoundsWindows.delete(win);"),
+                "2.39.0 window-state-safe-dispose hook must preserve transientBoundsWindows.delete(win)");
+
+            const appLifecycle239 = require(path.join(ROOT, "customization/agy/host/appLifecycle.js"));
+            const tabManager239 = require(path.join(ROOT, "customization/agy/services/tabManager.js"));
+            const pluginHost239 = require(path.join(ROOT, "customization/agy/core/pluginHost.js"));
+            const origIsEnabled = pluginHost239.isPluginEnabled;
+            const origCreateWin = tabManager239.createMainTabWindow;
+            const origOpenAcc = tabManager239.openOrActivateAccount;
+            const origSetActiveCb = tabManager239.setActiveLsChangedCallback;
+            const origSyncShortcuts = tabManager239.syncGlobalShortcuts;
+            const origProxyAuth = tabManager239.ensureProxyAuthHandler;
+            const origCloseQuit = tabManager239.closeAllViewsForQuit;
+            const origUnregSc = tabManager239.unregisterAllGlobalShortcuts;
+
+            const events239 = [];
+            let storageCb239 = null;
+            let runInBgCb239 = null;
+            let trayCreateCount = 0;
+            let trayDestroyCount = 0;
+            let appLocksRefreshCount = 0;
+            let subFlagsRefreshCount = 0;
+
+            pluginHost239.isPluginEnabled = (n) => n === "accounts";
+            tabManager239.createMainTabWindow = async () => {};
+            tabManager239.openOrActivateAccount = async () => {};
+            tabManager239.setActiveLsChangedCallback = () => {};
+            tabManager239.syncGlobalShortcuts = () => {};
+            tabManager239.ensureProxyAuthHandler = () => {};
+            tabManager239.closeAllViewsForQuit = async () => {};
+            tabManager239.unregisterAllGlobalShortcuts = () => {};
+
+            try {
+                const booted = await appLifecycle239.bootTabbedApplication({
+                    app: { getName: () => "Antigravity", isPackaged: true, focus() {}, quit() {} },
+                    Menu: { getApplicationMenu: () => null },
+                    constants: {
+                        WINDOW_ORIGIN: "https://127.0.0.1",
+                        RC_BROWSER_STREAM_FLAG: "rc_bs",
+                        CUSTOM_FLAG_OVERRIDES_STORAGE_KEY: "custom_flags",
+                        CUA_FG_STAGE_MODE_FLAG: "cua_stage",
+                        CUA_TRAY_FLAG: "cua_tray",
+                    },
+                    lsLogPath: "",
+                    electronLogFile: "",
+                    wslOptions: {},
+                    hostBridgeServer: { close: async () => {} },
+                    storageManager: {
+                        getItemsSync: () => ({}),
+                        onDidChange: (cb) => {
+                            if (!storageCb239) storageCb239 = cb;
+                            return { dispose() {} };
+                        },
+                    },
+                    computerUseOn: false,
+                    registerComputerUse: () => {},
+                    computerMod: {
+                        refreshComputerAppLocks: () => { appLocksRefreshCount++; },
+                        refreshComputerSubFlags: () => { subFlagsRefreshCount++; },
+                        exitComputerFgStage: () => { events239.push("exitComputerFgStage"); },
+                    },
+                    mendelFlagSyncMod: {
+                        evaluateRemoteControlBrowserStreamEnabled: () => false,
+                        startMendelFlagSync: () => ({ dispose() {} }),
+                    },
+                    browserViewerHandlerMod: {
+                        registerBrowserViewer() {},
+                        unregisterBrowserViewer: async () => {},
+                        syncBrowserViewerHostPresence() {},
+                    },
+                    captureWindowMod: { disposeCaptureWindow() {} },
+                    menuMod: {
+                        setupApplicationMenu() {},
+                        wslConnectMenuTemplate: async () => null,
+                        wslReopenLocallyTemplate: () => null,
+                    },
+                    trayMod: {
+                        createTray: () => { trayCreateCount++; },
+                        destroyTray: () => { trayDestroyCount++; },
+                        insertTrayMenuItem() {},
+                    },
+                    updaterMod: { initAutoUpdater() {}, getLastState: () => ({ type: "idle" }) },
+                    openStartupSshWindows: () => {},
+                    cliProfile: "",
+                    pendingDeepLink: null,
+                    plugins: [],
+                    hostDeps: {
+                        languageServer: { setupLocalCertTrust() {}, configureLanguageServerPool() {}, killLanguageServer: async () => {} },
+                        utils: { getHubWindows: () => [], getFocusedHubWindow: () => null },
+                    },
+                    settingsService: {
+                        onSettingChanged: (_k, cb) => { runInBgCb239 = cb; return { dispose() {} }; },
+                        getSetting: async () => false,
+                    },
+                    settingsServiceMod: { SettingKey: { RUN_IN_BACKGROUND: "runInBackground" } },
+                    isQuitting: () => false,
+                    getBrowserViewerRegistered: () => false,
+                    setBrowserViewerRegistered() {},
+                    getBrowserViewerStorageSub: () => null,
+                    setBrowserViewerStorageSub() {},
+                    getMendelFlagSync: () => null,
+                    setMendelFlagSync() {},
+                    setHasStarted() {},
+                });
+                assert.strictEqual(booted, true);
+                assert.strictEqual(trayCreateCount, 0, "2.39.0: Tray must NOT be created when RUN_IN_BACKGROUND is false");
+                assert(typeof runInBgCb239 === "function", "2.39.0: Must subscribe to RUN_IN_BACKGROUND setting");
+                runInBgCb239(true);
+                assert.strictEqual(trayCreateCount, 1, "2.39.0: Enabling RUN_IN_BACKGROUND must create tray");
+                runInBgCb239(false);
+                assert.strictEqual(trayDestroyCount, 1, "2.39.0: Disabling RUN_IN_BACKGROUND must destroy tray");
+                runInBgCb239(true);
+                assert.strictEqual(trayCreateCount, 2);
+
+                // CUA 2.39.0 flags refresh
+                assert(typeof storageCb239 === "function");
+                storageCb239({ cua_stage: true });
+                assert.strictEqual(appLocksRefreshCount, 1, "2.39.0: CUA_FG_STAGE_MODE_FLAG change must trigger refreshComputerAppLocks");
+                storageCb239({ cua_tray: true });
+                assert.strictEqual(subFlagsRefreshCount, 1, "2.39.0: CUA_TRAY_FLAG change must trigger refreshComputerSubFlags");
+
+                // before-quit must exit Stage Mode BEFORE flushing window bounds and destroy tray
+                await appLifecycle239.handleBeforeQuitCleanup({
+                    electron: { BrowserWindow: { getAllWindows: () => [] } },
+                    utils: { getHubWindows: () => [], getFocusedHubWindow: () => null },
+                    windowState: { flushTrackedWindowState: () => { events239.push("flushTrackedWindowState"); } },
+                    captureWindow: { disposeCaptureWindow() {} },
+                    computerMod: { exitComputerFgStage: () => { events239.push("exitComputerFgStage"); } },
+                    trayMod: { destroyTray: () => { trayDestroyCount++; } },
+                    lsPoolMod: { killLanguageServer: async () => {} },
+                });
+                assert.deepStrictEqual(events239, ["exitComputerFgStage", "flushTrackedWindowState"],
+                    "2.39.0: exitComputerFgStage must run BEFORE flushTrackedWindowState on quit");
+                assert.strictEqual(trayDestroyCount, 2, "2.39.0: Quit cleanup must destroy active tray");
+            } finally {
+                pluginHost239.isPluginEnabled = origIsEnabled;
+                tabManager239.createMainTabWindow = origCreateWin;
+                tabManager239.openOrActivateAccount = origOpenAcc;
+                tabManager239.setActiveLsChangedCallback = origSetActiveCb;
+                tabManager239.syncGlobalShortcuts = origSyncShortcuts;
+                tabManager239.ensureProxyAuthHandler = origProxyAuth;
+                tabManager239.closeAllViewsForQuit = origCloseQuit;
+                tabManager239.unregisterAllGlobalShortcuts = origUnregSc;
+            }
+
+            // 2.39.0 RU i18n coverage (sidebar display/filter menu, API Keys, Conversation Forking, Save Image)
+            const i18nPlugin239 = require(path.join(ROOT, "customization/agy/plugins/i18nPlugin.js"));
+            const sbI18n239 = vm.createContext({
+                window: {},
+                localStorage: { getItem: () => JSON.stringify({ lang: "en" }) },
+                document: { querySelectorAll: () => [], documentElement: { nodeType: 1 }, createTreeWalker: () => ({ nextNode: () => null }) },
+                MutationObserver: function () { return { observe() {}, disconnect() {} }; },
+            });
+            vm.runInContext(i18nPlugin239.buildI18nClientJs(), sbI18n239);
+            const tr239 = sbI18n239.window.__agyI18n;
+            assert.strictEqual(tr239._translateTextForTest("Sort By"), "Сортировка");
+            assert.strictEqual(tr239._translateTextForTest("Manual Order"), "Вручную");
+            assert.strictEqual(tr239._translateTextForTest("Filters"), "Фильтры");
+            assert.strictEqual(tr239._translateTextForTest("Last Activity"), "Последняя активность");
+            assert.strictEqual(tr239._translateTextForTest("Any time"), "За всё время");
+            assert.strictEqual(tr239._translateTextForTest("14 days"), "14 дней");
+            assert.strictEqual(tr239._translateTextForTest("Show Automations"), "Показывать автоматизации");
+            assert.strictEqual(tr239._translateTextForTest("Show Plugins"), "Показывать плагины");
+            assert.strictEqual(tr239._translateTextForTest("Subtitle"), "Подзаголовок");
+            assert.strictEqual(tr239._translateTextForTest("Decorations"), "Значки");
+            assert.strictEqual(tr239._translateTextForTest("API Keys"), "API-ключи");
+            assert.strictEqual(tr239._translateTextForTest("Gemini API Key"), "API-ключ Gemini");
+            assert.strictEqual(tr239._translateTextForTest("Fork Conversation"), "Создать ветку диалога");
+            assert.strictEqual(tr239._translateTextForTest("Fork in New Git Worktree"), "Ветка в новом Git Worktree");
+            assert.strictEqual(tr239._translateTextForTest("Forked from Main Chat"), "Ответвлено от Main Chat");
+            assert.strictEqual(tr239._translateTextForTest("Save Image"), "Сохранить изображение");
+            assert.strictEqual(tr239._translateTextForTest("Relaunch"), "Перезапустить");
         }
     } finally {
         Module._load = origLoad;

@@ -216,7 +216,7 @@ function isQueryTokenAllowedPath(pathname) {
         const sub = p.slice("/accounts/avatar/".length);
         return Boolean(sub && !sub.includes("/") && !sub.includes("\\") && !sub.includes(".."));
     }
-    return p === "/events" || p.startsWith("/stream/") || p === "/media/cover" || p.startsWith("/shell/");
+    return p === "/events" || p.startsWith("/stream/") || p.startsWith("/poster/") || p === "/media/cover" || p.startsWith("/shell/");
 }
 
 function defaultIsAllowedOrigin(origin, port = serverPort) {
@@ -450,6 +450,69 @@ function handleHttpRequest(req, res) {
             };
             req.on("close", cleanupSse);
             res.on("close", cleanupSse);
+            return;
+        }
+
+        if (reqUrl.pathname === "/ui/ready") {
+            if (req.method !== "POST") {
+                res.writeHead(405, { "Content-Type": "application/json; charset=utf-8" });
+                res.end('{"ok":false,"error":"method_not_allowed"}');
+                return;
+            }
+            const chunks = [];
+            let totalBytes = 0;
+            let aborted = false;
+            req.on("data", (chunk) => {
+                if (aborted) return;
+                totalBytes += chunk.length;
+                if (totalBytes > 4096) {
+                    aborted = true;
+                    if (!res.headersSent) {
+                        res.writeHead(413, { "Content-Type": "application/json; charset=utf-8" });
+                        res.end('{"ok":false,"error":"payload_too_large"}');
+                    }
+                    try { req.destroy?.(); } catch {}
+                    return;
+                }
+                chunks.push(chunk);
+            });
+            req.on("end", () => {
+                if (aborted) return;
+                let parsed = {};
+                try {
+                    const raw = Buffer.concat(chunks).toString("utf8").trim();
+                    if (raw) parsed = JSON.parse(raw);
+                } catch {
+                    parsed = {};
+                }
+                const rawView = typeof parsed?.view === "string" ? parsed.view.trim().toLowerCase() : "";
+                const validView = rawView === "tabbar" || rawView === "picker" || rawView === "tab" ? rawView : "";
+                const isShell = check.authRole === "shell";
+                if (!isShell && (rawView === "tabbar" || rawView === "picker")) {
+                    if (!res.headersSent) {
+                        res.writeHead(403, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+                        res.end('{"ok":false,"error":"forbidden_shell_view"}');
+                    }
+                    return;
+                }
+                const view = isShell ? (validView || "picker") : "tab";
+                const profile = isShell
+                    ? (typeof parsed?.profile === "string" ? parsed.profile.trim().toLowerCase().slice(0, 64) : "")
+                    : String(check.authProfile || "default").trim().toLowerCase();
+                const reason = typeof parsed?.reason === "string" ? parsed.reason.trim().slice(0, 48) : "ready";
+                emit("ui-ready", {
+                    view,
+                    profile,
+                    reason,
+                    domReady: typeof parsed?.domReady === "boolean" ? parsed.domReady : undefined,
+                    authRole: check.authRole || "tab",
+                    ts: Date.now(),
+                });
+                if (!res.headersSent) {
+                    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+                    res.end('{"ok":true}');
+                }
+            });
             return;
         }
 

@@ -1,6 +1,6 @@
 [package]
 name = "ave-maria-patcher"
-version = "2.38.0"
+version = "2.2.0"
 description = "Ave Maria Patcher for Google Antigravity"
 edition = "2021"
 

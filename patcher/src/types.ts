@@ -75,6 +75,8 @@ export interface UpdateCheckResult {
   latestVersion: string | null;
   hasUpdate: boolean;
   releaseUrl: string;
+  downloadUrl?: string | null;
+  assetName?: string | null;
   releaseNotes: string | null;
   checkedAt: string;
   error: string | null;

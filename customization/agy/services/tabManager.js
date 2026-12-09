@@ -120,6 +120,30 @@ const _lastViewVisibleMap = new WeakMap();
 const _lastVisibilityByWc = new WeakMap();
 const _lastAudioAllowedByWc = new WeakMap();
 const _lastAppliedProxySig = new WeakMap();
+const _hiddenViewDetachTimers = new WeakMap();
+const _detachedHiddenViews = new WeakSet();
+const _lastBgThrottlingByWc = new WeakMap();
+const HIDDEN_VIEW_DETACH_DELAY_MS = 15000;
+const WINDOW_REVEAL_FALLBACK_MS = 1400;
+const TAB_UI_READY_GRACE_MS = 450;
+const TAB_SPLASH_MEDIA_GRACE_MS = 1000;
+const BG_RESTORE_AFTER_PRIMARY_GRACE_MS = 2200;
+const PICKER_IDLE_PREWARM_DELAY_MS = 450;
+let _mainWinRevealed = false;
+let _mainWinRevealTimer = null;
+let _mainWinTabGraceTimer = null;
+let _pickerIdlePrewarmTimer = null;
+let _mainWinRevealFn = null;
+let _mainWinMaybeRevealFn = null;
+let _pickerEverRevealed = false;
+let _pickerUrlLoaded = false;
+let _pickerUrl = "";
+let _curtainShowingSplash = false;
+let _lastKnownCursorNorm = { nx: 0, ny: 0 };
+let _lastCommittedParallaxNorm = null;
+const _localFxEpochs = { videoEpochMs: Date.now(), weatherEpochMs: Date.now() };
+let _mainWinReadyState = { tabbar: false, picker: false, initialAccountId: "", initialTabReady: false };
+let _unsubUiReady = null;
 let _lastMainWindowTitle = "";
 let _viewMode = "picker"; // "picker" | "tab"
 let _activeAccountId = "";
@@ -133,6 +157,7 @@ let _isQuitting = false;
 let _sessionPersistFrozen = false;
 let _pendingRestoreIds = new Set();
 let _restoringOrderRank = null;
+const _restoreGraceFinishers = new Set();
 let _lastSavedSessionSig = "";
 let _detachResizeListeners = null;
 let _proxyRefreshTimer = null;
@@ -428,8 +453,106 @@ function attachPrivacyInputSync(wc) {
     });
 }
 
+function cancelHiddenViewDetach(view) {
+    if (!view) return;
+    const tid = _hiddenViewDetachTimers.get(view);
+    if (tid) {
+        clearTimeout(tid);
+        _hiddenViewDetachTimers.delete(view);
+    }
+}
+
+function syncViewBackgroundThrottling(wc, throttled) {
+    if (!wc || wc.isDestroyed?.() || typeof wc.setBackgroundThrottling !== "function") return;
+    const next = Boolean(throttled);
+    if (_lastBgThrottlingByWc.get(wc) === next) return;
+    _lastBgThrottlingByWc.set(wc, next);
+    try { wc.setBackgroundThrottling(next); } catch {}
+}
+
+async function confirmCompositorFrame(wc, timeoutMs = 160) {
+    if (!wc || wc.isDestroyed?.() || typeof wc.capturePage !== "function") return false;
+    let tid = null;
+    try {
+        const cap = Promise.resolve(wc.capturePage({ x: 0, y: 0, width: 1, height: 1 })).then(() => true, () => false);
+        const guard = new Promise((r) => {
+            tid = setTimeout(() => r(false), Math.max(24, Number(timeoutMs) || 160));
+            tid.unref?.();
+        });
+        return Boolean(await Promise.race([cap, guard]));
+    } catch {
+        return false;
+    } finally {
+        if (tid) clearTimeout(tid);
+    }
+}
+
+function ensureChildViewAttached(view) {
+    if (!view || !hasMainWindow()) return false;
+    cancelHiddenViewDetach(view);
+    const cv = _mainWin.contentView;
+    if (!cv || typeof cv.addChildView !== "function") return false;
+    const wasDetached = _detachedHiddenViews.has(view);
+    const children = Array.isArray(cv.children) ? cv.children : null;
+    if (!wasDetached && children && children.includes(view)) return false;
+    if (wasDetached || (children && !children.includes(view))) {
+        insertChildViewBeforeTabBar(view);
+        _detachedHiddenViews.delete(view);
+        if (wasDetached) _lastViewBoundsMap.delete(view);
+        return true;
+    }
+    return false;
+}
+
+function insertChildViewBeforeTabBar(view, targetIndex = null) {
+    if (!view || !hasMainWindow() || !_mainWin.contentView) return false;
+    const cv = _mainWin.contentView;
+    const children = Array.isArray(cv.children) ? cv.children : null;
+    if (children && children.includes(view)) return false;
+    try {
+        if (children) {
+            const barIdx = (_tabBarView && _tabBarVisible) ? children.indexOf(_tabBarView) : -1;
+            let idx = (typeof targetIndex === "number" && targetIndex >= 0) ? targetIndex : children.length;
+            if (barIdx >= 0 && idx > barIdx) idx = barIdx;
+            idx = Math.max(0, Math.min(children.length, idx));
+            cv.addChildView(view, idx);
+        } else {
+            cv.addChildView(view);
+            ensureTabBarOnTop();
+        }
+        return true;
+    } catch {}
+    return false;
+}
+
+function scheduleHiddenViewDetach(view, delayMs = HIDDEN_VIEW_DETACH_DELAY_MS) {
+    if (!view || !hasMainWindow()) return;
+    cancelHiddenViewDetach(view);
+    const ms = Math.max(0, Number(delayMs) || 0);
+    const tid = setTimeout(() => {
+        _hiddenViewDetachTimers.delete(view);
+        if (!hasMainWindow() || _isQuitting) return;
+        if (_lastViewVisibleMap.get(view) !== false) return;
+        if (view.webContents?.isDestroyed?.()) return;
+        if (_viewMode === "picker" && view === _pickerView) return;
+        if (_viewMode === "tab" && _activeAccountId) {
+            const activeTab = _tabs.get(_activeAccountId);
+            if (activeTab && activeTab.view === view) return;
+        }
+        // Keep live tabs & Picker stably attached in BaseWindow.contentView (NEVER removeChildView on live views:
+        // re-attaching a removed WebContentsView on Windows Electron/DWM causes 5-frame/83ms pure black screens).
+        // Throttling + setVisible(false) + renderer hidden-tab <video> pause already reclaim GPU/decoder budget.
+        setViewVisibleIfChanged(view, false);
+        syncViewBackgroundThrottling(view.webContents, true);
+    }, ms);
+    tid.unref?.();
+    _hiddenViewDetachTimers.set(view, tid);
+}
+
 function safeCloseView(view, hostContentView) {
     if (!view) return;
+    cancelHiddenViewDetach(view);
+    _detachedHiddenViews.delete(view);
     if (hostContentView) {
         try {
             hostContentView.removeChildView?.(view);
@@ -692,6 +815,30 @@ function teardownAllViews(opts = {}) {
         clearInterval(_proxyRefreshTimer);
         _proxyRefreshTimer = null;
     }
+    if (_mainWinRevealTimer) {
+        clearTimeout(_mainWinRevealTimer);
+        _mainWinRevealTimer = null;
+    }
+    if (_mainWinTabGraceTimer) {
+        clearTimeout(_mainWinTabGraceTimer);
+        _mainWinTabGraceTimer = null;
+    }
+    if (_pickerIdlePrewarmTimer) {
+        clearTimeout(_pickerIdlePrewarmTimer);
+        _pickerIdlePrewarmTimer = null;
+    }
+    if (typeof _unsubUiReady === "function") {
+        try { _unsubUiReady(); } catch {}
+        _unsubUiReady = null;
+    }
+    _mainWinRevealed = false;
+    _mainWinRevealFn = null;
+    _mainWinMaybeRevealFn = null;
+    _pickerEverRevealed = false;
+    _pickerUrlLoaded = false;
+    _pickerUrl = "";
+    _curtainShowingSplash = false;
+    _mainWinReadyState = { tabbar: false, picker: false, initialAccountId: "", initialTabReady: false };
 
     const win = _mainWin;
     let hostContentView = null;
@@ -706,6 +853,10 @@ function teardownAllViews(opts = {}) {
     _tabOrder = [];
     _pendingRestoreIds.clear();
     _restoringOrderRank = null;
+    for (const finishFn of [..._restoreGraceFinishers]) {
+        try { finishFn(); } catch {}
+    }
+    _restoreGraceFinishers.clear();
     _activeAccountId = "";
     _pendingActivationAccountId = "";
     _pendingActivationSeq++;
@@ -722,6 +873,15 @@ function teardownAllViews(opts = {}) {
     for (const [accId, tab] of tabsSnapshot) {
         if (!tab) continue;
         tab.destroyed = true;
+        if (tab._uiReadyTimer) {
+            clearTimeout(tab._uiReadyTimer);
+            tab._uiReadyTimer = null;
+        }
+        if (tab._bgWarmupTimer) {
+            clearTimeout(tab._bgWarmupTimer);
+            tab._bgWarmupTimer = null;
+        }
+        tab._onUiReady = null;
         try {
             getAccountsDep().updateRuntimeState(accId, { tabOpen: false }, false);
         } catch {}
@@ -787,6 +947,23 @@ function getOpenAccountIds() {
     });
 }
 
+function getDisplayTabOrder() {
+    const live = getOpenAccountIds();
+    if (_pendingRestoreIds.size === 0) return live;
+    const merged = [...live];
+    for (const id of _pendingRestoreIds) {
+        if (!merged.includes(id)) merged.push(id);
+    }
+    if (_restoringOrderRank && _restoringOrderRank.size > 0 && merged.length > 1) {
+        merged.sort((a, b) => {
+            const ra = _restoringOrderRank.has(a) ? _restoringOrderRank.get(a) : Number.MAX_SAFE_INTEGER;
+            const rb = _restoringOrderRank.has(b) ? _restoringOrderRank.get(b) : Number.MAX_SAFE_INTEGER;
+            return ra - rb;
+        });
+    }
+    return merged;
+}
+
 function getTabBarHeight() {
     return hasMainWindow() ? _tabBarHeight : 0;
 }
@@ -820,7 +997,12 @@ function setActiveLsChangedCallback(cb) {
 function getContentBounds() {
     const effDefault = _tabBarVisible ? _tabBarHeight : 0;
     if (!hasMainWindow()) return { width: 1280, height: 800, barH: effDefault, bodyH: 800 - effDefault };
-    const [w, h] = _mainWin.getContentSize();
+    const rawSz = typeof _mainWin.getContentSize === "function"
+        ? _mainWin.getContentSize()
+        : (typeof _mainWin.getBounds === "function"
+            ? [_mainWin.getBounds()?.width, _mainWin.getBounds()?.height]
+            : [1280, 800]);
+    const [w, h] = Array.isArray(rawSz) ? rawSz : [1280, 800];
     const width = Math.max(0, Math.round(w || 0));
     const height = Math.max(0, Math.round(h || 0));
     const barH = _tabBarVisible ? Math.min(height, Math.max(MIN_TAB_BAR_HEIGHT, _tabBarHeight)) : 0;
@@ -859,6 +1041,90 @@ function setViewVisibleIfChanged(view, nextVisible) {
     return true;
 }
 
+function setCurtainViewVisible(nextVisible) {
+    if (!_curtainView || _curtainView.webContents?.isDestroyed?.()) return false;
+    const vis = Boolean(nextVisible);
+    if (vis && hasMainWindow()) {
+        try {
+            const { width, bodyH, barH } = getContentBounds();
+            if (width > 0 && bodyH > 0) {
+                setViewBoundsIfChanged(_curtainView, { x: 0, y: barH, width, height: bodyH });
+            }
+        } catch {}
+    }
+    return setViewVisibleIfChanged(_curtainView, vis);
+}
+
+function dismissBootSplashIfNeeded(keepCurtainVisible = false) {
+    if (!_curtainShowingSplash) {
+        setCurtainViewVisible(Boolean(keepCurtainVisible));
+        return false;
+    }
+    _curtainShowingSplash = false;
+    setCurtainViewVisible(Boolean(keepCurtainVisible));
+    if (_curtainView && !_curtainView.webContents?.isDestroyed?.()) {
+        try {
+            const color = _lastCurtainColor || resolveCurtainColor();
+            if (typeof getUtilsDep().buildHubCurtainDataUrl === "function") {
+                void Promise.resolve(_curtainView.webContents.loadURL(getUtilsDep().buildHubCurtainDataUrl(color))).catch(() => {});
+            }
+        } catch {}
+    }
+    return true;
+}
+
+function ensurePickerUrlLoaded() {
+    if (_pickerUrlLoaded || !_pickerView || _pickerView.webContents?.isDestroyed?.() || !_pickerUrl) return false;
+    _pickerUrlLoaded = true;
+    if (_pickerIdlePrewarmTimer) {
+        clearTimeout(_pickerIdlePrewarmTimer);
+        _pickerIdlePrewarmTimer = null;
+    }
+    void Promise.resolve(_pickerView.webContents.loadURL(_pickerUrl)).catch(() => {});
+    return true;
+}
+
+function schedulePickerIdlePrewarm() {
+    if (_pickerUrlLoaded || _pickerIdlePrewarmTimer || !_pickerUrl || _isQuitting) return;
+    _pickerIdlePrewarmTimer = setTimeout(() => {
+        _pickerIdlePrewarmTimer = null;
+        if (hasMainWindow() && !_isQuitting && !_pickerUrlLoaded) {
+            ensurePickerUrlLoaded();
+        }
+    }, PICKER_IDLE_PREWARM_DELAY_MS);
+    _pickerIdlePrewarmTimer.unref?.();
+}
+
+function getSharedFxEpochs() {
+    try {
+        const ep = getWallpaperDep().getFxEpochs?.();
+        if (ep && Number.isFinite(ep.videoEpochMs) && Number.isFinite(ep.weatherEpochMs)) return ep;
+    } catch {}
+    return _localFxEpochs;
+}
+
+function computeHostCursorNorm() {
+    try {
+        const scr = electron?.screen;
+        if (scr && typeof scr.getCursorScreenPoint === "function" && hasMainWindow() && typeof _mainWin.getContentBounds === "function") {
+            const pt = scr.getCursorScreenPoint();
+            const cb = _mainWin.getContentBounds();
+            if (pt && cb && Number.isFinite(pt.x) && Number.isFinite(pt.y) && Number.isFinite(cb.width) && cb.width > 0 && Number.isFinite(cb.height) && cb.height > 0) {
+                const barH = _tabBarVisible ? Math.min(cb.height, Math.max(MIN_TAB_BAR_HEIGHT, _tabBarHeight)) : 0;
+                const bodyH = Math.max(1, cb.height - barH);
+                const bodyW = Math.max(1, cb.width);
+                const rawNx = ((pt.x - (Number(cb.x) || 0)) / bodyW - 0.5) * 2;
+                const rawNy = ((pt.y - ((Number(cb.y) || 0) + barH)) / bodyH - 0.5) * 2;
+                const nx = Math.max(-1, Math.min(1, Math.round(rawNx * 10000) / 10000));
+                const ny = Math.max(-1, Math.min(1, Math.round(rawNy * 10000) / 10000));
+                _lastKnownCursorNorm = { nx, ny };
+                return _lastKnownCursorNorm;
+            }
+        }
+    } catch {}
+    return { ..._lastKnownCursorNorm };
+}
+
 function syncAllViewBounds() {
     if (!hasMainWindow()) return;
     let bounds;
@@ -876,14 +1142,14 @@ function syncAllViewBounds() {
             setViewBoundsIfChanged(_tabBarView, _tabBarVisible ? { x: 0, y: 0, width, height: barH } : { x: 0, y: 0, width: 0, height: 0 });
         } catch {}
     }
-    if (_curtainView && !_curtainView.webContents?.isDestroyed?.()) {
+    if (_curtainView && !_curtainView.webContents?.isDestroyed?.() && _lastViewVisibleMap.get(_curtainView) !== false) {
         try { setViewBoundsIfChanged(_curtainView, { x: 0, y: barH, width, height: bodyH }); } catch {}
     }
-    if (_pickerView && !_pickerView.webContents?.isDestroyed?.()) {
+    if (_pickerView && !_pickerView.webContents?.isDestroyed?.() && !_detachedHiddenViews.has(_pickerView)) {
         try { setViewBoundsIfChanged(_pickerView, { x: 0, y: barH, width, height: bodyH }); } catch {}
     }
     for (const tab of _tabs.values()) {
-        if (!tab.destroyed && tab.view && !tab.view.webContents?.isDestroyed?.()) {
+        if (!tab.destroyed && tab.view && !tab.view.webContents?.isDestroyed?.() && !_detachedHiddenViews.has(tab.view)) {
             try { setViewBoundsIfChanged(tab.view, { x: 0, y: barH, width, height: bodyH }); } catch {}
         }
     }
@@ -958,17 +1224,25 @@ function updateThemeChrome() {
     try { _mainWin.setBackgroundColor?.(nextColor); } catch {}
     if (_curtainView && !_curtainView.webContents?.isDestroyed?.()) {
         try { _curtainView.setBackgroundColor?.(nextColor); } catch {}
-        try {
-            if (typeof getUtilsDep().buildHubCurtainDataUrl === "function") {
-                void Promise.resolve(_curtainView.webContents.loadURL(getUtilsDep().buildHubCurtainDataUrl(nextColor))).catch(() => {});
-            }
-        } catch {}
+        if (!_curtainShowingSplash) {
+            try {
+                if (typeof getUtilsDep().buildHubCurtainDataUrl === "function") {
+                    void Promise.resolve(_curtainView.webContents.loadURL(getUtilsDep().buildHubCurtainDataUrl(nextColor))).catch(() => {});
+                }
+            } catch {}
+        }
     }
     if (_pickerView && !_pickerView.webContents?.isDestroyed?.()) {
         try { _pickerView.setBackgroundColor?.(nextColor); } catch {}
     }
     if (_tabBarView && !_tabBarView.webContents?.isDestroyed?.()) {
         try { _tabBarView.setBackgroundColor?.(nextColor); } catch {}
+    }
+    const activeTransparent = Boolean(getUtilsDep().isHubSurfaceTransparent?.(_mainWin));
+    for (const [id, tab] of _tabs.entries()) {
+        if (!tab || tab.destroyed || !tab.view || tab.view.webContents?.isDestroyed?.()) continue;
+        if (activeTransparent && _viewMode === "tab" && id === _activeAccountId) continue;
+        try { tab.view.setBackgroundColor?.(nextColor); } catch {}
     }
 }
 
@@ -1135,22 +1409,54 @@ function isWebContentsVisible(wc) {
     if (!accountId) return true;
     if (_viewMode === "tab" && _activeAccountId === accountId) return true;
     const tab = _tabs.get(accountId);
+    if (tab && !tab.destroyed && !tab.bgRestore && _pendingActivationAccountId === accountId) {
+        return true;
+    }
     if (tab && !tab.destroyed && !_activeAccountId && !tab.activatedOnce && !tab.bgRestore && (!_pendingActivationAccountId || _pendingActivationAccountId === accountId)) {
         return true;
     }
     return false;
 }
 
-function notifyTabVisibility(wc, visible, force = false) {
+function notifyTabVisibility(wc, visible, force = false, extraDetail = null) {
     if (!wc || wc.isDestroyed?.()) return false;
     const vis = Boolean(visible);
-    if (!force && _lastVisibilityByWc.get(wc) === vis) return false;
+    if (!force && !extraDetail && _lastVisibilityByWc.get(wc) === vis) return false;
     _lastVisibilityByWc.set(wc, vis);
+    const detail = { visible: vis };
+    if (vis) {
+        const epochs = getSharedFxEpochs();
+        if (!extraDetail?.postShow) {
+            detail.parallax = (_lastCommittedParallaxNorm && Number.isFinite(_lastCommittedParallaxNorm.nx) && Number.isFinite(_lastCommittedParallaxNorm.ny))
+                ? { nx: _lastCommittedParallaxNorm.nx, ny: _lastCommittedParallaxNorm.ny }
+                : computeHostCursorNorm();
+        }
+        detail.videoEpochMs = epochs.videoEpochMs;
+        detail.weatherEpochMs = epochs.weatherEpochMs;
+    }
+    if (extraDetail && typeof extraDetail === "object") {
+        Object.assign(detail, extraDetail);
+    }
     try {
+        const payload = JSON.stringify(detail);
         wc.executeJavaScript(
-            `try{window.dispatchEvent(new CustomEvent("agy-tab-visibility",{detail:{visible:${vis}}}));}catch{}`,
+            `try{window.dispatchEvent(new CustomEvent("agy-tab-visibility",{detail:${payload}}));}catch{}`,
             true
         ).catch(() => {});
+        return true;
+    } catch {}
+    return false;
+}
+
+function notifyViewReveal(wc, detail = {}) {
+    if (!wc || wc.isDestroyed?.()) return false;
+    try {
+        const payload = JSON.stringify(detail && typeof detail === "object" ? detail : {});
+        const res = wc.executeJavaScript?.(
+            `try{window.dispatchEvent(new CustomEvent("agy-reveal",{detail:${payload}}));}catch{}`,
+            true
+        );
+        if (res && typeof res.catch === "function") res.catch(() => {});
         return true;
     } catch {}
     return false;
@@ -1340,16 +1646,30 @@ const _sessionProxyAuth = new WeakMap();
 const _registeredLoginApps = new WeakSet();
 
 function resolveAppIconPath() {
+    try {
+        const hostIcon = getUtilsDep()?.getAppIconPath?.();
+        if (typeof hostIcon === "string" && hostIcon && fs.existsSync(hostIcon)) {
+            return hostIcon;
+        }
+    } catch {}
+    const fallbackPng = path.join(__dirname, "..", "..", "..", "icon.png");
+    const iconFile = process.platform === "win32" ? "icon.ico" : "icon.png";
     const candidates = [
-        path.join(__dirname, "..", "..", "..", "icon.png"),
+        path.join(__dirname, "..", "..", "..", iconFile),
+        fallbackPng,
+        path.join(__dirname, "..", iconFile),
         path.join(__dirname, "..", "icon.png"),
     ];
     for (const p of candidates) {
         try {
+            if (process.platform === "win32") {
+                const unpacked = p.replace(/([\\/])app\.asar([\\/])/, "$1app.asar.unpacked$2");
+                if (unpacked !== p && fs.existsSync(unpacked)) return unpacked;
+            }
             if (fs.existsSync(p)) return p;
         } catch {}
     }
-    return candidates[0];
+    return fallbackPng;
 }
 
 function resolvePreloadPath() {
@@ -1423,6 +1743,22 @@ async function applyAccountSessionProxy(ses, accountId, opts = {}) {
                 _proxiedSessions.delete(ses);
             } catch {}
         }
+        if (!opts.skipLsProxySync) {
+            try {
+                const syncDefaultLs = (p) => {
+                    if (p && p.url) {
+                        void Promise.resolve(getLsDep()?.syncProfileProxyIfNeeded?.(accountId, p, {
+                            forceOnChange: Boolean(opts.force),
+                        })).catch(() => {});
+                    }
+                };
+                if (opts && "resolvedProxy" in opts) {
+                    syncDefaultLs(opts.resolvedProxy);
+                } else if (pf && typeof pf.resolveExternalProxy === "function") {
+                    void Promise.resolve(pf.resolveExternalProxy(opts)).then(syncDefaultLs).catch(() => {});
+                }
+            } catch {}
+        }
         return null;
     }
     let proxy = null;
@@ -1461,6 +1797,13 @@ async function applyAccountSessionProxy(ses, accountId, opts = {}) {
     } catch (err) {
         console.warn(`[TabManager] setProxy failed for [${accountId}]: ${err?.message || err}`);
     }
+    if (proxy && proxy.url && !opts.skipLsProxySync) {
+        try {
+            void Promise.resolve(getLsDep()?.syncProfileProxyIfNeeded?.(accountId, proxy, {
+                forceOnChange: Boolean(opts.force),
+            })).catch(() => {});
+        } catch {}
+    }
     return proxy;
 }
 
@@ -1489,7 +1832,8 @@ async function syncAllTabProxies(force = false) {
         pf.resetProxyCache();
     }
     let jobs;
-    if (entries.some(([id]) => isAccountIsolated(id)) && pf && typeof pf.resolveExternalProxy === "function") {
+    const hasIsoTab = entries.some(([id]) => isAccountIsolated(id));
+    if ((hasIsoTab || process.platform === "win32") && pf && typeof pf.resolveExternalProxy === "function") {
         let resolvedProxy = null;
         try {
             resolvedProxy = (await pf.resolveExternalProxy({ force })) || null;
@@ -1498,6 +1842,15 @@ async function syncAllTabProxies(force = false) {
             t._lastProxySyncTs = Date.now();
             return applyAccountSessionProxy(t.session, id, { resolvedProxy, force: Boolean(force) });
         });
+        if (resolvedProxy && entries.every(([id]) => !isAccountIsolated(id))) {
+            for (const [id] of entries) {
+                try {
+                    void Promise.resolve(getLsDep()?.syncProfileProxyIfNeeded?.(id, resolvedProxy, {
+                        forceOnChange: Boolean(force),
+                    })).catch(() => {});
+                } catch {}
+            }
+        }
     } else {
         jobs = entries.map(([id, t]) => applyAccountSessionProxy(t.session, id, { force }));
     }
@@ -1576,17 +1929,36 @@ async function _createMainTabWindowImpl(storageManager, options = {}) {
                 height: _tabBarVisible ? _tabBarHeight : 32,
             },
         backgroundColor: curtainColor,
+        show: options?.show === true,
         trafficLightPosition: { x: 12, y: 12 },
     });
 
     _mainWin = baseWin;
+    _mainWinRevealed = options?.show === true;
+    _pickerEverRevealed = false;
+    _pickerUrlLoaded = false;
+    _pickerUrl = "";
+    _curtainShowingSplash = false;
+    if (_mainWinRevealTimer) { clearTimeout(_mainWinRevealTimer); _mainWinRevealTimer = null; }
+    if (_mainWinTabGraceTimer) { clearTimeout(_mainWinTabGraceTimer); _mainWinTabGraceTimer = null; }
+    if (_pickerIdlePrewarmTimer) { clearTimeout(_pickerIdlePrewarmTimer); _pickerIdlePrewarmTimer = null; }
+    if (typeof _unsubUiReady === "function") { try { _unsubUiReady(); } catch {} _unsubUiReady = null; }
 
-    // Background curtain below tabBar
+    const initialAccountId = typeof options?.initialAccountId === "string" ? options.initialAccountId.trim() : "";
+    const wpShellToken = getWallpaperDep().getShellServerToken?.() || getWallpaperDep().getLocalServerToken?.() || "";
+    const tokenQs = wpShellToken ? `?t=${encodeURIComponent(wpShellToken)}` : "";
+
+    // Background curtain below tabBar (displays zero-JS pure-CSS /shell/splash during cold tab startup)
     _curtainView = new WebContentsView({
         webPreferences: { sandbox: true, javascript: false },
     });
     _curtainView.setBackgroundColor(curtainColor);
-    void Promise.resolve(_curtainView.webContents.loadURL(getUtilsDep().buildHubCurtainDataUrl(curtainColor))).catch(() => {});
+    const wantBootSplash = Boolean(initialAccountId && wpPort > 0);
+    if (wantBootSplash) {
+        _curtainShowingSplash = true;
+    } else {
+        void Promise.resolve(_curtainView.webContents.loadURL(getUtilsDep().buildHubCurtainDataUrl(curtainColor))).catch(() => {});
+    }
 
     // Account Picker WebContentsView
     _pickerView = new WebContentsView({
@@ -1595,11 +1967,15 @@ async function _createMainTabWindowImpl(storageManager, options = {}) {
             contextIsolation: true,
             sandbox: true,
             devTools: getDebugConsoleDep().isDebugConsoleEnabled(),
-            transparent: false,
+            transparent: true,
             partition: "agy_shell",
         },
     });
     _pickerView.setBackgroundColor(curtainColor);
+    try { _pickerView.webContents?.setZoomFactor?.(_uiScaleFactor); } catch {}
+    _pickerView.webContents?.on?.("dom-ready", () => {
+        try { _pickerView?.webContents?.setZoomFactor?.(_uiScaleFactor); } catch {}
+    });
     attachDisplayMediaLoopbackHandler(_pickerView.webContents?.session);
     _pickerView.webContents.setWindowOpenHandler((details) => {
         void getExternalUrlDep().openExternalSafely(details.url, "unconfirmed");
@@ -1618,9 +1994,167 @@ async function _createMainTabWindowImpl(storageManager, options = {}) {
         },
     });
     _tabBarView.setBackgroundColor(curtainColor);
+    try { _tabBarView.webContents?.setZoomFactor?.(_uiScaleFactor); } catch {}
+    _tabBarView.webContents?.on?.("dom-ready", () => {
+        try { _tabBarView?.webContents?.setZoomFactor?.(_uiScaleFactor); } catch {}
+    });
     _tabBarView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 
+    _mainWinReadyState = {
+        tabbar: !_tabBarVisible,
+        picker: Boolean(initialAccountId),
+        splash: !(initialAccountId && wpPort > 0),
+        initialAccountId,
+        initialTabReady: false,
+    };
+
+    const revealMainWindow = (reason = "ready") => {
+        if (_mainWinRevealed || !hasMainWindow() || _mainWin !== baseWin) return false;
+        _mainWinRevealed = true;
+        if (_mainWinRevealTimer) {
+            clearTimeout(_mainWinRevealTimer);
+            _mainWinRevealTimer = null;
+        }
+        if (_mainWinTabGraceTimer) {
+            clearTimeout(_mainWinTabGraceTimer);
+            _mainWinTabGraceTimer = null;
+        }
+        try {
+            if (initialWindowState.isFullScreen) {
+                if (!baseWin.isFullScreen?.()) baseWin.setFullScreen?.(true);
+            } else if (initialWindowState.isMaximized) {
+                baseWin.maximize?.();
+            }
+        } catch {}
+        syncAllViewBounds();
+        try {
+            if (options?.inactive) baseWin.showInactive?.();
+            else baseWin.show?.();
+        } catch {}
+        _mainWindowFocused = !options?.inactive;
+        broadcastHostWindowFocus(_mainWindowFocused);
+        if (_tabBarVisible && _tabBarView && !_tabBarView.webContents?.isDestroyed?.()) {
+            notifyViewReveal(_tabBarView.webContents, { cold: true, view: "tabbar", reason });
+        }
+        if (_viewMode === "picker" && _pickerView && !_pickerView.webContents?.isDestroyed?.()) {
+            _pickerEverRevealed = true;
+            notifyViewReveal(_pickerView.webContents, { cold: true, view: "picker", reason });
+        } else if (_viewMode === "tab" && _activeAccountId) {
+            const activeTab = _tabs.get(_activeAccountId);
+            if (activeTab && !activeTab.destroyed && activeTab.view?.webContents) {
+                if (activeTab.uiReady || reason === "fallback-timeout") {
+                    activeTab.everRevealed = true;
+                    notifyViewReveal(activeTab.view.webContents, { cold: true, view: "tab", accountId: _activeAccountId, reason });
+                }
+            }
+        }
+        return true;
+    };
+    const maybeRevealMainWindow = (source = "ready") => {
+        if (_mainWinRevealed || !hasMainWindow() || _mainWin !== baseWin) return false;
+        const tabbarOk = !_tabBarVisible || _mainWinReadyState.tabbar;
+        if (!_mainWinReadyState.initialAccountId) {
+            if (tabbarOk && _mainWinReadyState.picker) {
+                return revealMainWindow(source);
+            }
+            return false;
+        }
+        // With pure-CSS /shell/splash in _curtainView, show BaseWindow immediately once TabBar AND splash are ready
+        // (zero 1050ms dark delay and zero black void while initial LS/account finishes booting).
+        if (tabbarOk && _mainWinReadyState.splash) {
+            return revealMainWindow(source);
+        }
+        return false;
+    };
+    if (wantBootSplash && _curtainView && !_curtainView.webContents?.isDestroyed?.()) {
+        let splashFallbackTimer = null;
+        const markSplashReady = (reason) => {
+            if (splashFallbackTimer) {
+                clearTimeout(splashFallbackTimer);
+                splashFallbackTimer = null;
+            }
+            if (!_mainWinReadyState.splash) {
+                _mainWinReadyState.splash = true;
+                maybeRevealMainWindow(reason);
+            }
+        };
+        _curtainView.webContents.once?.("did-finish-load", () => markSplashReady("splash-did-finish-load"));
+        splashFallbackTimer = setTimeout(() => markSplashReady("splash-fallback"), 180);
+        splashFallbackTimer.unref?.();
+        const sb = getContentBounds();
+        const splashSizeParams = (sb.width >= 320 && sb.bodyH >= 240)
+            ? `${tokenQs ? "&" : "?"}w=${Math.round(sb.width)}&h=${Math.round(sb.bodyH)}`
+            : "";
+        void Promise.resolve(_curtainView.webContents.loadURL(`${shellBase}/shell/splash${tokenQs}${splashSizeParams}`))
+            .catch(() => {})
+            .finally(() => markSplashReady("splash-load-settled"));
+    }
+    _mainWinRevealFn = revealMainWindow;
+    _mainWinMaybeRevealFn = maybeRevealMainWindow;
+
+    _unsubUiReady = bootstrap.on("ui-ready", (ev) => {
+        if (!ev || typeof ev !== "object" || !hasMainWindow() || _mainWin !== baseWin) return;
+        const v = ev.view;
+        if (v === "tabbar") {
+            _mainWinReadyState.tabbar = true;
+            maybeRevealMainWindow("tabbar-ui-ready");
+        } else if (v === "picker") {
+            _mainWinReadyState.picker = true;
+            maybeRevealMainWindow("picker-ui-ready");
+        } else if (v === "tab") {
+            const prof = String(ev.profile || "").trim().toLowerCase();
+            if (prof) {
+                const targetTab = _tabs.get(prof);
+                if (targetTab && !targetTab.destroyed) {
+                    const isDomConfirmed = ev.domReady !== false && !String(ev.reason || "").startsWith("timeout");
+                    targetTab.uiReady = true;
+                    if (isDomConfirmed) {
+                        targetTab.domReady = true;
+                        if (targetTab._bgWarmupTimer) {
+                            clearTimeout(targetTab._bgWarmupTimer);
+                            targetTab._bgWarmupTimer = null;
+                        }
+                        if ((_viewMode !== "tab" || _activeAccountId !== prof) && targetTab.view?.webContents) {
+                            syncViewBackgroundThrottling(targetTab.view.webContents, true);
+                        }
+                        if (typeof targetTab._onUiReady === "function") {
+                            const cb = targetTab._onUiReady;
+                            targetTab._onUiReady = null;
+                            try { cb("ui-ready"); } catch {}
+                        }
+                    }
+                    if (_mainWinRevealed && _viewMode === "tab" && _activeAccountId === prof && !targetTab.everRevealed && targetTab.view?.webContents) {
+                        targetTab.everRevealed = true;
+                        notifyViewReveal(targetTab.view.webContents, { cold: true, firstReveal: true, view: "tab", accountId: prof, reason: "tab-ui-ready" });
+                    }
+                }
+                if (_mainWinReadyState.initialAccountId && prof === _mainWinReadyState.initialAccountId) {
+                    _mainWinReadyState.initialTabReady = true;
+                    maybeRevealMainWindow("initial-tab-ui-ready");
+                    schedulePickerIdlePrewarm();
+                }
+            }
+        }
+    });
+    baseWin.once?.("ready-to-show", () => {
+        maybeRevealMainWindow("ready-to-show");
+    });
+    if (!_mainWinRevealed) {
+        const fallbackMs = Number.isFinite(Number(options?.revealFallbackMs))
+            ? Math.max(0, Number(options.revealFallbackMs))
+            : WINDOW_REVEAL_FALLBACK_MS;
+        _mainWinRevealTimer = setTimeout(() => {
+            _mainWinRevealTimer = null;
+            revealMainWindow("fallback-timeout");
+        }, fallbackMs);
+        _mainWinRevealTimer.unref?.();
+    }
+
     baseWin.contentView.addChildView(_curtainView);
+    if (initialAccountId) {
+        setViewVisibleIfChanged(_pickerView, false);
+        syncViewBackgroundThrottling(_pickerView.webContents, true);
+    }
     baseWin.contentView.addChildView(_pickerView);
     baseWin.contentView.addChildView(_tabBarView);
 
@@ -1644,6 +2178,8 @@ async function _createMainTabWindowImpl(storageManager, options = {}) {
     getUtilsDep().registerTabHostWindow(baseWin, {
         initialView: _pickerView,
         curtainView: _curtainView,
+        setCurtainVisible: setCurtainViewVisible,
+        skipHostFocusBroadcast: true,
         curtainColor,
         tabBarHeight: _tabBarVisible ? _tabBarHeight : 0,
     });
@@ -1654,7 +2190,9 @@ async function _createMainTabWindowImpl(storageManager, options = {}) {
 
     syncAllViewBounds();
 
-    _mainWindowFocused = typeof baseWin.isFocused === "function" ? Boolean(baseWin.isFocused()) : true;
+    _mainWindowFocused = !_mainWinRevealed
+        ? (!options?.inactive)
+        : (typeof baseWin.isFocused === "function" ? Boolean(baseWin.isFocused()) : true);
     let lastFocusProxySyncTs = 0;
     const onResize = () => syncAllViewBounds();
     const onFocusSyncProxy = () => {
@@ -1704,7 +2242,9 @@ async function _createMainTabWindowImpl(storageManager, options = {}) {
             });
         }
     } catch {}
-    void syncAllTabProxies(false);
+    if (_tabs.size > 0 || (session?.defaultSession && _proxiedSessions.has(session.defaultSession))) {
+        void syncAllTabProxies(false);
+    }
     if (!_proxyRefreshTimer) {
         _proxyRefreshTimer = setInterval(() => {
             if (!_isQuitting && _tabs.size > 0) {
@@ -1732,12 +2272,14 @@ async function _createMainTabWindowImpl(storageManager, options = {}) {
         } catch {}
     };
 
-    if (initialWindowState.isFullScreen) {
-        if (!baseWin.isFullScreen?.()) baseWin.setFullScreen?.(true);
-        syncAllViewBounds();
-    } else if (initialWindowState.isMaximized) {
-        baseWin.maximize?.();
-        syncAllViewBounds();
+    if (_mainWinRevealed) {
+        if (initialWindowState.isFullScreen) {
+            if (!baseWin.isFullScreen?.()) baseWin.setFullScreen?.(true);
+            syncAllViewBounds();
+        } else if (initialWindowState.isMaximized) {
+            baseWin.maximize?.();
+            syncAllViewBounds();
+        }
     }
 
     if (options?.persistBounds !== false) {
@@ -1760,43 +2302,301 @@ async function _createMainTabWindowImpl(storageManager, options = {}) {
         }
     });
 
-    const wpShellToken = getWallpaperDep().getShellServerToken?.() || getWallpaperDep().getLocalServerToken?.() || "";
-    const tokenQs = wpShellToken ? `?t=${encodeURIComponent(wpShellToken)}` : "";
+    // Seed initial viewMode, activeAccountId, and restored tab order BEFORE loading tabbar/picker HTML
+    // so frame 0 renders exact tabs & active state with zero placeholder ("Выберите аккаунт") flash!
+    const rawInitialOpenIds = Array.isArray(options?.initialOpenIds) ? options.initialOpenIds : [];
+    const seededOpenIds = [];
+    for (const rawId of rawInitialOpenIds) {
+        const norm = String(rawId || "").trim().toLowerCase();
+        if (norm && !seededOpenIds.includes(norm)) seededOpenIds.push(norm);
+    }
+    if (initialAccountId && !seededOpenIds.includes(initialAccountId)) {
+        seededOpenIds.unshift(initialAccountId);
+    }
+    if (seededOpenIds.length > 0) {
+        _restoringOrderRank = new Map();
+        seededOpenIds.forEach((id, idx) => _restoringOrderRank.set(id, idx));
+        _pendingRestoreIds = new Set(seededOpenIds);
+    }
+    if (initialAccountId) {
+        setViewVisibleIfChanged(_pickerView, false);
+        setCurtainViewVisible(true);
+        notifyTabVisibility(_pickerView.webContents, false);
+        syncViewBackgroundThrottling(_pickerView.webContents, true);
+        _viewMode = "tab";
+        _activeAccountId = initialAccountId;
+        flushActiveTabDwellTime(initialAccountId);
+    } else {
+        setCurtainViewVisible(false);
+        syncViewBackgroundThrottling(_pickerView.webContents, false);
+        _viewMode = "picker";
+        _activeAccountId = "";
+        flushActiveTabDwellTime("");
+    }
+
+    _pickerUrl = `${shellBase}/shell/picker${tokenQs}`;
     _tabBarView.webContents.on("did-finish-load", () => {
         try { _tabBarView?.webContents?.setZoomFactor?.(_uiScaleFactor); } catch {}
         broadcastHostWindowFocus(_mainWindowFocused, _tabBarView?.webContents);
         if (_privacyModHeld && isPrivacyModifierRevealEnabled()) {
             broadcastPrivacyModHeld(true, _tabBarView?.webContents);
         }
+        if (!_mainWinReadyState.tabbar) {
+            const tbFallback = setTimeout(() => {
+                if (!_mainWinReadyState.tabbar) {
+                    _mainWinReadyState.tabbar = true;
+                    maybeRevealMainWindow("tabbar-did-finish-load");
+                }
+            }, 140);
+            tbFallback.unref?.();
+        }
     });
     void _tabBarView.webContents.loadURL(`${shellBase}/shell/tabbar${tokenQs}`).catch(() => {});
-    void _pickerView.webContents.loadURL(`${shellBase}/shell/picker${tokenQs}`).catch(() => {});
+    if (!initialAccountId) {
+        ensurePickerUrlLoaded();
+    }
 
-    const initialAccountId = typeof options?.initialAccountId === "string" ? options.initialAccountId.trim() : "";
     _pickerView.webContents.on("did-finish-load", () => {
         try { _pickerView?.webContents?.setZoomFactor?.(_uiScaleFactor); } catch {}
         broadcastHostWindowFocus(_mainWindowFocused, _pickerView?.webContents);
-        if (_viewMode !== "picker" && !_pickerView?.webContents?.isDestroyed?.()) {
-            notifyTabVisibility(_pickerView.webContents, false, true);
+        if (!_pickerView?.webContents?.isDestroyed?.()) {
+            if (_viewMode !== "picker") {
+                notifyTabVisibility(_pickerView.webContents, false, true);
+            } else {
+                // Re-sync FX Continuity Bus (live cursor parallax + shared epochs) & reveal after lazy /shell/picker load
+                notifyTabVisibility(_pickerView.webContents, true, true);
+                if (_mainWinRevealed) {
+                    _pickerEverRevealed = true;
+                    notifyViewReveal(_pickerView.webContents, { cold: true, firstReveal: true, view: "picker", reason: "picker-did-finish-load" });
+                }
+            }
         }
         if (_privacyModHeld && isPrivacyModifierRevealEnabled()) {
             broadcastPrivacyModHeld(true, _pickerView?.webContents);
         }
+        if (!_mainWinReadyState.picker && !_mainWinReadyState.initialAccountId) {
+            const pkFallback = setTimeout(() => {
+                if (!_mainWinReadyState.picker) {
+                    _mainWinReadyState.picker = true;
+                    maybeRevealMainWindow("picker-did-finish-load");
+                }
+            }, 220);
+            pkFallback.unref?.();
+        }
     });
-    if (initialAccountId) {
-        setViewVisibleIfChanged(_pickerView, false);
-        notifyTabVisibility(_pickerView.webContents, false);
-        _viewMode = "tab";
-        _activeAccountId = initialAccountId;
-        flushActiveTabDwellTime(initialAccountId);
-    } else {
-        _viewMode = "picker";
-        _activeAccountId = "";
-        flushActiveTabDwellTime("");
-    }
     updateWindowTitle();
     getAccountsDep().emitAccountsChanged("window-ready");
     return baseWin;
+}
+
+function getCurrentOccluderView(excludeView = null) {
+    if (!hasMainWindow()) return null;
+    if (_curtainShowingSplash && _curtainView && _curtainView !== excludeView && !_curtainView.webContents?.isDestroyed?.()) {
+        return _curtainView;
+    }
+    if (_viewMode === "picker" && _pickerView && _pickerView !== excludeView && !_pickerView.webContents?.isDestroyed?.()) {
+        return _pickerView;
+    }
+    if (_viewMode === "tab" && _activeAccountId) {
+        const curTab = _tabs.get(_activeAccountId);
+        if (curTab && !curTab.destroyed && curTab.view && curTab.view !== excludeView && !curTab.view.webContents?.isDestroyed?.()) {
+            return curTab.view;
+        }
+    }
+    return null;
+}
+
+function mountViewOccludedBehindCurrent(view, occluderView) {
+    if (!view || !hasMainWindow() || !_mainWin.contentView) return false;
+    cancelHiddenViewDetach(view);
+    const cv = _mainWin.contentView;
+    try {
+        const children = Array.isArray(cv.children) ? cv.children : null;
+        if (children && children.includes(view)) {
+            _detachedHiddenViews.delete(view);
+            return true;
+        }
+        const occIdx = (children && occluderView && occluderView !== view) ? children.indexOf(occluderView) : -1;
+        const insertAt = occIdx >= 0 ? occIdx : null;
+        insertChildViewBeforeTabBar(view, insertAt);
+        _detachedHiddenViews.delete(view);
+        return true;
+    } catch {}
+    return false;
+}
+
+function captureOutgoingParallaxNorm(occluderView) {
+    const fallback = (_lastCommittedParallaxNorm && Number.isFinite(_lastCommittedParallaxNorm.nx) && Number.isFinite(_lastCommittedParallaxNorm.ny))
+        ? { ..._lastCommittedParallaxNorm }
+        : computeHostCursorNorm();
+    const wc = occluderView?.webContents;
+    if (!wc || wc.isDestroyed?.() || typeof wc.executeJavaScript !== "function" || occluderView === _curtainView) {
+        _lastCommittedParallaxNorm = fallback;
+        return Promise.resolve(fallback);
+    }
+    let tid = null;
+    const guard = new Promise((r) => {
+        tid = setTimeout(() => r(null), 48);
+        tid.unref?.();
+    });
+    const probe = Promise.resolve(
+        wc.executeJavaScript(
+            `typeof window.__agyGetParallaxNorm === "function" ? window.__agyGetParallaxNorm() : null`,
+            true
+        )
+    ).catch(() => null);
+    return Promise.race([probe, guard]).then((res) => {
+        if (tid) clearTimeout(tid);
+        if (res && Number.isFinite(Number(res.nx)) && Number.isFinite(Number(res.ny))) {
+            _lastCommittedParallaxNorm = {
+                nx: Math.max(-1, Math.min(1, Number(res.nx))),
+                ny: Math.max(-1, Math.min(1, Number(res.ny))),
+            };
+            return { ..._lastCommittedParallaxNorm };
+        }
+        _lastCommittedParallaxNorm = fallback;
+        return fallback;
+    });
+}
+
+function raiseViewAboveContent(view) {
+    if (!view || !hasMainWindow() || !_mainWin.contentView) return;
+    cancelHiddenViewDetach(view);
+    const cv = _mainWin.contentView;
+    const children = Array.isArray(cv.children) ? cv.children : null;
+    // Never re-parent an already attached view (re-adding triggers a 5-frame/83ms DWM blank on Windows Electron).
+    if (children && children.includes(view)) {
+        _detachedHiddenViews.delete(view);
+        return;
+    }
+    insertChildViewBeforeTabBar(view);
+    _detachedHiddenViews.delete(view);
+}
+
+async function preSyncTargetViewBeforeShow(view, wc, maxWaitMs = 120) {
+    if (!view || !wc || wc.isDestroyed?.() || typeof wc.executeJavaScript !== "function") {
+        return false;
+    }
+    try {
+        const occluder = getCurrentOccluderView(view);
+        const wasDetached = _detachedHiddenViews.has(view);
+        // Wait briefly for lazy-loaded Picker HTML to finish initial parse before running __agyPreSyncFrame
+        if (view === _pickerView && typeof wc.isLoadingMainFrame === "function" && wc.isLoadingMainFrame()) {
+            await new Promise((resolve) => {
+                let done = false;
+                const finish = () => {
+                    if (done) return;
+                    done = true;
+                    clearTimeout(ltid);
+                    try { wc.off?.("did-finish-load", finish); wc.off?.("dom-ready", finish); } catch {}
+                    resolve();
+                };
+                const ltid = setTimeout(finish, 320);
+                ltid.unref?.();
+                wc.once?.("did-finish-load", finish);
+                wc.once?.("dom-ready", finish);
+            });
+            if (!hasMainWindow() || wc.isDestroyed?.()) return false;
+        }
+        // Read exact rendered parallax pose from the outgoing visible view BEFORE switching (0.00px wallpaper jump!)
+        const outgoingParallax = await captureOutgoingParallaxNorm(occluder);
+        if (!hasMainWindow() || wc.isDestroyed?.()) return false;
+        if (occluder) {
+            mountViewOccludedBehindCurrent(view, occluder);
+        } else {
+            ensureChildViewAttached(view);
+        }
+        const { width, bodyH, barH } = getContentBounds();
+        if (width > 0 && bodyH > 0) setViewBoundsIfChanged(view, { x: 0, y: barH, width, height: bodyH });
+        syncViewBackgroundThrottling(wc, false);
+        const cv = _mainWin.contentView;
+        const children = Array.isArray(cv?.children) ? cv.children : null;
+        const occIdx = (children && occluder && occluder !== view) ? children.indexOf(occluder) : -1;
+        const viewIdx = children ? children.indexOf(view) : -1;
+        const isBehindOccluder = Boolean(occluder && (occIdx < 0 || (viewIdx >= 0 && viewIdx < occIdx)));
+        const canTransparentPrepaintAbove = Boolean(
+            occluder &&
+            !isBehindOccluder &&
+            !getUtilsDep().isHubSurfaceTransparent?.(_mainWin)
+        );
+        if (isBehindOccluder) {
+            setViewVisibleIfChanged(view, true);
+        } else if (canTransparentPrepaintAbove) {
+            // Snap exact outgoing parallax BEFORE exposing the higher-z view above occluder (eliminates 1-frame horizontal wallpaper twitch on non-primary tabs!)
+            let poseTid = null;
+            const poseGuard = new Promise((r) => {
+                poseTid = setTimeout(r, 32);
+                poseTid.unref?.();
+            });
+            const posePayload = JSON.stringify(outgoingParallax);
+            await Promise.race([
+                Promise.resolve(
+                    wc.executeJavaScript(
+                        `typeof window.__agySyncParallaxImmediate === "function" ? window.__agySyncParallaxImmediate(${posePayload}) : false`,
+                        true
+                    )
+                ).catch(() => false),
+                poseGuard,
+            ]);
+            if (poseTid) clearTimeout(poseTid);
+            if (!hasMainWindow() || wc.isDestroyed?.()) return false;
+            // View sits above occluder: pre-paint cleanly with transparent backing over live outgoing view (0 black frames!)
+            try { view.setBackgroundColor?.("#00000000"); } catch {}
+            setViewVisibleIfChanged(view, true);
+        }
+        // Wake visibility BEFORE __agyPreSyncFrame so deferred video/img media starts loading/decoding behind occluder
+        notifyTabVisibility(wc, true, true, { tabSwitch: Boolean(occluder) });
+        const epochs = getSharedFxEpochs();
+        const fastWarm = Number(maxWaitMs) > 0 && Number(maxWaitMs) <= 140;
+        const effBudgetMs = occluder
+            ? Math.max(wasDetached ? 380 : 280, Number(maxWaitMs) || 280)
+            : Math.min(80, Math.max(32, Number(maxWaitMs) || 48));
+        const detail = {
+            parallax: outgoingParallax,
+            videoEpochMs: epochs.videoEpochMs,
+            weatherEpochMs: epochs.weatherEpochMs,
+            fromTabSwitch: Boolean(occluder),
+            skipPrepaintWait: Boolean(isBehindOccluder),
+            maxWaitMs: effBudgetMs,
+            noWaitPaint: false,
+            fastWarm,
+            skipVideoWait: fastWarm,
+            syncWidgets: true,
+        };
+        const payload = JSON.stringify(detail);
+        let tid = null;
+        const guard = new Promise((r) => {
+            tid = setTimeout(() => r(false), effBudgetMs);
+            tid.unref?.();
+        });
+        const p = Promise.resolve(
+            wc.executeJavaScript(
+                `typeof window.__agyPreSyncFrame === "function" ? window.__agyPreSyncFrame(${payload}) : false`,
+                true
+            )
+        ).catch(() => false);
+        let readyRes = false;
+        try {
+            readyRes = Boolean(await Promise.race([p, guard]));
+        } finally {
+            if (tid) clearTimeout(tid);
+        }
+        if (occluder && !_isQuitting && hasMainWindow() && !wc.isDestroyed?.() && typeof wc.capturePage === "function") {
+            await confirmCompositorFrame(wc, Math.min(180, Math.max(80, Math.round(effBudgetMs * 0.65))));
+        }
+        if (
+            canTransparentPrepaintAbove &&
+            !_isQuitting &&
+            hasMainWindow() &&
+            !wc.isDestroyed?.() &&
+            !getUtilsDep().isHubSurfaceTransparent?.(_mainWin)
+        ) {
+            try { view.setBackgroundColor?.(resolveCurtainColor()); } catch {}
+        }
+        return readyRes;
+    } catch {
+        return false;
+    }
 }
 
 function showPicker() {
@@ -1808,24 +2608,63 @@ function showPicker() {
     _viewMode = "picker";
     // Show Picker & align bounds FIRST before hiding the previous tab to prevent any 1-frame curtain flash (FOUC)
     if (_pickerView && !_pickerView.webContents?.isDestroyed?.()) {
+        ensurePickerUrlLoaded();
+        raiseViewAboveContent(_pickerView);
         syncAllViewBounds();
+        syncViewBackgroundThrottling(_pickerView.webContents, false);
+        if (hasMainWindow() && typeof _mainWin.isFocused === "function") {
+            try { _mainWindowFocused = Boolean(_mainWin.isFocused()); } catch {}
+        }
+        broadcastHostWindowFocus(_mainWindowFocused, _pickerView.webContents);
+        const pickerPreSyncedVis = _lastVisibilityByWc.get(_pickerView.webContents) === true;
+        notifyTabVisibility(_pickerView.webContents, true, !pickerPreSyncedVis, pickerPreSyncedVis ? null : { tabSwitch: Boolean(prevTab) });
         setViewVisibleIfChanged(_pickerView, true);
+        if (pickerPreSyncedVis) {
+            notifyTabVisibility(_pickerView.webContents, true, true, { tabSwitch: Boolean(prevTab), postShow: true });
+        }
+        dismissBootSplashIfNeeded(false);
         ensureTabBarOnTop();
-        notifyTabVisibility(_pickerView.webContents, true);
+        if (!_mainWinRevealed && typeof _mainWinRevealFn === "function") {
+            _mainWinRevealFn("show-picker");
+        } else if (!_pickerEverRevealed) {
+            _pickerEverRevealed = true;
+            if (!pickerPreSyncedVis) {
+                notifyViewReveal(_pickerView.webContents, { cold: true, firstReveal: true, view: "picker", reason: "show-picker" });
+            }
+        }
         getUtilsDep().setActiveHubViewForWindow(_mainWin, _pickerView, _tabBarVisible ? _tabBarHeight : 0);
         getUtilsDep().setHubSurfaceTransparent?.(_mainWin, false);
         try { _pickerView.webContents.focus(); } catch {}
+    } else if (!_mainWinRevealed && typeof _mainWinRevealFn === "function") {
+        _mainWinRevealFn("show-picker");
     }
     hideBrowserViewsNotOwnedBy(null);
     if (prevTab && !prevTab.destroyed && prevTab.view) {
         setViewVisibleIfChanged(prevTab.view, false);
         notifyTabVisibility(prevTab.view.webContents, false);
+        syncViewBackgroundThrottling(prevTab.view.webContents, true);
+        scheduleHiddenViewDetach(prevTab.view);
     }
     updateWindowTitle();
     syncActiveAudioCaptureOwner();
     persistTabSessionSnapshot();
     getAccountsDep().emitAccountsChanged("show-picker");
     return true;
+}
+
+async function showPickerSmooth() {
+    if (!hasMainWindow()) return false;
+    if (_viewMode !== "picker" && _pickerView && !_pickerView.webContents?.isDestroyed?.()) {
+        const seqBefore = _pendingActivationSeq;
+        const coldFirst = !_pickerEverRevealed;
+        ensurePickerUrlLoaded();
+        await preSyncTargetViewBeforeShow(_pickerView, _pickerView.webContents, coldFirst ? 360 : 220);
+        if (_pendingActivationSeq !== seqBefore) {
+            setViewVisibleIfChanged(_pickerView, false);
+            return false;
+        }
+    }
+    return showPicker();
 }
 
 function activateTabView(accountId, expectedSeq = null) {
@@ -1841,6 +2680,8 @@ function activateTabView(accountId, expectedSeq = null) {
         return false;
     }
 
+    const prevActiveTab = (_viewMode === "tab" && _activeAccountId && _activeAccountId !== accountId) ? _tabs.get(_activeAccountId) : null;
+    const fromPicker = _viewMode === "picker";
     _viewMode = "tab";
     _activeAccountId = accountId;
     _pendingActivationAccountId = accountId;
@@ -1848,22 +2689,54 @@ function activateTabView(accountId, expectedSeq = null) {
     if (expectedSeq === null) {
         _pendingActivationSeq++;
     }
+    const isFirstReveal = !tab.everRevealed;
     tab.activatedOnce = true;
+    const canDispatchRevealNow = Boolean(tab.uiReady || tab.bgRestore);
+    if (canDispatchRevealNow) tab.everRevealed = true;
 
-    // Align bounds and reveal target tab BEFORE hiding previous views to prevent 1-frame FOUC flash
+    // Align bounds, wake throttling & sync parallax BEFORE revealing (zero re-parenting when already pre-painted behind occluder)
+    raiseViewAboveContent(tab.view);
+    const hasVisibleBrowser = hideBrowserViewsNotOwnedBy(tab.wcId ?? tab.view.webContents.id);
     syncAllViewBounds();
+    syncViewBackgroundThrottling(tab.view.webContents, false);
+    if (hasMainWindow() && typeof _mainWin.isFocused === "function") {
+        try { _mainWindowFocused = Boolean(_mainWin.isFocused()); } catch {}
+    }
+    broadcastHostWindowFocus(_mainWindowFocused, tab.view.webContents);
+    const tabPreSyncedVis = _lastVisibilityByWc.get(tab.view.webContents) === true;
+    notifyTabVisibility(tab.view.webContents, true, !tabPreSyncedVis, tabPreSyncedVis ? null : { tabSwitch: Boolean(prevActiveTab || fromPicker) });
+    if (!hasVisibleBrowser) {
+        try { tab.view.setBackgroundColor?.(resolveCurtainColor()); } catch {}
+    }
     setViewVisibleIfChanged(tab.view, true);
+    if (tabPreSyncedVis) {
+        // Pre-sync sent visibility while view was still hidden (document.hidden===true); re-notify AFTER setVisible(true) so deferred/detached account video playback starts reliably
+        notifyTabVisibility(tab.view.webContents, true, true, { tabSwitch: Boolean(prevActiveTab || fromPicker), postShow: true });
+    }
+    dismissBootSplashIfNeeded(hasVisibleBrowser);
     ensureTabBarOnTop();
     getUtilsDep().setActiveHubViewForWindow(_mainWin, tab.view, _tabBarVisible ? _tabBarHeight : 0);
-    const hasVisibleBrowser = hideBrowserViewsNotOwnedBy(tab.wcId ?? tab.view.webContents.id);
     getUtilsDep().setHubSurfaceTransparent?.(_mainWin, hasVisibleBrowser);
-    notifyTabVisibility(tab.view.webContents, true);
+    const wasWinRevealedBefore = _mainWinRevealed;
+    if (!_mainWinRevealed && _mainWinReadyState.initialAccountId === accountId) {
+        _mainWinReadyState.initialTabReady = true;
+        _mainWinMaybeRevealFn?.("activate-initial-tab");
+    }
+    if (isFirstReveal && canDispatchRevealNow && (wasWinRevealedBefore || !_mainWinRevealed)) {
+        // When revealMainWindow ran synchronously above, it already dispatched agy-reveal after baseWin.show();
+        // dispatch here for already-visible windows (subsequent tabs / cold all_open first click).
+        if (_mainWinRevealed) {
+            notifyViewReveal(tab.view.webContents, { cold: true, firstReveal: true, view: "tab", accountId });
+        }
+    }
     try { tab.view.webContents.focus(); } catch {}
 
     // Hide picker & pause its live wallpaper video after target tab is visible
     if (_pickerView && !_pickerView.webContents?.isDestroyed?.()) {
         setViewVisibleIfChanged(_pickerView, false);
         notifyTabVisibility(_pickerView.webContents, false);
+        syncViewBackgroundThrottling(_pickerView.webContents, true);
+        scheduleHiddenViewDetach(_pickerView);
     }
 
     // Hide all other account tabs & pause their wallpaper videos
@@ -1871,6 +2744,8 @@ function activateTabView(accountId, expectedSeq = null) {
         if (id === accountId || other.destroyed || !other.view) continue;
         setViewVisibleIfChanged(other.view, false);
         notifyTabVisibility(other.view.webContents, false);
+        syncViewBackgroundThrottling(other.view.webContents, true);
+        scheduleHiddenViewDetach(other.view);
     }
 
     // Retarget active LS pointer, actuator, mendel sync & refresh unlocker/network proxy
@@ -1902,7 +2777,17 @@ async function loadTabWithBootstrap(tab, targetUrl) {
     const mintFn = typeof abDep.mintBootstrapTokenForInstance === "function"
         ? (p, c) => abDep.mintBootstrapTokenForInstance(p, c)
         : (p, c) => getLsDep()?.mintBootstrapTokenForInstance?.(p, c);
-    const token = await mintFn(tab.lsPort, tab.lsCsrf);
+    let token = await mintFn(tab.lsPort, tab.lsCsrf);
+    if (!token && tab.lsPort > 0 && tab.lsCsrf && !tab.destroyed && !tab.view.webContents.isDestroyed?.()) {
+        await new Promise((r) => setTimeout(r, 200));
+        if (tab.destroyed || tab.view.webContents.isDestroyed?.()) return;
+        token = await mintFn(tab.lsPort, tab.lsCsrf);
+    }
+    if (!token && tab.lsPort > 0 && tab.lsCsrf && !tab.destroyed && !tab.view.webContents.isDestroyed?.()) {
+        await new Promise((r) => setTimeout(r, 450));
+        if (tab.destroyed || tab.view.webContents.isDestroyed?.()) return;
+        token = await mintFn(tab.lsPort, tab.lsCsrf);
+    }
     if (tab.destroyed || tab.view.webContents.isDestroyed?.()) return;
     const finalUrl = getAuthBootstrapDep().withBootstrapTokenFragment(targetUrl, token);
     console.log(`[TabManager] Loading [${tab.accountId}]: ${getAuthBootstrapDep().redactUrlTokens(finalUrl)}`);
@@ -1944,12 +2829,12 @@ async function createAccountTabView(accountId, lsInfo, activationSeq = null, opt
             devTools: getDebugConsoleDep().isDebugConsoleEnabled(),
             webviewTag: true,
             transparent: true,
-            backgroundThrottling: false,
+            backgroundThrottling: !autoActivate,
             additionalArguments: tabAdditionalArgs,
             ...(partition ? { partition } : {}),
         },
     });
-    view.setBackgroundColor("#00000000");
+    view.setBackgroundColor(curtainColor);
 
     const wc = view.webContents;
     const wcId = typeof wc.id === "number" ? wc.id : null;
@@ -1964,6 +2849,12 @@ async function createAccountTabView(accountId, lsInfo, activationSeq = null, opt
         lsCsrf: lsInfo.csrf,
         lsOrigin,
         bgRestore: !autoActivate,
+        uiReady: false,
+        domReady: false,
+        everRevealed: false,
+        _uiReadyTimer: null,
+        _bgWarmupTimer: null,
+        _onUiReady: null,
         destroyed: false,
     };
 
@@ -1997,12 +2888,28 @@ async function createAccountTabView(accountId, lsInfo, activationSeq = null, opt
     // Inject wallpaperEngine + agyExtras bound explicitly to this tab's accountId (deduplicated per navigation)
     let lastInjectedUrl = "";
     let lastInjectPromise = null;
+    let transientLoadRetries = 0;
     wc.on("did-start-navigation", (e) => {
         if (e && e.isMainFrame && !e.isSameDocument) {
             lastInjectedUrl = "";
             lastInjectPromise = null;
+            tab.uiReady = false;
             getWallpaperDep().invalidateInjectedCssForWebContents?.(wc);
         }
+    });
+    wc.on("did-fail-load", (_event, errorCode, _errorDesc, validatedURL, isMainFrame) => {
+        if (!isMainFrame || tab.destroyed || wc.isDestroyed?.()) return;
+        // Retry transient local LS connection errors (refused/reset/empty/timeout) with fresh bootstrap token
+        const retryableCodes = new Set([-102, -104, -105, -106, -118, -324]);
+        if (!retryableCodes.has(Number(errorCode)) || transientLoadRetries >= 2) return;
+        if (validatedURL && !getExternalUrlDep().isSameOrigin(validatedURL, tab.lsOrigin)) return;
+        transientLoadRetries += 1;
+        const retryUrl = getAuthBootstrapDep().buildLsRestartWindowUrl(validatedURL, tab.lsOrigin) || `${tab.lsOrigin}/`;
+        setTimeout(() => {
+            if (!tab.destroyed && !wc.isDestroyed?.()) {
+                void loadTabWithBootstrap(tab, retryUrl);
+            }
+        }, 350);
     });
     const handleInject = () => {
         if (tab.destroyed || !hasMainWindow() || wc.isDestroyed?.()) return;
@@ -2025,12 +2932,30 @@ async function createAccountTabView(accountId, lsInfo, activationSeq = null, opt
                 }
             }).catch(() => {});
         }
+        // Temporarily unthrottle cold background tabs after DOM starts hydrating so React IDE finishes mounting in background
+        // (eliminates 4s white spinner when clicking restored tabs), then re-throttle on domReady ui-ready or after 8s failsafe.
+        if (!autoActivate && !tab.domReady && (_viewMode !== "tab" || _activeAccountId !== accountId)) {
+            syncViewBackgroundThrottling(wc, false);
+            if (!tab._bgWarmupTimer) {
+                tab._bgWarmupTimer = setTimeout(() => {
+                    tab._bgWarmupTimer = null;
+                    if (!tab.destroyed && !wc.isDestroyed?.() && (_viewMode !== "tab" || _activeAccountId !== accountId)) {
+                        syncViewBackgroundThrottling(wc, true);
+                    }
+                }, 8000);
+                tab._bgWarmupTimer.unref?.();
+            }
+        }
         if (_viewMode === "tab" && _activeAccountId === accountId) {
             try { wc.focus(); } catch {}
         }
     };
     wc.on("dom-ready", handleInject);
     wc.on("did-finish-load", () => {
+        const loadedUrl = String(wc.getURL?.() || "");
+        if (loadedUrl && !loadedUrl.startsWith("chrome-error://")) {
+            transientLoadRetries = 0;
+        }
         handleInject();
         broadcastHostWindowFocus(_mainWindowFocused, wc);
         if (_privacyModHeld && isPrivacyModifierRevealEnabled()) {
@@ -2101,6 +3026,11 @@ async function createAccountTabView(accountId, lsInfo, activationSeq = null, opt
             const relLvl = Math.abs(relLvlRaw) < 0.01 ? 0 : Math.round(relLvlRaw * 1000) / 1000;
             _tabUserZoomLevelMap.set(wc, relLvl);
             _cachedTabUserZoomLevel = relLvl;
+            for (const otherTab of _tabs.values()) {
+                const otherWc = otherTab?.view?.webContents;
+                if (!otherTab || otherTab.destroyed || !otherWc || otherWc === wc || otherWc.isDestroyed?.()) continue;
+                try { otherWc._agyApplyZoomWithUiScale?.(relLvl); } catch {}
+            }
             if (_storageManager) {
                 void _storageManager.updateItems({ [ZOOM_KEY]: String(relLvl) });
             }
@@ -2109,6 +3039,10 @@ async function createAccountTabView(accountId, lsInfo, activationSeq = null, opt
 
     wc.once("destroyed", () => {
         tab.destroyed = true;
+        if (tab._bgWarmupTimer) {
+            clearTimeout(tab._bgWarmupTimer);
+            tab._bgWarmupTimer = null;
+        }
         if (wcId !== null) _accountIdByWcId.delete(wcId);
     });
 
@@ -2120,14 +3054,24 @@ async function createAccountTabView(accountId, lsInfo, activationSeq = null, opt
         return null;
     }
 
-    // Mount below tabBarView; keep Picker visible only until dom-ready so there is zero blank flash
-    view.setVisible(false);
-    _mainWin.contentView.addChildView(view);
+    // Mount stably in contentView ONCE (right before _tabBarView / behind occluder) so activating later never
+    // calls addChildView/removeChildView (prevents Windows DWM 5-frame black screen); background tabs stay hidden & throttled.
+    setViewVisibleIfChanged(view, false);
     try {
         const { width, bodyH, barH } = getContentBounds();
-        if (width > 0 && bodyH > 0) view.setBounds({ x: 0, y: barH, width, height: bodyH });
+        if (width > 0 && bodyH > 0) setViewBoundsIfChanged(view, { x: 0, y: barH, width, height: bodyH });
     } catch {}
-    ensureTabBarOnTop();
+    if (autoActivate) {
+        const occluder = getCurrentOccluderView(view);
+        if (occluder) {
+            mountViewOccludedBehindCurrent(view, occluder);
+        } else {
+            insertChildViewBeforeTabBar(view);
+        }
+    } else {
+        insertChildViewBeforeTabBar(view);
+        syncViewBackgroundThrottling(wc, true);
+    }
 
     _tabs.set(accountId, tab);
     if (!_tabOrder.includes(accountId)) {
@@ -2138,6 +3082,7 @@ async function createAccountTabView(accountId, lsInfo, activationSeq = null, opt
 
     getAccountsDep().updateRuntimeState(accountId, { tabOpen: true, status: "ready", lastError: "" });
     let activated = false;
+    let activateStarted = false;
     const finishActivate = () => {
         if (activated || tab.destroyed || !hasMainWindow()) return;
         activated = true;
@@ -2156,15 +3101,71 @@ async function createAccountTabView(accountId, lsInfo, activationSeq = null, opt
         activateTabView(accountId, activationSeq);
     };
     const activateNow = () => {
-        if (activated || tab.destroyed || !hasMainWindow()) return;
+        if (activated || activateStarted || tab.destroyed || !hasMainWindow()) return;
+        activateStarted = true;
         if (lastInjectPromise && typeof lastInjectPromise.then === "function") {
             let guardTimer = null;
             const guard = new Promise((r) => {
-                guardTimer = setTimeout(r, 450);
+                guardTimer = setTimeout(r, TAB_UI_READY_GRACE_MS);
                 guardTimer.unref?.();
             });
-            Promise.race([lastInjectPromise.catch(() => {}), guard]).then(() => {
+            // Reveal tab.view immediately after injectAll() (plus first wallpaper frame when handing off from /shell/splash)
+            // so seamless #agy-wallpaper-layer shows on frame 0 with zero blink.
+            Promise.race([lastInjectPromise.catch(() => {}), guard]).then(async () => {
                 if (guardTimer) clearTimeout(guardTimer);
+                if (
+                    autoActivate &&
+                    !tab.destroyed &&
+                    !wc.isDestroyed?.() &&
+                    typeof wc.executeJavaScript === "function"
+                ) {
+                    const occluder = getCurrentOccluderView(view);
+                    const outgoingParallax = await captureOutgoingParallaxNorm(occluder).catch(() => computeHostCursorNorm());
+                    if (tab.destroyed || !hasMainWindow() || wc.isDestroyed?.()) return;
+                    const waitDomBehindSplash = Boolean(_curtainShowingSplash);
+                    const waitBudgetMs = waitDomBehindSplash ? 1200 : TAB_SPLASH_MEDIA_GRACE_MS;
+                    const cv = _mainWin.contentView;
+                    const children = Array.isArray(cv?.children) ? cv.children : null;
+                    const occIdx = (children && occluder && occluder !== view) ? children.indexOf(occluder) : -1;
+                    const viewIdx = children ? children.indexOf(view) : -1;
+                    const isBehindOccluder = Boolean(occluder && (occIdx < 0 || (viewIdx >= 0 && viewIdx < occIdx)));
+                    if (occluder) {
+                        mountViewOccludedBehindCurrent(view, occluder);
+                        syncViewBackgroundThrottling(wc, false);
+                        if (isBehindOccluder) {
+                            setViewVisibleIfChanged(view, true);
+                        } else if (!getUtilsDep().isHubSurfaceTransparent?.(_mainWin)) {
+                            try { view.setBackgroundColor?.("#00000000"); } catch {}
+                            setViewVisibleIfChanged(view, true);
+                        }
+                    }
+                    let mediaGuard = null;
+                    const mediaWait = new Promise((r) => {
+                        mediaGuard = setTimeout(r, waitBudgetMs);
+                        mediaGuard.unref?.();
+                    });
+                    const waitOptsJson = JSON.stringify({
+                        waitDom: waitDomBehindSplash,
+                        parallax: outgoingParallax,
+                        videoEpochMs: getSharedFxEpochs().videoEpochMs,
+                        weatherEpochMs: getSharedFxEpochs().weatherEpochMs,
+                    });
+                    const probe = Promise.resolve(
+                        wc.executeJavaScript(
+                            `typeof window.__agyWaitFirstMediaFrame === "function" ? window.__agyWaitFirstMediaFrame(${waitBudgetMs}, ${waitOptsJson}) : true`,
+                            true
+                        )
+                    ).catch(() => {});
+                    Promise.race([probe, mediaWait]).then(() => {
+                        if (mediaGuard) clearTimeout(mediaGuard);
+                        if (!tab.destroyed && hasMainWindow() && !wc.isDestroyed?.() && typeof wc.capturePage === "function") {
+                            void confirmCompositorFrame(wc, 160).then(() => finishActivate());
+                            return;
+                        }
+                        finishActivate();
+                    });
+                    return;
+                }
                 finishActivate();
             });
             return;
@@ -2172,7 +3173,7 @@ async function createAccountTabView(accountId, lsInfo, activationSeq = null, opt
         finishActivate();
     };
     wc.once("dom-ready", activateNow);
-    const fallbackTimer = setTimeout(finishActivate, 1500);
+    const fallbackTimer = setTimeout(finishActivate, _curtainShowingSplash ? 1700 : 1400);
     await loadTabWithBootstrap(tab, `${tab.lsOrigin}/`);
     clearTimeout(fallbackTimer);
     activateNow();
@@ -2190,7 +3191,13 @@ async function openOrActivateAccount(accountId, opts = {}) {
         if (shouldActivate) {
             const seqNow = ++_pendingActivationSeq;
             _pendingActivationAccountId = id;
-            activateTabView(id, seqNow);
+            if (_viewMode !== "tab" || _activeAccountId !== id) {
+                const coldFirst = !existing.everRevealed;
+                await preSyncTargetViewBeforeShow(existing.view, existing.view.webContents, coldFirst ? 280 : 220);
+            }
+            if (!activateTabView(id, seqNow) && (_viewMode !== "tab" || _activeAccountId !== id)) {
+                setViewVisibleIfChanged(existing.view, false);
+            }
         }
         return { ok: true, reused: true, accountId: id };
     }
@@ -2247,18 +3254,22 @@ async function openOrActivateAccount(accountId, opts = {}) {
         }
 
         getAccountsDep().updateRuntimeState(id, { status: "starting", lastError: "" });
-        // Pre-configure session, local cert trust, CSP and unlocker proxy before LS finishes booting
+        // Pre-configure session, local cert trust, CSP and unlocker proxy IN PARALLEL with LS boot
+        let proxyPrepPromise = Promise.resolve(null);
         try {
             const preSes = configureAccountSession(id);
-            await applyAccountSessionProxy(preSes, id);
+            proxyPrepPromise = Promise.resolve(applyAccountSessionProxy(preSes, id)).catch(() => null);
         } catch {}
 
         try {
-            const lsInfo = await getLsDep().ensureProfileServer(id, {
-                winUser: acc?.winUser || "",
-                geminiDir: acc?.geminiDir || "",
-                isolated: isAccountIsolated(id),
-            });
+            const [, lsInfo] = await Promise.all([
+                proxyPrepPromise,
+                getLsDep().ensureProfileServer(id, {
+                    winUser: acc?.winUser || "",
+                    geminiDir: acc?.geminiDir || "",
+                    isolated: isAccountIsolated(id),
+                }),
+            ]);
             if (!hasMainWindow() || _isQuitting || _tabOpSeq.get(id) !== seq) {
                 return { ok: false, error: "cancelled", message: "Window closed or tab closed while starting" };
             }
@@ -2281,6 +3292,7 @@ async function openOrActivateAccount(accountId, opts = {}) {
             }
             return { ok: true, reused: false, accountId: id, port: lsInfo.port };
         } catch (err) {
+            _pendingRestoreIds.delete(id);
             if (shouldActivate && _pendingActivationSeq === activationSeq) _pendingActivationAccountId = _activeAccountId;
             const msg = String(err?.message || err);
             console.error(`[TabManager] Failed to open account [${id}]:`, msg);
@@ -2328,25 +3340,64 @@ async function restoreAccountTabs(accountIds = [], opts = {}) {
 
     const restored = [];
     const failed = [];
-    const jobs = orderedLaunch.map((id) => {
-        const isPrimaryFocus = !wantPicker && id === targetActiveId;
-        return openOrActivateAccount(id, { activate: isPrimaryFocus })
-            .then((res) => {
-                if (res && res.ok) restored.push(id);
-                else failed.push({ id, error: res?.error || "failed" });
-                return res;
-            })
-            .catch((err) => {
-                failed.push({ id, error: String(err?.message || err) });
-                return { ok: false, error: "restore_error" };
-            })
-            .finally(() => {
-                _pendingRestoreIds.delete(id);
-            });
-    });
+    const launchOne = (id, isPrimaryFocus) => openOrActivateAccount(id, { activate: isPrimaryFocus })
+        .then((res) => {
+            if (res && res.ok) restored.push(id);
+            else failed.push({ id, error: res?.error || "failed" });
+            return res;
+        })
+        .catch((err) => {
+            failed.push({ id, error: String(err?.message || err) });
+            return { ok: false, error: "restore_error" };
+        })
+        .finally(() => {
+            _pendingRestoreIds.delete(id);
+        });
 
     try {
-        await Promise.allSettled(jobs);
+        // Launch the active foreground tab FIRST with 100% CPU/disk/network priority (zero thundering herd on cold start),
+        // then hydrate remaining background tabs sequentially so they never starve the active tab or local VPN/proxy tunnel.
+        if (!wantPicker && orderedLaunch.length > 0) {
+            const [primaryId, ...bgIds] = orderedLaunch;
+            await launchOne(primaryId, true);
+            const primaryTab = _tabs.get(primaryId);
+            if (bgIds.length > 0 && primaryTab && !primaryTab.destroyed && !primaryTab.domReady && hasMainWindow() && !_isQuitting) {
+                const waitMs = Number.isFinite(Number(opts?.bgGraceMs))
+                    ? Math.max(0, Number(opts.bgGraceMs))
+                    : BG_RESTORE_AFTER_PRIMARY_GRACE_MS;
+                if (waitMs > 0) {
+                    await new Promise((resolve) => {
+                        let done = false;
+                        let tid = null;
+                        const finish = () => {
+                            if (done) return;
+                            done = true;
+                            _restoreGraceFinishers.delete(finish);
+                            if (tid) clearTimeout(tid);
+                            if (primaryTab._onUiReady === onReadyWrap) primaryTab._onUiReady = null;
+                            resolve();
+                        };
+                        const prevCb = primaryTab._onUiReady;
+                        const onReadyWrap = (reason) => {
+                            try { prevCb?.(reason); } catch {}
+                            finish();
+                        };
+                        primaryTab._onUiReady = onReadyWrap;
+                        _restoreGraceFinishers.add(finish);
+                        tid = setTimeout(finish, waitMs);
+                    });
+                }
+            }
+            for (let i = 0; i < bgIds.length; i++) {
+                if (!hasMainWindow() || _isQuitting) break;
+                await launchOne(bgIds[i], false);
+            }
+        } else {
+            for (let i = 0; i < orderedLaunch.length; i++) {
+                if (!hasMainWindow() || _isQuitting) break;
+                await launchOne(orderedLaunch[i], false);
+            }
+        }
         if (hasMainWindow() && !_isQuitting && !_sessionPersistFrozen) {
             applyRestoreTabOrder();
             const openNow = getOpenAccountIds();
@@ -2524,12 +3575,41 @@ function focusAccountTabForNotification(senderWc, payload) {
     _mainWin.focus();
     const accId = getAccountIdForWebContents(senderWc);
     if (accId && _tabs.has(accId)) {
-        activateTabView(accId);
+        const targetTab = _tabs.get(accId);
+        if (targetTab && !targetTab.destroyed && targetTab.view && !targetTab.view.webContents?.isDestroyed?.()) {
+            const seqBefore = ++_pendingActivationSeq;
+            _pendingActivationAccountId = accId;
+            void Promise.resolve(preSyncTargetViewBeforeShow(targetTab.view, targetTab.view.webContents, 220))
+                .catch(() => false)
+                .then(() => activateTabView(accId, seqBefore));
+        } else {
+            activateTabView(accId);
+        }
     }
     if (payload && senderWc && !senderWc.isDestroyed?.()) {
         try { senderWc.send("notification:clicked", payload); } catch {}
     }
     return true;
+}
+
+function forwardTabBarParallaxNorm(nx, ny) {
+    if (!hasMainWindow()) return false;
+    const cNx = Math.max(-1, Math.min(1, Number(nx) || 0));
+    const cNy = Math.max(-1, Math.min(1, Number(ny) || 0));
+    _lastKnownCursorNorm = { nx: cNx, ny: cNy };
+    const targetView = (_viewMode === "picker")
+        ? _pickerView
+        : (_activeAccountId ? _tabs.get(_activeAccountId)?.view : null);
+    const wc = targetView?.webContents;
+    if (!wc || wc.isDestroyed?.() || typeof wc.executeJavaScript !== "function") return false;
+    try {
+        wc.executeJavaScript(
+            `try{window.__agySetParallaxTarget?.(${cNx.toFixed(4)},${cNy.toFixed(4)});}catch{}`,
+            true
+        ).catch(() => {});
+        return true;
+    } catch {}
+    return false;
 }
 
 function getAllTabWebContents() {
@@ -2560,6 +3640,7 @@ const tabManagerApi = {
     getViewMode,
     getActiveAccountId,
     getOpenAccountIds,
+    getDisplayTabOrder,
     getTabBarHeight,
     setTabBarHeight,
     setTabBarVisible,
@@ -2589,6 +3670,9 @@ const tabManagerApi = {
     attachDisplayMediaLoopbackHandler,
     syncActiveAudioCaptureOwner,
     activateTabView,
+    showPickerSmooth,
+    preSyncTargetViewBeforeShow,
+    forwardTabBarParallaxNorm,
     closeAccountTab,
     closeAllViewsForQuit,
     handleInstancePortChanged,
@@ -2615,6 +3699,19 @@ const tabManagerApi = {
     handleShortcutSwitchTab,
     handleShortcutTogglePrivacy,
     handleShortcutSummonWindow,
+    isMainWindowRevealed: () => _mainWinRevealed,
+    revealMainWindowForTest: (reason) => (typeof _mainWinRevealFn === "function" ? _mainWinRevealFn(reason) : false),
+    getColdStartState: () => ({
+        revealed: _mainWinRevealed,
+        curtainShowingSplash: _curtainShowingSplash,
+        pickerUrlLoaded: _pickerUrlLoaded,
+        readyState: { ..._mainWinReadyState },
+    }),
+    computeHostCursorNorm,
+    getLastParallaxNorm: () => (_lastCommittedParallaxNorm && Number.isFinite(_lastCommittedParallaxNorm.nx) && Number.isFinite(_lastCommittedParallaxNorm.ny))
+        ? { ..._lastCommittedParallaxNorm }
+        : computeHostCursorNorm(),
+    getSharedFxEpochs,
 };
 tabManagerApi.setHostDeps = setHostDeps;
 bootstrap.registerService("tabManager", tabManagerApi);

@@ -88,6 +88,9 @@ html[data-agy-surface="light"] body[data-agy-theme] :is(
 body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]) {
     color: var(--agy-fg) !important;
 }
+body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]) {
+    contain: layout style;
+}
 
 /* Targeted surface strictly on Editor / File Viewer / Review Diff containers & runtime-tagged [data-agy-editor-pane] (never leaks into chat panes) */
 html[data-agy-theme-mode] body[data-agy-theme] [data-agy-editor-pane="1"],
@@ -548,6 +551,23 @@ html[data-agy-surface="light"] body[data-agy-theme] :is(.file-viewer-root, [data
     color: var(--agy-diff-del-fg) !important;
 }
 
+[aria-label="Sidebar"] [data-testid="conversation-list-sidebar"] {
+    transform: translateZ(0);
+    overscroll-behavior: contain;
+}
+
+[data-testid="conversation-list-sidebar"] > div > div,
+body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]) {
+    contain: layout style;
+}
+
+html[data-agy-scrolling="1"] [data-testid="conversation-list-sidebar"] > * {
+    pointer-events: none !important;
+}
+html[data-agy-scrolling="1"] [data-testid="conversation-list-sidebar"] {
+    will-change: scroll-position;
+}
+
 [aria-label="Sidebar"] [data-testid="conversation-list-sidebar"] .bg-sidebar,
 [aria-label="Sidebar"] [data-testid="project-header"],
 [aria-label="Sidebar"] [data-testid="section-header"],
@@ -569,7 +589,7 @@ html[data-agy-surface="light"] body[data-agy-theme] :is(.file-viewer-root, [data
 body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]) {
     border-radius: var(--agy-radius-sm) !important;
     border: 1px solid transparent !important;
-    transition: background-color 0.14s ease, border-color 0.14s ease !important;
+    transition: none !important;
 }
 
 body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]):not([data-selected="true"]):hover {
@@ -595,9 +615,10 @@ body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sideba
     mask-image: none !important;
 }
 
-body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]):is(:hover, :focus-within, :has([data-state="open"]), :has([aria-expanded="true"])) > div:first-of-type {
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 82px), transparent calc(100% - 58px)) !important;
-    mask-image: linear-gradient(to right, #000 calc(100% - 82px), transparent calc(100% - 58px)) !important;
+/* 60fps Sidebar scroll: zero :has() and zero per-row mask-image GPU render passes on hover */
+body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]):is(:hover, :focus-within) > div:first-of-type {
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
 }
 
 body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]) .agy-row-actions button {
@@ -652,78 +673,7 @@ body[data-agy-theme].light .surface-composer:focus-within {
     box-shadow: var(--agy-shadow-card-focus) !important;
 }
 
-/* Agent Pulse: multi-layer volumetric diffuse aura + elevated inner glass bloom + feathered specular rim sheen */
-@keyframes agyAgentAuraWork {
-    0%, 100% {
-        box-shadow:
-            var(--agy-shadow-card),
-            0 0 12px -2px rgba(var(--agy-accent-rgb), 0.24),
-            0 6px 28px -4px rgba(var(--agy-accent-rgb), 0.30),
-            0 12px 48px -8px rgba(var(--agy-accent-rgb), 0.20),
-            inset 0 0 22px -10px rgba(var(--agy-accent-rgb), 0.22);
-    }
-    50% {
-        box-shadow:
-            var(--agy-shadow-card),
-            0 0 20px 1px rgba(var(--agy-accent-rgb), 0.40),
-            0 8px 40px -2px rgba(var(--agy-accent-rgb), 0.44),
-            0 16px 64px -6px rgba(var(--agy-accent-rgb), 0.30),
-            inset 0 0 32px -8px rgba(var(--agy-accent-rgb), 0.34);
-    }
-}
-
-@keyframes agyAgentAuraWait {
-    0%, 100% {
-        box-shadow:
-            var(--agy-shadow-card),
-            0 0 14px -2px rgba(245, 158, 11, 0.28),
-            0 6px 30px -4px rgba(245, 158, 11, 0.34),
-            0 12px 50px -8px rgba(251, 191, 36, 0.22),
-            inset 0 0 24px -10px rgba(245, 158, 11, 0.24);
-    }
-    50% {
-        box-shadow:
-            var(--agy-shadow-card),
-            0 0 24px 2px rgba(251, 191, 36, 0.46),
-            0 8px 44px -2px rgba(245, 158, 11, 0.50),
-            0 16px 68px -6px rgba(245, 158, 11, 0.34),
-            inset 0 0 34px -8px rgba(251, 191, 36, 0.36);
-    }
-}
-
-@keyframes agyAgentAuraDone {
-    0% {
-        box-shadow:
-            var(--agy-shadow-card),
-            0 0 10px -2px rgba(16, 185, 129, 0.16),
-            0 4px 20px -4px rgba(var(--agy-accent-rgb), 0.18);
-    }
-    28% {
-        box-shadow:
-            var(--agy-shadow-card),
-            0 0 22px 2px rgba(16, 185, 129, 0.44),
-            0 8px 42px -2px rgba(var(--agy-accent-rgb), 0.40),
-            0 14px 62px -6px rgba(16, 185, 129, 0.28),
-            inset 0 0 28px -8px rgba(16, 185, 129, 0.28);
-    }
-    100% {
-        box-shadow: var(--agy-shadow-card);
-    }
-}
-
-@keyframes agyAgentAuraErr {
-    0% {
-        box-shadow:
-            var(--agy-shadow-card),
-            0 0 24px 2px rgba(239, 68, 68, 0.48),
-            0 8px 42px -2px rgba(239, 68, 68, 0.42),
-            0 14px 60px -6px rgba(239, 68, 68, 0.26),
-            inset 0 0 28px -8px rgba(239, 68, 68, 0.32);
-    }
-    100% {
-        box-shadow: var(--agy-shadow-card);
-    }
-}
+/* Agent Pulse: compositor-only ::before diffuse bloom + ::after specular rim sheen */
 
 @keyframes agyAgentPulseWork {
     0%, 100% {
@@ -819,6 +769,7 @@ body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-
     background:
         radial-gradient(105% 75% at 50% 112%, rgba(var(--agy-accent-rgb), 0.19) 0%, rgba(var(--agy-accent-rgb), 0.05) 54%, transparent 80%),
         radial-gradient(76% 46% at 50% -10%, rgba(var(--agy-accent-rgb), 0.12) 0%, transparent 72%) !important;
+    will-change: opacity;
     animation: agyAgentPulseWork 3.0s ease-in-out infinite !important;
 }
 html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="working"]::after,
@@ -840,6 +791,7 @@ body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-
     background:
         radial-gradient(105% 78% at 50% 112%, rgba(245, 158, 11, 0.21) 0%, rgba(251, 191, 36, 0.06) 54%, transparent 80%),
         radial-gradient(72% 44% at 50% -10%, rgba(251, 191, 36, 0.13) 0%, transparent 72%) !important;
+    will-change: opacity;
     animation: agyAgentPulseWait 2.0s ease-in-out infinite !important;
 }
 html[data-agy-theme-mode] body[data-agy-theme] .surface-composer[data-agy-agent-pulse="1"][data-agy-agent-state="waiting"]::after,
@@ -1004,22 +956,264 @@ body[data-agy-theme] .agy-user-bubble {
     border: 1px solid var(--agy-border) !important;
     color: var(--agy-fg) !important;
     box-shadow: none !important;
+    contain: layout style;
+}
+/* Repeating chat bubbles inside scrollable conversation body skip stacked GPU backdrop-filter passes (matches code blocks at L156) */
+html[data-agy-theme-mode] body[data-agy-theme] [data-main-content-body] .agy-user-bubble {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
 }
 
-/* Audio-Reactive Glass Border Pulse (strictly isolated, zero root Style Recalc, alpha capped <= 0.45) */
+/* Parallax & Live FX GPU budget: remove per-message backdrop-filter passes & cap structural panel blur radius without flicker */
+html[data-agy-parallax="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) body[data-agy-theme] .agy-user-bubble,
+html[data-agy-fx-budget="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) body[data-agy-theme] .agy-user-bubble {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+/* 60fps Sidebar scroll on 2-CU iGPU: cap backdrop-filter to 8px during static parallax/FX (no none-wipe unless live-video is active) */
+html[data-agy-parallax="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) [aria-label="Sidebar"],
+html[data-agy-fx-budget="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) [aria-label="Sidebar"] {
+    backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 8px)) !important;
+    -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 8px)) !important;
+}
+html[data-agy-parallax="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) body[data-agy-theme] .surface-composer,
+html[data-agy-fx-budget="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) body[data-agy-theme] .surface-composer,
+html:is([data-agy-parallax="1"], [data-agy-fx-budget="1"]):not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) body[data-agy-theme] :is(
+    [data-agy-editor-pane="1"],
+    .file-viewer-root,
+    [data-testid="file-viewer"],
+    .diff-view-mode-detail,
+    .monaco-diff-editor,
+    .monaco-editor,
+    .cm-editor
+):not(:where([data-agy-editor-pane="1"] *, .file-viewer-root *, [data-testid="file-viewer"] *, .diff-view-mode-detail *, .monaco-diff-editor *, [role="dialog"] *)) {
+    backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 8px)) !important;
+    -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 8px)) !important;
+}
+html[data-agy-live-video="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) [aria-label="Sidebar"] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+html[data-agy-live-video="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) body[data-agy-theme] .surface-composer,
+html[data-agy-live-video="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) body[data-agy-theme] :is(
+    [data-agy-editor-pane="1"],
+    .file-viewer-root,
+    [data-testid="file-viewer"],
+    .diff-view-mode-detail,
+    .monaco-diff-editor,
+    .monaco-editor,
+    .cm-editor
+):not(:where([data-agy-editor-pane="1"] *, .file-viewer-root *, [data-testid="file-viewer"] *, .diff-view-mode-detail *, .monaco-diff-editor *, [role="dialog"] *)) {
+    backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 5px)) !important;
+    -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 5px)) !important;
+}
+
+/* Audio-Reactive Glass Border Pulse (strictly isolated, zero root Style Recalc, fixed shadow radius, alpha capped <= 0.45) */
 html:not([data-agy-reduce-motion="1"]) .surface-composer[data-agy-audio-pulse="1"]:not([data-agy-agent-state="working"]):not([data-agy-agent-state="waiting"]):not([data-agy-agent-state="error"]) {
     transition: none !important;
     border-color: rgba(var(--agy-accent-rgb, 96, 165, 250), min(0.45, var(--agy-audio-border-alpha, 0.14))) !important;
-    box-shadow: 0 0 calc(6px + var(--agy-audio-bass, 0) * 10px) rgba(var(--agy-accent-rgb, 96, 165, 250), min(0.24, calc(var(--agy-audio-border-alpha, 0) * 0.52))) !important;
+    box-shadow: 0 0 10px rgba(var(--agy-accent-rgb, 96, 165, 250), min(0.24, calc(var(--agy-audio-border-alpha, 0) * 0.52))) !important;
 }
 html:not([data-agy-reduce-motion="1"]) #agy-sidebar-player[data-agy-audio-pulse="1"],
 html:not([data-agy-reduce-motion="1"]) .agy-card-audio-pulse[data-agy-audio-pulse="1"] {
     transition: none !important;
     border-color: rgba(var(--agy-accent-rgb, 96, 165, 250), min(0.45, var(--agy-audio-border-alpha, 0.14))) !important;
-    box-shadow: 0 0 calc(5px + var(--agy-audio-bass, 0) * 8px) rgba(var(--agy-accent-rgb, 96, 165, 250), min(0.22, calc(var(--agy-audio-border-alpha, 0) * 0.48))) !important;
+    box-shadow: 0 0 8px rgba(var(--agy-accent-rgb, 96, 165, 250), min(0.22, calc(var(--agy-audio-border-alpha, 0) * 0.48))) !important;
+}
+
+/* Pause stock Antigravity Tailwind spinner/pulse/shimmer animations when tab is hidden; on blur keep .animate-spin smooth */
+html[data-agy-tab-hidden="1"] :is(
+    [class*="animate-"],
+    .animate-spin,
+    .animate-pulse,
+    .animate-bounce,
+    .animate-ping
+) {
+    animation-play-state: paused !important;
+}
+html[data-agy-window-blurred="1"] :is(
+    [class*="animate-"]:not(.animate-spin):not([data-agy-spinner="1"]),
+    .animate-pulse,
+    .animate-bounce,
+    .animate-ping
+) {
+    animation-play-state: paused !important;
+}
+html:not([data-agy-tab-hidden="1"]):not([data-agy-reduce-motion="1"]) .animate-spin {
+    will-change: transform;
 }
 
 /* Antigravity 2.38.0 built-in Context Window ring — hidden in favor of our customizable #agy-ctx-ring */
 [data-testid="context-usage-indicator"] {
     display: none !important;
+}
+
+/* ===== 60 FPS Compositor-Only Choreography, Tab Settle & Per-Element Tactile Micro-Animations ===== */
+@keyframes agyUiDropIn {
+    from { opacity: 0; transform: none; }
+    to { opacity: 1; transform: none; }
+}
+@keyframes agyUiSlideSoft {
+    from { opacity: 0; transform: translate3d(-6px, 0, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes agyUiRiseSoft {
+    from { opacity: 0; transform: translate3d(0, 8px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes agyUiCardPop {
+    from { opacity: 0; transform: translate3d(0, 10px, 0) scale3d(0.986, 0.986, 1); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+@keyframes agyUiMicroPop {
+    from { opacity: 0; transform: scale3d(0.93, 0.93, 1); }
+    to { opacity: 1; transform: scale3d(1, 1, 1); }
+}
+@keyframes agyUiTabSettle {
+    from { opacity: 0.94; transform: none; }
+    to { opacity: 1; transform: none; }
+}
+
+/* Readable Auth/Login Card Framing over Bright Wallpapers */
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-auth-card="1"] {
+    background-color: var(--agy-surface-modal) !important;
+    backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 14px)) !important;
+    -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 14px)) !important;
+    border: 1px solid var(--agy-border-strong) !important;
+    border-radius: calc(var(--agy-radius, 10px) + 4px) !important;
+    box-shadow: var(--agy-shadow-panel) !important;
+    color: var(--agy-fg) !important;
+}
+html:is([data-agy-no-blur="1"], [data-agy-blur-skip="1"]) body[data-agy-theme] [data-agy-auth-card="1"] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-auth-screen="1"] :is(h1, h2, p, a) {
+    color: var(--agy-fg) !important;
+    text-shadow: 0 1px 10px rgba(var(--agy-tint-rgb, 12, 14, 20), 0.72);
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-auth-card="1"] button {
+    border-radius: var(--agy-radius-sm, 7px) !important;
+    border: 1px solid var(--agy-border-strong) !important;
+    color: var(--agy-fg) !important;
+    transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), background-color 130ms ease, border-color 130ms ease !important;
+}
+html[data-agy-theme-mode] body[data-agy-theme] [data-agy-auth-card="1"] button:hover {
+    background-color: var(--agy-hover-bg) !important;
+    border-color: rgba(var(--agy-accent-rgb), 0.6) !important;
+}
+html[data-agy-theme-mode]:not([data-agy-reduce-motion="1"]) body[data-agy-theme] [data-agy-auth-card="1"] button:active {
+    transform: scale3d(0.96, 0.96, 1) !important;
+}
+html:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) body[data-agy-theme] [data-agy-auth-screen="1"] > :not([data-agy-auth-card="1"]),
+html:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) body[data-agy-theme] [data-agy-auth-card="1"] > * {
+    animation: agyUiRiseSoft 240ms var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+/* Cold-start per-element choreography (strictly opacity + transform; zero flying panels on warm tab switches) */
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]):not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]):not([data-agy-live-video="1"]) :is([aria-label="Sidebar"], .surface-composer) {
+    backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 6px)) !important;
+    -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 6px)) !important;
+}
+/* Animate inner titlebar items without transforming/trapping div:has(> div > [data-testid="title-menu-bar"])::before */
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) [data-testid="title-menu-bar"] > * {
+    animation: agyUiDropIn 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+/* Animate inner children only so [aria-label="Sidebar"], [data-main-content-body], and .surface-composer stay free of Backdrop Roots and keep frosted glass on Frame 0 */
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) [aria-label="Sidebar"] > * {
+    will-change: opacity, transform;
+    animation: agyUiSlideSoft 270ms cubic-bezier(0.16, 1, 0.3, 1) 20ms both;
+}
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) [data-main-content-body] :is(h1, h2, [data-testid="agent-response"], [data-markdown-root]) {
+    will-change: opacity, transform;
+    animation: agyUiRiseSoft 290ms cubic-bezier(0.16, 1, 0.3, 1) 45ms both;
+}
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) .surface-composer > * {
+    will-change: opacity, transform;
+    animation: agyUiCardPop 310ms cubic-bezier(0.16, 1, 0.3, 1) 65ms both;
+}
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) :is(#agy-style-side-btn, #agy-accounts-side-btn, #agy-skills-side-btn, #agy-sidebar-player) {
+    will-change: opacity, transform;
+    animation: agyUiMicroPop 250ms cubic-bezier(0.16, 1, 0.3, 1) 90ms both;
+}
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) :is(#agy-ctx-ring, #agy-composer-media-stage, #agy-composer-eq) {
+    will-change: opacity, transform;
+    animation: agyUiMicroPop 260ms cubic-bezier(0.16, 1, 0.3, 1) 110ms both;
+}
+
+/* Opacity-only micro-settle on inner chat text/blocks (zero #root/topbar shift and zero Backdrop Root trap on .surface-composer) */
+html[data-agy-tab-enter="1"][data-agy-boot="ready"]:not([data-agy-reduce-motion="1"]) [data-main-content-body] :is(h1, h2, [data-testid="agent-response"], [data-markdown-root]) {
+    animation: agyUiTabSettle 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Tactile 60fps micro-animations on interactive IDE controls (zero layout / backdrop-filter transitions) */
+html:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) :is(
+    button[data-testid="send-button"],
+    .agy-send-button,
+    [data-testid="voice-live-pill"],
+    button[data-testid="input-cancel-button"],
+    #agy-style-side-btn,
+    #agy-accounts-side-btn,
+    #agy-skills-side-btn,
+    #agy-ctx-ring,
+    .agy-sidebar-raised
+) {
+    transition: transform 80ms cubic-bezier(0.16, 1, 0.3, 1), background-color 90ms ease, border-color 90ms ease, opacity 90ms ease !important;
+}
+html:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) :is(
+    button[data-testid="send-button"]:not(:disabled),
+    .agy-send-button:not(:disabled),
+    [data-testid="voice-live-pill"],
+    button[data-testid="input-cancel-button"],
+    #agy-style-side-btn,
+    #agy-accounts-side-btn,
+    #agy-skills-side-btn,
+    #agy-ctx-ring
+):hover {
+    transform: translate3d(0, -1px, 0);
+}
+html:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) :is(
+    button[data-testid="send-button"]:not(:disabled),
+    .agy-send-button:not(:disabled),
+    [data-testid="voice-live-pill"],
+    button[data-testid="input-cancel-button"],
+    #agy-style-side-btn,
+    #agy-accounts-side-btn,
+    #agy-skills-side-btn,
+    #agy-ctx-ring,
+    .agy-sidebar-raised
+):active {
+    transform: scale3d(0.96, 0.96, 1) !important;
+}
+html:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) [aria-label="Sidebar"] [data-testid="project-header"],
+html:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]) .agy-row-actions button {
+    transition: background-color 75ms ease, color 75ms ease, transform 75ms cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+html:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]) .agy-row-actions button:active {
+    transform: scale3d(0.90, 0.90, 1) !important;
+}
+html:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) [aria-label="Sidebar"] [data-testid="project-header"] svg {
+    transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+html:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]):not([data-agy-scrolling="1"]) body[data-agy-theme] :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"]) .agy-row-actions {
+    transition: opacity 90ms ease, transform 100ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+html[data-agy-boot="ready"] :is([aria-label="Sidebar"], div:has(> div > [data-testid="title-menu-bar"]), [data-main-content-body], .surface-composer, #agy-style-side-btn, #agy-accounts-side-btn, #agy-skills-side-btn, #agy-sidebar-player, #agy-ctx-ring, #agy-composer-media-stage, #agy-composer-eq, #root, #app) {
+    will-change: auto;
+}
+html[data-agy-reduce-motion="1"] :is([aria-label="Sidebar"], div:has(> div > [data-testid="title-menu-bar"]), [data-main-content-body], .surface-composer, #agy-style-side-btn, #agy-accounts-side-btn, #agy-skills-side-btn, #agy-sidebar-player, #agy-ctx-ring, #agy-composer-media-stage, #agy-composer-eq, #root, #app, .agy-user-bubble, [data-agy-auth-screen="1"] *, [data-agy-auth-card="1"] *, [data-agy-auth-card="1"] button, .agy-row-actions, [aria-label="Sidebar"] [data-testid="project-header"] svg) {
+    animation: none !important;
+    transition: none !important;
+    will-change: auto !important;
+}
+html:not([data-agy-boot="pending"]):not([data-agy-reduce-motion="1"]) #agy-ctx-arc {
+    transition: stroke-dashoffset 280ms cubic-bezier(0.16, 1, 0.3, 1), stroke 220ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+    :is([aria-label="Sidebar"], div:has(> div > [data-testid="title-menu-bar"]), [data-main-content-body], .surface-composer, #agy-style-side-btn, #agy-accounts-side-btn, #agy-skills-side-btn, #agy-sidebar-player, #agy-ctx-ring, #agy-composer-media-stage, #agy-composer-eq, #root, #app, .agy-user-bubble, [data-agy-auth-screen="1"] *, [data-agy-auth-card="1"] *, #agy-ctx-arc, [data-agy-auth-card="1"] button, .agy-row-actions, [aria-label="Sidebar"] [data-testid="project-header"] svg) {
+        animation: none !important;
+        transition: none !important;
+        will-change: auto !important;
+    }
 }

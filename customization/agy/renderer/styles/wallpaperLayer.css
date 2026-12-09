@@ -53,9 +53,11 @@ code, pre, kbd, samp, .font-mono, [class*="monospace"] {
     width: 100% !important;
     height: 100% !important;
     object-fit: var(--agy-video-fit, cover) !important;
-    transform: perspective(1200px) translate3d(var(--agy-parallax-x, 0px), var(--agy-parallax-y, 0px), 0) rotateX(var(--agy-parallax-rx, 0deg)) rotateY(var(--agy-parallax-ry, 0deg)) scale(var(--agy-media-scale, 1));
-    will-change: transform;
+    transform: translate3d(0, 0, 0);
     transition: opacity 0.35s ease !important;
+}
+#agy-wallpaper-layer img.agy-scene-bg[data-agy-video-poster="1"] {
+    transition: none !important;
 }
 
 #agy-shader-canvas {
@@ -65,15 +67,16 @@ code, pre, kbd, samp, .font-mono, [class*="monospace"] {
     height: 100% !important;
     z-index: 0 !important;
     pointer-events: none !important;
-    transform: perspective(1200px) translate3d(var(--agy-parallax-x, 0px), var(--agy-parallax-y, 0px), 0) rotateX(var(--agy-parallax-rx, 0deg)) rotateY(var(--agy-parallax-ry, 0deg)) scale(var(--agy-media-scale, 1));
-    will-change: transform;
+    transform: translate3d(0, 0, 0);
     display: none;
 }
 
 html:not([data-agy-parallax="1"]) #agy-wallpaper-layer video,
 html:not([data-agy-parallax="1"]) #agy-wallpaper-layer img.agy-scene-bg,
-html:not([data-agy-parallax="1"]) #agy-shader-canvas {
-    transform: translateZ(0) scale(var(--agy-media-scale, 1)) !important;
+html:not([data-agy-parallax="1"]) #agy-shader-canvas,
+html:not([data-agy-parallax="1"]) #agy-parallax-particles,
+html:not([data-agy-parallax="1"]) #agy-parallax-particles-fg,
+html:not([data-agy-parallax="1"]) #agy-weather-canvas {
     will-change: auto !important;
 }
 
@@ -97,22 +100,27 @@ html[data-agy-bg-mode="shader"] #agy-wallpaper-layer img.agy-scene-bg {
 }
 
 #agy-parallax-particles,
+#agy-parallax-particles-fg {
+    position: absolute !important;
+    inset: -96px !important;
+    width: calc(100% + 192px) !important;
+    height: calc(100% + 192px) !important;
+    z-index: 2 !important;
+    pointer-events: none !important;
+    transform: translate3d(0, 0, 0);
+    contain: strict;
+}
+
 #agy-weather-canvas {
     position: absolute !important;
-    inset: 0 !important;
-    width: 100% !important;
-    height: 100% !important;
-    pointer-events: none !important;
-}
-
-#agy-parallax-particles {
-    z-index: 2 !important;
-    transform: translate3d(calc(var(--agy-parallax-x, 0px) * -0.45), calc(var(--agy-parallax-y, 0px) * -0.45), 0);
-}
-
-#agy-weather-canvas {
+    left: var(--agy-weather-left, 0px) !important;
+    top: var(--agy-weather-top, 0px) !important;
+    width: var(--agy-weather-w, 100%) !important;
+    height: var(--agy-weather-h, 100%) !important;
     z-index: 3 !important;
-    transform: translate3d(calc(var(--agy-parallax-x, 0px) * -0.35), calc(var(--agy-parallax-y, 0px) * -0.35), 0);
+    pointer-events: none !important;
+    transform: translate3d(0, 0, 0);
+    contain: strict;
 }
 
 html[data-agy-plain-bg="1"],
@@ -130,7 +138,105 @@ html[data-agy-plain-bg="1"] #agy-wallpaper-scrim {
 
 html[data-agy-tab-hidden="1"] *,
 html[data-agy-tab-hidden="1"] *::before,
-html[data-agy-tab-hidden="1"] *::after {
+html[data-agy-tab-hidden="1"] *::after,
+html[data-agy-window-blurred="1"] :not(.animate-spin):not([data-agy-spinner="1"]),
+html[data-agy-window-blurred="1"] :not(.animate-spin):not([data-agy-spinner="1"])::before,
+html[data-agy-window-blurred="1"] :not(.animate-spin):not([data-agy-spinner="1"])::after {
     animation-play-state: paused !important;
+}
+html:not([data-agy-tab-hidden="1"]):not([data-agy-reduce-motion="1"]) body[data-agy-theme] :is([role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-slot*="content"], [data-agy-surface-panel], [data-sonner-toast], [data-agy-msg-enter="1"], [data-agy-row-enter="1"], .agy-user-bubble),
+html:not([data-agy-tab-hidden="1"]):not([data-agy-reduce-motion="1"]) body[data-agy-theme] :is([role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-slot*="content"], [data-agy-surface-panel]) > * {
+    animation-play-state: running !important;
+}
+html:not([data-agy-tab-hidden="1"]):not([data-agy-reduce-motion="1"]) :is(.animate-spin, [data-agy-spinner="1"]) {
+    will-change: transform;
+}
+html[data-agy-reduce-motion="1"] :is(.animate-spin, [data-agy-spinner="1"]) {
+    animation: none !important;
+    will-change: auto !important;
+}
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) *,
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) *::before,
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) *::after {
+    animation-play-state: running !important;
+}
+html[data-agy-tab-hidden="1"] *,
+html[data-agy-tab-hidden="1"] *::before,
+html[data-agy-tab-hidden="1"] *::after {
     transition: none !important;
+}
+
+/* ===== First-Frame Paint Gate & Seamless Wallpaper + Compositor-Only Cold-Start Reveal ===== */
+/* Keep #agy-wallpaper-layer visible at opacity: 1 from frame 0, with base-surface veil crossfading synchronously with #root reveal (zero bright flash!) */
+html[data-agy-boot="pending"],
+html[data-agy-boot="pending"] body {
+    background-color: rgb(var(--agy-tint-rgb)) !important;
+}
+html[data-agy-boot="pending"] #agy-wallpaper-layer::after,
+html[data-agy-boot="revealing"] #agy-wallpaper-layer::after,
+html[data-agy-boot-veil="1"] #agy-wallpaper-layer::after,
+html[data-agy-boot-veil="fading"] #agy-wallpaper-layer::after {
+    content: "" !important;
+    position: absolute !important;
+    inset: 0 !important;
+    z-index: 4 !important;
+    pointer-events: none !important;
+    background: var(--agy-surface-base, rgba(var(--agy-tint-rgb, 12, 14, 20), 0.34)) !important;
+}
+@keyframes agyBootVeilFadeOut {
+    0% { opacity: 1; }
+    35% { opacity: 0.88; }
+    65% { opacity: 0.56; }
+    100% { opacity: 0; }
+}
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]):not([data-agy-boot-veil="1"]) #agy-wallpaper-layer::after,
+html[data-agy-boot-veil="fading"]:not([data-agy-reduce-motion="1"]) #agy-wallpaper-layer::after {
+    will-change: opacity;
+    animation: agyBootVeilFadeOut 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+html[data-agy-boot="ready"]:not([data-agy-boot-veil]) #agy-wallpaper-layer::after {
+    will-change: auto;
+}
+html[data-agy-boot="pending"] body > :not(#agy-wallpaper-layer),
+html[data-agy-boot="pending"] :is(#root, #app, #agy-extras-shadow-host),
+html[data-agy-boot-veil="1"] :is(#root, #app),
+html[data-agy-prepaint-wait="1"] :is(#root, #app) {
+    opacity: 0 !important;
+    transition: none !important;
+}
+html[data-agy-prepaint-wait="1"] #agy-wallpaper-layer {
+    background: transparent !important;
+}
+html[data-agy-boot="pending"] #agy-wallpaper-layer :is(video, img.agy-scene-bg, #agy-shader-canvas) {
+    transition: none !important;
+}
+@keyframes agyBootFadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+/* Keep :is(#root, #app, #agy-extras-shadow-host) free of opacity/will-change Backdrop Roots during reveal/veil-fade so Sidebar, Composer & widgets preserve 100% frosted backdrop-filter on frame 0 */
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) body > :not(#agy-wallpaper-layer),
+html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) :is(#root, #app, #agy-extras-shadow-host),
+html[data-agy-boot-veil="fading"]:not([data-agy-reduce-motion="1"]) :is(#root, #app) {
+    opacity: 1;
+    will-change: auto;
+}
+html[data-agy-boot="ready"] :is(#agy-wallpaper-layer, #root, #app, #agy-extras-shadow-host),
+html[data-agy-boot="ready"] body > :not(#agy-wallpaper-layer) {
+    will-change: auto;
+}
+html[data-agy-reduce-motion="1"] :is(#agy-wallpaper-layer, #agy-wallpaper-layer::after, #root, #app, #agy-extras-shadow-host),
+html[data-agy-reduce-motion="1"] body > :not(#agy-wallpaper-layer) {
+    animation: none !important;
+    will-change: auto !important;
+}
+@media (prefers-reduced-motion: reduce) {
+    html[data-agy-boot="revealing"] :is(#agy-wallpaper-layer, #root, #app, #agy-extras-shadow-host),
+    html[data-agy-boot="revealing"]:not([data-agy-boot-veil="1"]) #agy-wallpaper-layer::after,
+    html[data-agy-boot="revealing"] body > :not(#agy-wallpaper-layer),
+    html[data-agy-boot-veil="fading"] #agy-wallpaper-layer::after,
+    html[data-agy-boot-veil="fading"] :is(#root, #app) {
+        animation: none !important;
+        will-change: auto !important;
+    }
 }

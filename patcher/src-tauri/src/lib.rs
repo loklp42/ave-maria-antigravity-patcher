@@ -109,9 +109,19 @@ async fn apply_patch(
         *guard = trimmed_path;
     }
 
+    let display_cap = window
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.current_monitor().ok().flatten())
+        .map(|m| {
+            let sz = m.size();
+            (sz.width.clamp(1280, 3840), sz.height.clamp(720, 2160))
+        });
+
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = op_guard;
-        patcher::apply_patch(&options, |stage, percent, level| {
+        patcher::apply_patch_with_display_cap(&options, display_cap, |stage, percent, level| {
             let _ = window.emit(
                 "patch-progress",
                 ProgressEvent {
@@ -269,10 +279,30 @@ async fn check_for_updates() -> patcher::UpdateCheckResult {
             latest_version: None,
             has_update: false,
             release_url: patcher::GITHUB_RELEASES_PAGE_URL.to_string(),
+            download_url: None,
+            asset_name: None,
             release_notes: None,
             checked_at: chrono::Utc::now().to_rfc3339(),
             error: Some(format!("Task error: {e}")),
         })
+}
+
+#[tauri::command]
+async fn install_patcher_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    download_url: String,
+) -> Result<String, String> {
+    let _guard = OpGuard::try_acquire(&state.op_in_progress)?;
+    let url = download_url.trim().to_string();
+    let res = tauri::async_runtime::spawn_blocking(move || patcher::install_patcher_update(&url))
+        .await
+        .map_err(|e| format!("Task error: {e}"))??;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        app.exit(0);
+    });
+    Ok(res)
 }
 
 #[tauri::command]
@@ -511,6 +541,7 @@ pub fn run() {
             open_dev_dumps_dir,
             collect_ai_dev_report,
             check_for_updates,
+            install_patcher_update,
             open_release_url,
             get_profiles_overview,
             sync_shared_vault_offline,

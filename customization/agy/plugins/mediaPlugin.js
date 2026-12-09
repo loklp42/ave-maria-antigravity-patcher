@@ -426,7 +426,14 @@ const mediaPlugin = {
     init(ctx) {
         _pluginActive = true;
         bindMediaLifecycle(electronApp);
-        ctx.registerService("mediaPlugin", { mediaDaemon, fetchLyrics, getCoverByHash, handleMediaRequest, syncMediaPoller });
+        ctx.registerService("mediaPlugin", {
+            mediaDaemon,
+            fetchLyrics,
+            getCoverByHash,
+            handleMediaRequest,
+            syncMediaPoller,
+            getLastStatus: () => _lastStatusData || mediaDaemon?.lastStatus || null,
+        });
         ctx.registerPrefixRoute("/media/", handleMediaRequest);
         registerSharedExtrasSurface(ctx, 25);
         if (_unsubSse) { try { _unsubSse(); } catch {} }

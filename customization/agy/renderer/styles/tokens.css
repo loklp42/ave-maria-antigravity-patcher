@@ -32,6 +32,15 @@
     --agy-radius-sm: 7px;
     --agy-radius-lg: 10px;
 
+    /* Unified 60 FPS GPU compositor motion tokens */
+    --agy-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    --agy-ease-in: cubic-bezier(0.4, 0, 1, 1);
+    --agy-ease-swap: cubic-bezier(0.22, 1, 0.36, 1);
+    --agy-dur-fast: 130ms;
+    --agy-dur-ui: 170ms;
+    --agy-dur-modal: 220ms;
+    --agy-dur-enter: 260ms;
+
     /* Override Tailwind v4 / native radius variables so the ENTIRE app shares one unified corner radius */
     --radius: var(--agy-radius);
     --radius-sm: var(--agy-radius-sm);
@@ -419,4 +428,21 @@ html[data-agy-theme-mode] [data-color-mode] {
     --color-blue-600: color-mix(in srgb, rgb(var(--agy-accent-rgb)) 85%, #000000) !important;
     --color-blue-700: color-mix(in srgb, rgb(var(--agy-accent-rgb)) 70%, #000000) !important;
     --color-blue-800: color-mix(in srgb, rgb(var(--agy-accent-rgb)) 55%, #000000) !important;
+}
+
+html[data-agy-reduce-motion="1"],
+:host([data-agy-reduce-motion="1"]) {
+    --agy-dur-fast: 0ms;
+    --agy-dur-ui: 0ms;
+    --agy-dur-modal: 0ms;
+    --agy-dur-enter: 0ms;
+}
+@media (prefers-reduced-motion: reduce) {
+    :root,
+    :host {
+        --agy-dur-fast: 0ms;
+        --agy-dur-ui: 0ms;
+        --agy-dur-modal: 0ms;
+        --agy-dur-enter: 0ms;
+    }
 }

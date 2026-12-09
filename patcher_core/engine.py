@@ -21,8 +21,8 @@ try:
 except ImportError:
     pwd = None
 
-PATCHER_VERSION = "2.38.0"
-DEFAULT_TARGET_ANTIGRAVITY_VERSION = "2.38.x"
+PATCHER_VERSION = "2.2.0"
+DEFAULT_TARGET_ANTIGRAVITY_VERSION = "2.39.x"
 
 
 def _resolve_target_antigravity_version(customization_root: str) -> str:

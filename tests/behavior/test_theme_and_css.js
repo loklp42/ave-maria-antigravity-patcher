@@ -1856,6 +1856,7 @@ async function run() {
         assert(api31 && typeof api31.inspectBackdropChain === "function", "__agyThemeApi must expose inspectBackdropChain");
 
         // Test Shadow DOM --m-* and 0% -> 100% alpha + plain background toggle
+        api31.ensureModalUiBuilt();
         api31.setState({ themeMode: "light", panelAlpha: 0, reduceBackdropBlur: false, panelBlurPx: 32, wallpaperEnabled: false });
         assert.strictEqual(docEl31.dataset.agyPlainBg, "1", "Disabling wallpapers must set data-agy-plain-bg=1");
         assert.strictEqual(docEl31.style.getPropertyValue("--agy-scrim-opacity"), "0.000", "Plain background must zero scrim opacity");
@@ -2095,6 +2096,7 @@ async function run() {
         };
         flushRaf32();
         const api32 = sb32.window.__agyThemeApi;
+        api32.ensureModalUiBuilt();
         const sh32 = doc32.getElementById("agy-wp-shadow-host").shadowRoot;
 
         // 2a. Verify #r-dim oninput fast-path: ZERO root CSS writes, ZERO visual/privacy sync, ZERO disk/localStorage writes
@@ -4051,15 +4053,20 @@ async function run() {
             assert(lowCount >= 2 && highCount >= lowCount * minRatio, `Weather mode ${wm} must scale strongly from 20% (${lowCount}) to 100% (${highCount})`);
         }
 
-        // Upgraded 3D Parallax at 200%: deep displacement (>=50px), safe overscan (>=1.08), GPU tilt CSS vars, and 42 depth particles
+        // Upgraded Parallax at 200%: deep displacement (>=50px), safe overscan (>=1.08), direct GPU transform on active media & 2 static particle planes (42 total)
         drawCalls38.arc = 0;
         api38.setState({ weatherMode: "off", parallaxEnabled: true, parallaxStrength: 2.0 });
         api38.simulateParallaxPointer(1.0, -1.0);
         const snapP200 = api38.getFxRuntimeSnapshot();
+        const bgVid38 = wpLayer38.children.find((c) => c.tagName === "VIDEO");
+        const pFar38 = wpLayer38.querySelector("#agy-parallax-particles");
+        const pNear38 = wpLayer38.querySelector("#agy-parallax-particles-fg");
         assert(snapP200.parallaxMaxShiftPx >= 50, `200% parallax shift must be expressive (>=50px, got ${snapP200.parallaxMaxShiftPx})`);
         assert(snapP200.mediaScale >= 1.08, `200% parallax must apply safe overscan >= 1.08 (got ${snapP200.mediaScale})`);
-        assert(wpLayer38.style.getPropertyValue("--agy-parallax-rx").includes("deg") && wpLayer38.style.getPropertyValue("--agy-parallax-ry").includes("deg"), "3D parallax must set GPU rotateX/rotateY tilt custom properties");
-        assert(drawCalls38.arc >= 40, `3D parallax must render >=40 multi-plane depth particles (got ${drawCalls38.arc})`);
+        assert(bgVid38 && String(bgVid38.style.transform || "").includes("translate3d(") && String(bgVid38.style.transform || "").includes("scale("), "Parallax must apply direct 2D translate3d+scale GPU transform on active media element");
+        assert(!wpLayer38.style.getPropertyValue("--agy-parallax-x") && !wpLayer38.style.getPropertyValue("--agy-parallax-rx"), "Parallax must NOT write --agy-parallax-* CSS custom properties on #agy-wallpaper-layer");
+        assert(pFar38 && pNear38 && String(pFar38.style.transform || "").includes("translate3d(") && String(pNear38.style.transform || "").includes("translate3d("), "Parallax must shift both pre-rendered depth particle planes via direct translate3d");
+        assert(drawCalls38.arc >= 40, `3D parallax must render >=40 multi-plane depth particles once (got ${drawCalls38.arc})`);
 
         // 6-tab settings structure, weather row wrap layout, zero Backdrop-Root/spoiler delay, Agent Pulse volumetric glow & clean technical settings copy
         const modalHtml38 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/views/settingsModal.html"), "utf8");
@@ -4209,7 +4216,16 @@ async function run() {
                 localStorage: { getItem: () => null, setItem() {} },
                 MutationObserver: class { observe() {} disconnect() {} },
                 EventSource: class { addEventListener() {} close() {} },
-                fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({ videos: [], fonts: [] }) }),
+                fetch: (url) => {
+                    const u = String(url || "");
+                    if (u.includes("/list")) {
+                        return Promise.resolve({ ok: true, json: () => Promise.resolve({ videos: [{ id: "v52", index: 0, kind: "video", title: "v52.mp4" }] }) });
+                    }
+                    if (u.includes("/config") && !u.includes("/extras/")) {
+                        return Promise.resolve({ ok: true, json: () => Promise.resolve({ bgMode: "wallpaper", currentId: "v52", staticWallpaperMode: false, pauseVideoOnBlur: true, parallaxEnabled: false, weatherMode: "off", videoBlur: 0, videoSat: 1.5, videoContrast: 1.15 }) });
+                    }
+                    return Promise.resolve({ ok: true, json: () => Promise.resolve({ videos: [], fonts: [] }) });
+                },
                 requestAnimationFrame: () => 1,
                 cancelAnimationFrame() {},
                 setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
@@ -4404,6 +4420,7 @@ async function run() {
             vm.runInNewContext(wp.buildInjectedJs("default", wp.BASE_THEME, 40123, "tok_40"), sb40, { filename: "settingsModal.redesign.test.js" });
             await new Promise((r) => setTimeout(r, 25));
             const api40 = sb40.window.__agyThemeApi;
+            api40.ensureModalUiBuilt();
             const sh40 = doc40.getElementById("agy-wp-shadow-host").shadowRoot;
 
             // A) Master background mode & dependency hiding + Weather/Parallax decoupling
@@ -5201,6 +5218,7 @@ async function run() {
             vm.runInNewContext(wp.buildInjectedJs("default", wp.BASE_THEME, 41123, "tok_41"), sb41, { filename: "settingsModal.uiscale.drag.test.js" });
             await new Promise((r) => setTimeout(r, 30));
             const api41 = sb41.window.__agyThemeApi;
+            api41.ensureModalUiBuilt();
             const sh41 = doc41.getElementById("agy-wp-shadow-host").shadowRoot;
             const rFsize41 = sh41.getElementById("r-fsize");
             const vFsize41 = sh41.getElementById("v-fsize");
@@ -5379,7 +5397,7 @@ async function run() {
             const ctxJs42 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/contextAndSidebar.js"), "utf8");
             const bundlesTabTsx42 = fs.readFileSync(path.join(ROOT, "patcher/src/components/ProfilesBundlesTab.tsx"), "utf8");
             assert(/\.glsl-modal-backdrop\s*\{[^}]*pointer-events:\s*auto/.test(smCss42), ".glsl-modal-backdrop must explicitly set pointer-events: auto over pointer-events:none shadowHost");
-            assert(/#agy-shader-canvas\s*\{[^}]*--agy-parallax-x/.test(wpCss42), "#agy-shader-canvas must receive 3D parallax transform variables");
+            assert(/#agy-shader-canvas\s*\{[^}]*transform:\s*translate3d\(0,\s*0,\s*0\)/.test(wpCss42) && !/#agy-shader-canvas\s*\{[^}]*perspective\(/.test(wpCss42), "#agy-shader-canvas must use lightweight 2D translate3d GPU compositing without heavy 3D perspective");
             assert(/\.bg-layer #bg-shader\s*\{[^}]*--agy-parallax-x/.test(shellCss42), "Picker #bg-shader must receive 3D parallax transform variables");
             assert(ctxJs42.includes('html[data-agy-surface="light"] #agy-vault-modal textarea.vm-ed'), "IDE Vault rule editor must adapt background/text for Light theme");
             assert(shellCss42.includes('html[data-agy-surface="light"] .vault-ed') && shellCss42.includes('html[data-agy-surface="light"] .shell-cselect-menu'), "Picker Vault editor & custom dropdowns must adapt for Light theme");
@@ -5493,10 +5511,10 @@ async function run() {
             for (const reqForbidden of ["installation_id", "antigravity_state.pbtxt", "conversations", "brain", "agy_usage_stats.json", ".dpapi"]) {
                 assert(bundlesRs.includes(reqForbidden), `bundles.rs must exclude forbidden artifact ${reqForbidden}`);
             }
-            for (const ipc of ["check_for_updates", "open_release_url", "get_profiles_overview", "sync_shared_vault_offline", "export_agy_bundle", "inspect_agy_bundle", "import_agy_bundle"]) {
+            for (const ipc of ["check_for_updates", "install_patcher_update", "open_release_url", "get_profiles_overview", "sync_shared_vault_offline", "export_agy_bundle", "inspect_agy_bundle", "import_agy_bundle"]) {
                 assert(libRs.includes(ipc), `lib.rs must register Tauri command ${ipc}`);
             }
-            assert(patcherRs.includes("ave-maria-dev/ave-maria-antigravity-patcher/releases/latest"), "patcher.rs Update Checker must target canonical GitHub releases/latest");
+            assert(patcherRs.includes("loklp42/ave-maria-antigravity-patcher/releases/latest"), "patcher.rs Update Checker must target canonical GitHub releases/latest");
             assert(appTsx.includes("check_for_updates") && appTsx.includes("ProfilesBundlesTab"), "App.tsx must wire Update Checker & ProfilesBundlesTab");
             assert(tabTsx.includes("inspect_agy_bundle") && tabTsx.includes("import_agy_bundle") && tabTsx.includes("export_agy_bundle"), "ProfilesBundlesTab must wire bundle IPCs");
             assert(i18nTs.includes("Профили и перенос") && i18nTs.includes("Profiles & Transfer"), "i18n.ts must localize Profiles & Transfer in RU and EN");
@@ -7004,18 +7022,25 @@ async function run() {
                 sseHandlers47.get("extras")?.({ data: JSON.stringify({ showPlayer: true }) });
                 assert.strictEqual(shadowQueries47, shadowQueriesBeforeClosedSse, "Background SSE updates while Settings modal is closed must skip Shadow DOM control rebuilds");
 
-                // Opening Settings on 'perf' tab skips wallpaper list rebuild synchronously on frame 1
+                // Opening Settings on 'perf' tab skips wallpaper list rebuild synchronously on frame 1 (lazy Shadow DOM: 0 items on boot!)
                 const wpItemsBeforeOpen = wpItemCreates47;
+                assert.strictEqual(wpItemsBeforeOpen, 0, "Lazy Settings Shadow DOM must create 0 .wp-item nodes before modal opens");
                 sbEnv47.window.__agyWallpaperOpenModal("perf");
                 assert.strictEqual(wpItemCreates47, wpItemsBeforeOpen, "Opening Settings on 'perf' tab must not rebuild wallpaper list synchronously on frame 1");
-                // Switching to 'wallpapers' reuses cached list without recreating nodes; selecting another item also reuses existing .wp-item nodes
+                // First switch to 'wallpapers' renders the 2 items once; subsequent tab switch & item click reuse cached DOM items
                 const sh47 = doc47.getElementById("agy-wp-shadow-host").shadowRoot;
-                sh47.querySelectorAll('.nav-item').find((b) => b.getAttribute("data-tab") === "wallpapers").click();
+                const wpNavBtn47 = sh47.querySelectorAll('.nav-item').find((b) => b.getAttribute("data-tab") === "wallpapers");
+                const perfNavBtn47 = sh47.querySelectorAll('.nav-item').find((b) => b.getAttribute("data-tab") === "perf");
+                wpNavBtn47.click();
                 const wpListEl47 = sh47.getElementById("wp-list");
                 assert.strictEqual(wpListEl47.children.length, 2, "Wallpapers list must contain both items");
-                assert.strictEqual(wpItemCreates47, wpItemsBeforeOpen, "Switching to wallpapers tab with unchanged list must reuse DOM items");
+                const wpItemsAfterFirstRender = wpItemCreates47;
+                assert.strictEqual(wpItemsAfterFirstRender, 2, "First switch to wallpapers tab must create each item once");
+                perfNavBtn47?.click();
+                wpNavBtn47.click();
+                assert.strictEqual(wpItemCreates47, wpItemsAfterFirstRender, "Switching back to wallpapers tab with unchanged list must reuse DOM items");
                 wpListEl47.children[1].click();
-                assert.strictEqual(wpItemCreates47, wpItemsBeforeOpen, "Selecting another wallpaper with unchanged list must reuse DOM items without recreating .wp-item nodes");
+                assert.strictEqual(wpItemCreates47, wpItemsAfterFirstRender, "Selecting another wallpaper with unchanged list must reuse DOM items without recreating .wp-item nodes");
                 assert(wpListEl47.children[1].classList.contains("active") && !wpListEl47.children[0].classList.contains("active"), "Keyed reuse must still update .active item class cleanly");
 
                 // Zero-reflow tooltip read-before-write check
@@ -7327,6 +7352,7 @@ async function run() {
                 assert.strictEqual(csCalls48, 0, "Second scoped syncLightDarkPills on unchanged nodes must hit WeakMap cache (0 getComputedStyle)");
 
                 // 2) openModal("perf") does NOT schedule inactive tab rebuild; switching to wallpapers clones eyeOff SVG once
+                sbEnv48.window.__agyEnsureModalUiBuilt();
                 const sh48 = doc48.getElementById("agy-wp-shadow-host").shadowRoot;
                 const presetsEl48 = sh48.getElementById("presets-list");
                 presetsEl48.children.length = 0;
@@ -7733,6 +7759,5200 @@ async function run() {
             while (rafQueue50.length > 0) rafQueue50.shift()();
             assert.strictEqual(browserHoleQueries50, 0, "Virtual diff scroll/close mutations inside tagged diff pane must NOT query [data-browser-hole]");
             assert.strictEqual(parentPaneQueries50, 0, "Virtual diff scroll rows inside tagged diff pane must NOT re-run syncEditorPaneTags");
+        }
+
+        // [51/51] Parallax GPU optimization invariants: zero per-frame 2D canvas redraws, zero CSS var Style Recalc, cached viewport/metrics, FPS throttle, fast settle & blur/hidden cleanup
+        {
+            console.log("[51/51] Testing parallax GPU optimization invariants (static particle planes, direct transform, cached metrics, FPS throttle & blur/hidden stop)...");
+            const wpLayerCss51 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/wallpaperLayer.css"), "utf8");
+            const ideCss51 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/ideSurfaces.css"), "utf8");
+            const modCss51 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/modalsAndPopovers.css"), "utf8");
+            const bhJs51 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/browserHoleChrome.js"), "utf8");
+            const stJs51 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/surfaceTagger.js"), "utf8");
+            const trJs51 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8");
+
+            // 1) CSS invariants: no 3D perspective/rotateX/rotateY or per-frame --agy-parallax-* vars; parallax blur budget rules present
+            assert(!wpLayerCss51.includes("perspective(") && !wpLayerCss51.includes("rotateX(") && !wpLayerCss51.includes("rotateY("), "wallpaperLayer.css must not apply costly 3D perspective/rotateX/rotateY warp on full-screen media");
+            assert(!wpLayerCss51.includes("--agy-parallax-"), "wallpaperLayer.css must not depend on per-frame --agy-parallax-* CSS custom properties");
+            assert(wpLayerCss51.includes("#agy-parallax-particles") && wpLayerCss51.includes("#agy-parallax-particles-fg"), "wallpaperLayer.css must style both pre-rendered particle depth layers");
+            assert(ideCss51.includes('html[data-agy-parallax="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"])') && ideCss51.includes("min(var(--agy-panel-blur, 20px), 8px)"), "ideSurfaces.css must cap structural backdrop-filter blur and skip per-bubble blur during parallax");
+            assert(modCss51.includes('html[data-agy-parallax="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"])') && modCss51.includes(".bg-card") && modCss51.includes("min(var(--agy-panel-blur, 20px), 8px)"), "modalsAndPopovers.css must skip per-card blur and cap chrome blur during parallax");
+
+            // 2) Runtime VM test with instrumented canvas, style.setProperty, getPropertyValue, innerWidth/innerHeight, and rAF queue
+            const stats51 = {
+                arc: 0, clearRect: 0, fill: 0,
+                layerSetProp: 0, accentReads: 0,
+                viewportReads: 0, rafCancellations: 0,
+            };
+            const winEvs51 = new Map();
+            const docEvs51 = new Map();
+            const rafQueue51 = [];
+            let nextRafId51 = 1;
+            let curWidth51 = 1280;
+            let curHeight51 = 800;
+
+            const mkEl51 = (tag) => {
+                const smap = new Map();
+                const attrs = new Map();
+                const ch = [];
+                const el = {
+                    nodeType: 1, tagName: String(tag).toUpperCase(), id: "", children: ch, dataset: {}, hidden: false,
+                    width: 0, height: 0, textContent: "", innerHTML: "", isConnected: true,
+                    style: {
+                        display: "", opacity: "", transform: "", willChange: "", filter: "", colorScheme: "",
+                        setProperty(k, v) {
+                            if (el.id === "agy-wallpaper-layer") stats51.layerSetProp++;
+                            smap.set(k, String(v));
+                        },
+                        getPropertyValue(k) {
+                            if (el.tagName === "HTML" && k === "--agy-accent-rgb") stats51.accentReads++;
+                            return smap.get(k) || "";
+                        },
+                        removeProperty(k) { smap.delete(k); },
+                    },
+                    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+                    setAttribute(k, v) { attrs.set(k, String(v)); if (k === "id") el.id = String(v); },
+                    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+                    removeAttribute(k) { attrs.delete(k); },
+                    hasAttribute(k) { return attrs.has(k); },
+                    appendChild(c) { if (c) { c.parentElement = el; ch.push(c); } return c; },
+                    prepend(c) { if (c) { c.parentElement = el; ch.unshift(c); } },
+                    append(...ns) { ns.forEach((c) => el.appendChild(c)); },
+                    addEventListener() {}, removeEventListener() {},
+                    pause() {}, play: () => Promise.resolve(), load() {},
+                    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30, right: 100, bottom: 30 }),
+                    attachShadow() {
+                        const sr = mkEl52("shadow");
+                        const dummyCache = new Map();
+                        const getDummy = (s) => {
+                            if (!dummyCache.has(s)) {
+                                const d = mkEl52("div");
+                                d.querySelectorAll = () => [];
+                                d.querySelector = (sub) => getDummy(sub);
+                                dummyCache.set(s, d);
+                            }
+                            return dummyCache.get(s);
+                        };
+                        sr.getElementById = (sid) => sr.querySelector("#" + sid);
+                        sr.querySelector = (s) => getDummy(s);
+                        sr.querySelectorAll = () => [];
+                        this.shadowRoot = sr;
+                        return sr;
+                    },
+                    matches(sel) {
+                        if (sel.startsWith("#")) return el.id === sel.slice(1);
+                        return el.tagName.toLowerCase() === sel.toLowerCase();
+                    },
+                    closest: () => null,
+                    contains: () => false,
+                    querySelectorAll(sel) {
+                        const out = [];
+                        const walk = (n) => {
+                            for (const c of n.children || []) {
+                                if (c.matches && c.matches(sel)) out.push(c);
+                                walk(c);
+                            }
+                        };
+                        walk(el);
+                        return out;
+                    },
+                    querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+                    getContext(type) {
+                        if (type !== "2d") return null;
+                        return {
+                            setTransform() {},
+                            clearRect() { stats51.clearRect++; },
+                            beginPath() {},
+                            arc() { stats51.arc++; },
+                            fill() { stats51.fill++; },
+                            fillRect() {},
+                            stroke() {},
+                            moveTo() {},
+                            lineTo() {},
+                        };
+                    },
+                };
+                return el;
+            };
+
+            const html51 = mkEl51("html");
+            const head51 = mkEl51("head");
+            const body51 = mkEl51("body");
+            html51.append(head51, body51);
+            const doc51 = {
+                documentElement: html51, head: head51, body: body51, hidden: false, visibilityState: "visible",
+                createElement: (t) => mkEl51(t),
+                getElementById: (id) => html51.querySelector("#" + id),
+                querySelector: (s) => html51.querySelector(s),
+                querySelectorAll: (s) => html51.querySelectorAll(s),
+                addEventListener(ev, fn) { if (!docEvs51.has(ev)) docEvs51.set(ev, []); docEvs51.get(ev).push(fn); },
+                removeEventListener() {},
+                dispatchEvent(ev) { for (const fn of [...(docEvs51.get(ev.type) || [])]) fn(ev); },
+            };
+            const win51 = {
+                devicePixelRatio: 1.5,
+                document: doc51,
+                get innerWidth() { stats51.viewportReads++; return curWidth51; },
+                get innerHeight() { stats51.viewportReads++; return curHeight51; },
+                matchMedia: () => ({ matches: true, addEventListener() {} }),
+                addEventListener(ev, fn) { if (!winEvs51.has(ev)) winEvs51.set(ev, []); winEvs51.get(ev).push(fn); },
+                removeEventListener() {},
+                dispatchEvent(ev) { for (const fn of [...(winEvs51.get(ev.type) || [])]) fn(ev); },
+                CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+            };
+            win51.window = win51;
+            const sb51 = {
+                window: win51, self: win51, document: doc51,
+                __AgyContrast: contrast,
+                __AGY_WP_BOOT__: {
+                    port: 0, apiToken: "t51",
+                    baseTheme: { accentRgb: "96, 165, 250", tintRgb: "12, 14, 20", uiFont: "Segoe UI" },
+                    initialBgMode: "wallpaper", initialWallpaperEnabled: true, initialTabVisible: true,
+                    initialConfig: { parallaxEnabled: true, parallaxStrength: 1.5, reduceMotion: false, pauseVideoOnBlur: false, weatherMode: "off" },
+                },
+                CustomEvent: win51.CustomEvent,
+                MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+                EventSource: class { addEventListener() {} close() {} },
+                localStorage: { getItem: () => null, setItem() {} },
+                requestAnimationFrame: (fn) => {
+                    const id = nextRafId51++;
+                    rafQueue51.push({ id, fn, cancelled: false });
+                    return id;
+                },
+                cancelAnimationFrame: (id) => {
+                    stats51.rafCancellations++;
+                    for (const item of rafQueue51) { if (item.id === id) item.cancelled = true; }
+                },
+                setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+                console, Math, Date, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise, parseInt, parseFloat, isNaN, isFinite, encodeURIComponent,
+            };
+            sb51.globalThis = sb51;
+            vm.runInNewContext("(() => {\n" + bhJs51 + "\n" + stJs51 + "\n" + trJs51 + "\n})();", sb51, { filename: "parallax.gpu51.test.js" });
+
+            const api51 = win51.__agyThemeApi;
+            const layer51 = html51.querySelector("#agy-wallpaper-layer");
+            const bgVid51 = layer51.querySelector("video");
+            const sceneImg51 = layer51.querySelector("img");
+            const shader51 = layer51.querySelector("#agy-shader-canvas");
+            const pFar51 = layer51.querySelector("#agy-parallax-particles");
+            const pNear51 = layer51.querySelector("#agy-parallax-particles-fg");
+
+            // Initial pre-render painted 42 particles ONCE across both planes at 1x DPR (+96px overscan pad)
+            assert.strictEqual(stats51.arc, 42, `Initial parallax paint must draw 42 static particles once (got ${stats51.arc})`);
+            assert.strictEqual(stats51.clearRect, 2, `Initial parallax paint must clear both plane canvases once (got ${stats51.clearRect})`);
+            assert.strictEqual(pFar51.width, 1280 + 192, "Particle canvas must use 1x DPR + overscan pad instead of 1.5x DPR");
+            assert.strictEqual(pNear51.width, 1280 + 192, "Foreground particle canvas must use 1x DPR + overscan pad");
+            assert.strictEqual(stats51.layerSetProp, 0, "Parallax must NEVER set CSS variables on #agy-wallpaper-layer");
+
+            // Reset counters and run pointermove + multi-frame rAF animation until settled
+            stats51.arc = 0;
+            stats51.clearRect = 0;
+            stats51.fill = 0;
+            stats51.layerSetProp = 0;
+            stats51.accentReads = 0;
+            stats51.viewportReads = 0;
+            rafQueue51.length = 0;
+
+            const stepRaf51 = (ts) => {
+                const item = rafQueue51.shift();
+                if (item && !item.cancelled) item.fn(ts);
+            };
+
+            // Move pointer across viewport -> verify adaptive 144Hz/240Hz frame throttle + zero canvas redraws + zero CSS var writes + zero viewport/accent reads
+            win51.dispatchEvent({ type: "pointermove", clientX: 1180, clientY: 120 });
+            assert.strictEqual(api51.getFxRuntimeSnapshot().rafScheduled, true, "pointermove must schedule rAF");
+            stepRaf51(1000);
+            const tfAfter1000 = bgVid51.style.transform;
+            assert(tfAfter1000.includes("translate3d(") && tfAfter1000.includes("scale("), "Active bgVideo must receive direct 2D translate3d+scale transform");
+            assert.strictEqual(bgVid51.style.willChange, "transform", "Active bgVideo must set will-change: transform");
+            assert.strictEqual(sceneImg51.style.transform, "", "Inactive sceneImg must NOT receive transform");
+            assert.strictEqual(shader51.style.transform, "", "Inactive shaderCanvas must NOT receive transform");
+            assert(pFar51.style.transform.includes("translate3d(") && pNear51.style.transform.includes("translate3d("), "Both particle layers must shift via direct translate3d");
+            assert.notStrictEqual(pFar51.style.transform, pNear51.style.transform, "Far and near particle planes must move at distinct counter-phase depths");
+
+            // Sub-15ms burst (simulating 144Hz/240Hz monitor): must skip redundant render and keep rAF scheduled
+            stepRaf51(1007);
+            assert.strictEqual(bgVid51.style.transform, tfAfter1000, "Sub-15ms rAF tick (144Hz/240Hz burst) must be throttled without re-updating transform");
+            assert.strictEqual(api51.getFxRuntimeSnapshot().rafScheduled, true, "Throttled tick must keep rAF scheduled for next ~60fps slot");
+
+            // Next >=15ms slot updates smoothly and converges cleanly to parallaxSettled=true within 25 frames
+            let curTs51 = 1020;
+            let ticks51 = 0;
+            while (rafQueue51.length > 0 && ticks51 < 30) {
+                stepRaf51(curTs51);
+                curTs51 += 20;
+                ticks51++;
+            }
+            assert(ticks51 < 25, `Parallax must settle rapidly within <25 frames (took ${ticks51})`);
+            assert.strictEqual(api51.getFxRuntimeSnapshot().parallaxSettled, true, "Parallax must mark parallaxSettled=true on convergence");
+            assert.strictEqual(api51.getFxRuntimeSnapshot().rafScheduled, false, "Settled parallax must stop rAF loop completely");
+            assert.strictEqual(stats51.arc, 0, "Pointer movement rAF loop must perform ZERO 2D canvas arc() redraws");
+            assert.strictEqual(stats51.clearRect, 0, "Pointer movement rAF loop must perform ZERO 2D canvas clearRect() calls");
+            assert.strictEqual(stats51.fill, 0, "Pointer movement rAF loop must perform ZERO 2D canvas fill() calls");
+            assert.strictEqual(stats51.layerSetProp, 0, "Pointer movement rAF loop must perform ZERO CSS variable setProperty() calls on #agy-wallpaper-layer");
+            assert.strictEqual(stats51.accentReads, 0, "Pointer movement rAF loop must perform ZERO getPropertyValue('--agy-accent-rgb') reads");
+            assert.strictEqual(stats51.viewportReads, 0, "Pointer movement & rAF loop must use cached viewport dimensions (0 innerWidth/innerHeight reads)");
+
+            // mouseleave (e.g. moving pointer up to TabBar) must preserve current parallax pose without recentering drift
+            const preLeaveSnap51 = api51.getFxRuntimeSnapshot();
+            win51.dispatchEvent({ type: "mouseleave" });
+            assert.strictEqual(api51.getFxRuntimeSnapshot().rafScheduled, false, "mouseleave must NOT schedule recentering drift rAF");
+            assert.strictEqual(api51.getFxRuntimeSnapshot().parallaxX, preLeaveSnap51.parallaxX, "mouseleave must preserve parallaxX");
+            assert.strictEqual(api51.getFxRuntimeSnapshot().parallaxY, preLeaveSnap51.parallaxY, "mouseleave must preserve parallaxY");
+
+            // Resize updates cached viewport & repaints static particles exactly once
+            curWidth51 = 2560;
+            curHeight51 = 1440;
+            const prevNow51 = sb51.Date.now;
+            sb51.Date.now = () => 999999;
+            try {
+                win51.dispatchEvent({ type: "resize" });
+            } finally {
+                sb51.Date.now = prevNow51;
+            }
+            assert.strictEqual(api51.getFxRuntimeSnapshot().cachedViewportWidth, 2560, "resize must refresh cached viewport width");
+            assert.strictEqual(api51.getFxRuntimeSnapshot().cachedViewportHeight, 1440, "resize must refresh cached viewport height");
+            assert.strictEqual(stats51.arc, 42, "resize must repaint static particles once for new viewport");
+
+            // OS window blur (even with pauseVideoOnBlur: false) immediately stops rAF and releases canvas GPU memory
+            win51.dispatchEvent({ type: "pointermove", clientX: 200, clientY: 200 });
+            assert.strictEqual(api51.getFxRuntimeSnapshot().rafScheduled, true);
+            const cancelsBeforeBlur51 = stats51.rafCancellations;
+            win51.dispatchEvent(new win51.CustomEvent("agy-host-focus", { detail: { focused: false } }));
+            assert.strictEqual(api51.getFxRuntimeSnapshot().parallaxActive, false, "OS window blur must immediately deactivate parallax even when pauseVideoOnBlur=false");
+            assert.strictEqual(api51.getFxRuntimeSnapshot().rafScheduled, false, "OS window blur must immediately stop rAF");
+            assert(stats51.rafCancellations > cancelsBeforeBlur51, "OS window blur must call cancelAnimationFrame");
+            assert.strictEqual(pFar51.style.display, "none", "OS window blur must hide far particle canvas");
+            assert.strictEqual(pNear51.style.display, "none", "OS window blur must hide foreground particle canvas");
+            assert.strictEqual(pFar51.width, 0, "OS window blur must release far particle canvas backing store");
+            assert.strictEqual(pNear51.width, 0, "OS window blur must release foreground particle canvas backing store");
+            assert(bgVid51.style.transform.includes("translate3d("), "OS window blur must preserve active media transform pose (zero snap/zoom jump)");
+            assert.strictEqual(bgVid51.style.willChange, "", "OS window blur must clear active media will-change");
+
+            // Pointer movement while blurred must NOT schedule rAF
+            win51.dispatchEvent({ type: "pointermove", clientX: 900, clientY: 500 });
+            assert.strictEqual(api51.getFxRuntimeSnapshot().rafScheduled, false, "pointermove while window unfocused must not schedule rAF");
+
+            // Restore focus -> then hidden document (visibilitychange) immediately stops rAF & clears resources
+            win51.dispatchEvent(new win51.CustomEvent("agy-host-focus", { detail: { focused: true } }));
+            win51.dispatchEvent({ type: "pointermove", clientX: 300, clientY: 300 });
+            assert.strictEqual(api51.getFxRuntimeSnapshot().rafScheduled, true);
+            doc51.hidden = true;
+            doc51.visibilityState = "hidden";
+            doc51.dispatchEvent({ type: "visibilitychange" });
+            assert.strictEqual(api51.getFxRuntimeSnapshot().parallaxActive, false, "Hidden document visibilitychange must deactivate parallax");
+            assert.strictEqual(api51.getFxRuntimeSnapshot().rafScheduled, false, "Hidden document visibilitychange must stop rAF immediately");
+            assert.strictEqual(pFar51.width, 0, "Hidden document must release particle canvas memory");
+
+            // Restore visibility -> test shader & solid mode active target isolation
+            doc51.hidden = false;
+            doc51.visibilityState = "visible";
+            doc51.dispatchEvent({ type: "visibilitychange" });
+            api51.setState({ bgMode: "shader" });
+            api51.simulateParallaxPointer(0.5, 0.5);
+            assert(shader51.style.transform.includes("translate3d("), "Shader mode must apply direct parallax transform on #agy-shader-canvas");
+            assert.strictEqual(bgVid51.style.transform, "", "Shader mode must clear bgVideo transform");
+            api51.setState({ bgMode: "solid" });
+            api51.simulateParallaxPointer(0.5, 0.5);
+            assert.strictEqual(bgVid51.style.transform, "", "Solid mode must NOT transform hidden bgVideo");
+            assert.strictEqual(sceneImg51.style.transform, "", "Solid mode must NOT transform hidden sceneImg");
+            assert.strictEqual(shader51.style.transform, "", "Solid mode must NOT transform hidden shaderCanvas");
+        }
+
+        // [52/52] iGPU idle/blur pause, stable backdrop-filter FX budget, weather sprite/batch scaling & hidden 4K video decoder detach
+        {
+            console.log("[52/52] Testing iGPU blur-pause, stable backdrop-filter FX budget, weather scaling/batching & hidden video detach...");
+            const wpLayerCss52 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/wallpaperLayer.css"), "utf8");
+            const ideCss52 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/ideSurfaces.css"), "utf8");
+            const modCss52 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/modalsAndPopovers.css"), "utf8");
+            const shellCss52 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/shell.css"), "utf8");
+            const sharedThemeJs52 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/sharedTheme.js"), "utf8");
+
+            assert(wpLayerCss52.includes('html[data-agy-window-blurred="1"] :not(.animate-spin):not([data-agy-spinner="1"])') && wpLayerCss52.includes("animation-play-state: paused !important"), "wallpaperLayer.css must pause non-spinner CSS animations when host window loses focus");
+            assert(shellCss52.includes('html[data-agy-window-blurred="1"] *') && shellCss52.includes("animation-play-state: paused !important"), "shell.css must pause Tabbar/Picker CSS animations when host window loses focus");
+            assert(ideCss52.includes('html[data-agy-fx-budget="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"])'), "ideSurfaces.css must apply persistent data-agy-fx-budget blur cap independently of parallax");
+            assert(modCss52.includes('html[data-agy-fx-budget="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"])') && modCss52.includes('[data-testid*="browser-toolbar"]') && modCss52.includes('[data-testid*="drawer"]'), "modalsAndPopovers.css must enforce persistent data-agy-fx-budget blur cap including drawers & browser toolbars");
+            assert(/\.surface-composer\[data-agy-agent-pulse="1"\]\[data-agy-agent-state="working"\]::before[\s\S]*?will-change:\s*opacity/.test(ideCss52), "Agent Pulse working ::before must hint will-change: opacity");
+
+            const wxStats52 = { stroke: 0, fill: 0, drawImage: 0, moveTo: 0, arc: 0, pauseCalls: 0, loadCalls: 0, removedSrc: 0 };
+            const timers52 = [];
+            let nextTid52 = 1;
+            const winEvs52 = new Map();
+            const docEvs52 = new Map();
+            const rafQueue52 = [];
+            let nextRaf52 = 1;
+
+            const mkEl52 = (tag) => {
+                const smap = new Map();
+                const attrs = new Map();
+                const ch = [];
+                const el = {
+                    nodeType: 1, tagName: String(tag).toUpperCase(), id: "", children: ch, dataset: {}, hidden: false,
+                    width: 0, height: 0, textContent: "", innerHTML: "", isConnected: true,
+                    src: "", currentSrc: "", paused: true, currentTime: 2.5, duration: 10, readyState: 4, videoWidth: 3840, videoHeight: 2160,
+                    style: {
+                        display: "", opacity: "", transform: "", willChange: "", filter: "", colorScheme: "",
+                        setProperty(k, v) { smap.set(k, String(v)); },
+                        getPropertyValue(k) { return smap.get(k) || ""; },
+                        removeProperty(k) { smap.delete(k); },
+                    },
+                    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+                    setAttribute(k, v) { attrs.set(k, String(v)); if (k === "id") el.id = String(v); },
+                    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+                    removeAttribute(k) {
+                        attrs.delete(k);
+                        if (k === "src") { el.src = ""; el.currentSrc = ""; wxStats52.removedSrc++; }
+                    },
+                    hasAttribute(k) { return attrs.has(k); },
+                    appendChild(c) { if (c) { c.parentElement = el; ch.push(c); } return c; },
+                    prepend(c) { if (c) { c.parentElement = el; ch.unshift(c); } },
+                    append(...ns) { ns.forEach((c) => el.appendChild(c)); },
+                    addEventListener() {}, removeEventListener() {},
+                    pause() { el.paused = true; wxStats52.pauseCalls++; },
+                    play: () => { el.paused = false; return Promise.resolve(); },
+                    load() { wxStats52.loadCalls++; },
+                    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30, right: 100, bottom: 30 }),
+                    attachShadow() {
+                        const sr = mkEl52("shadow");
+                        const dummyCache = new Map();
+                        const getDummy = (s) => {
+                            if (!dummyCache.has(s)) {
+                                const d = mkEl52("div");
+                                d.querySelectorAll = () => [];
+                                d.querySelector = (sub) => getDummy(sub);
+                                dummyCache.set(s, d);
+                            }
+                            return dummyCache.get(s);
+                        };
+                        sr.getElementById = (sid) => sr.querySelector("#" + sid);
+                        sr.querySelector = (s) => getDummy(s);
+                        sr.querySelectorAll = () => [];
+                        this.shadowRoot = sr;
+                        return sr;
+                    },
+                    matches(sel) {
+                        if (sel.startsWith("#")) return el.id === sel.slice(1);
+                        return el.tagName.toLowerCase() === sel.toLowerCase();
+                    },
+                    closest: () => null, contains: () => false,
+                    querySelectorAll(sel) {
+                        const out = [];
+                        const walk = (n) => { for (const c of n.children || []) { if (c.matches?.(sel)) out.push(c); walk(c); } };
+                        walk(el);
+                        return out;
+                    },
+                    querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+                    getContext(type) {
+                        if (type !== "2d") return null;
+                        const isWeatherCanvas = el.id === "agy-weather-canvas";
+                        return {
+                            setTransform() {},
+                            clearRect() {},
+                            beginPath() {},
+                            closePath() {},
+                            arc() { if (isWeatherCanvas) wxStats52.arc++; },
+                            moveTo() { if (isWeatherCanvas) wxStats52.moveTo++; },
+                            lineTo() {},
+                            quadraticCurveTo() {},
+                            ellipse() {},
+                            stroke() { if (isWeatherCanvas) wxStats52.stroke++; },
+                            fill() { if (isWeatherCanvas) wxStats52.fill++; },
+                            fillRect() {},
+                            drawImage() { if (isWeatherCanvas) wxStats52.drawImage++; },
+                            createLinearGradient() { return { addColorStop() {} }; },
+                            createRadialGradient() { return { addColorStop() {} }; },
+                            createImageData(w, h) { return { data: new Uint8ClampedArray(w * h * 4) }; },
+                            putImageData() {},
+                        };
+                    },
+                };
+                return el;
+            };
+
+            const html52 = mkEl52("html");
+            const head52 = mkEl52("head");
+            const body52 = mkEl52("body");
+            html52.append(head52, body52);
+            const doc52 = {
+                documentElement: html52, head: head52, body: body52, hidden: false, visibilityState: "visible",
+                createElement: (t) => mkEl52(t),
+                getElementById: (id) => html52.querySelector("#" + id),
+                querySelector: (s) => html52.querySelector(s),
+                querySelectorAll: (s) => html52.querySelectorAll(s),
+                addEventListener(ev, fn) { if (!docEvs52.has(ev)) docEvs52.set(ev, []); docEvs52.get(ev).push(fn); },
+                removeEventListener() {},
+                dispatchEvent(ev) { for (const fn of [...(docEvs52.get(ev.type) || [])]) fn(ev); },
+            };
+            const win52 = {
+                devicePixelRatio: 1.5, innerWidth: 1920, innerHeight: 1080, document: doc52,
+                matchMedia: () => ({ matches: true, addEventListener() {} }),
+                addEventListener(ev, fn) { if (!winEvs52.has(ev)) winEvs52.set(ev, []); winEvs52.get(ev).push(fn); },
+                removeEventListener() {},
+                dispatchEvent(ev) { for (const fn of [...(winEvs52.get(ev.type) || [])]) fn(ev); },
+                CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+            };
+            win52.window = win52;
+            const sb52 = {
+                window: win52, self: win52, document: doc52,
+                __AgyContrast: contrast,
+                __AGY_WP_BOOT__: {
+                    port: 12345, apiToken: "tok_52",
+                    baseTheme: { accentRgb: "96, 165, 250", tintRgb: "12, 14, 20", uiFont: "Segoe UI" },
+                    initialBgMode: "wallpaper", initialWallpaperEnabled: true, initialTabVisible: true,
+                    initialMedia: { kind: "video", src: "http://127.0.0.1:12345/stream/0?t=tok_52" },
+                    initialConfig: {
+                        bgMode: "wallpaper", staticWallpaperMode: false, pauseVideoOnBlur: true,
+                        parallaxEnabled: false, weatherMode: "off", videoBlur: 0, videoSat: 1.5, videoContrast: 1.15,
+                    },
+                },
+                CustomEvent: win52.CustomEvent,
+                MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+                EventSource: class { addEventListener() {} close() {} },
+                localStorage: { getItem: () => null, setItem() {} },
+                fetch: (url) => {
+                    const u = String(url || "");
+                    if (u.includes("/list")) {
+                        return Promise.resolve({ ok: true, json: () => Promise.resolve({ videos: [{ id: "v52", index: 0, kind: "video", title: "v52.mp4" }] }) });
+                    }
+                    if (u.includes("/config") && !u.includes("/extras/")) {
+                        return Promise.resolve({ ok: true, json: () => Promise.resolve({ bgMode: "wallpaper", currentId: "v52", staticWallpaperMode: false, pauseVideoOnBlur: true, parallaxEnabled: false, weatherMode: "off", videoBlur: 0, videoSat: 1.5, videoContrast: 1.15 }) });
+                    }
+                    return Promise.resolve({ ok: true, json: () => Promise.resolve({ videos: [], fonts: [] }) });
+                },
+                requestAnimationFrame: (fn) => { const id = nextRaf52++; rafQueue52.push({ id, fn, cancelled: false }); return id; },
+                cancelAnimationFrame: (id) => { for (const r of rafQueue52) if (r.id === id) r.cancelled = true; },
+                setTimeout: (fn, ms) => { const item = { id: nextTid52++, fn, ms: Number(ms) || 0, cleared: false }; timers52.push(item); return item.id; },
+                clearTimeout: (id) => { for (const t of timers52) if (t.id === id) t.cleared = true; },
+                setInterval: () => 1, clearInterval() {},
+                console, Math, Date, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise, Float32Array, Uint8ClampedArray, Uint8Array, parseInt, parseFloat, isNaN, isFinite, encodeURIComponent,
+            };
+            sb52.globalThis = sb52;
+            vm.runInNewContext(wp.buildInjectedJs("default", wp.BASE_THEME, 12345, "tok_52"), sb52, { filename: "igpu52.test.js" });
+            for (let m = 0; m < 10; m++) await Promise.resolve();
+            while (rafQueue52.length > 0) {
+                const r52 = rafQueue52.shift();
+                if (r52 && !r52.cancelled) r52.fn(1000);
+            }
+
+            const api52 = win52.__agyThemeApi;
+            const wpLayer52 = html52.querySelector("#agy-wallpaper-layer");
+            const bgVid52 = wpLayer52 && wpLayer52.children.find((c) => c.tagName === "VIDEO");
+            assert(bgVid52, "bgVideo element must mount inside #agy-wallpaper-layer");
+
+            // 1) videoBlur === 0 omits redundant blur(0px) from filter string
+            api52.setState({ bgMode: "wallpaper", staticWallpaperMode: false, pauseVideoOnBlur: true, parallaxEnabled: false, weatherMode: "off", videoBlur: 0, videoSat: 1.5, videoContrast: 1.15 });
+            assert.strictEqual(bgVid52.style.filter, "saturate(1.5) contrast(1.15)", "bgVideo filter must omit blur(0px) when videoBlur is 0");
+            api52.setState({ videoBlur: 0, videoSat: 1.0, videoContrast: 1.0 });
+            assert.strictEqual(bgVid52.style.filter, "none", "Neutral video filters must resolve to 'none' for hardware overlay");
+
+            // 2) Live FX budget stays active across focus/blur (no 8px -> 20px jump); window blur sets data-agy-window-blurred='1'
+            assert.strictEqual(html52.dataset.agyFxBudget, "1", "Live video wallpaper must keep data-agy-fx-budget='1'");
+            assert.strictEqual(html52.dataset.agyWindowBlurred, undefined);
+            win52.dispatchEvent(new win52.CustomEvent("agy-host-focus", { detail: { focused: false } }));
+            assert.strictEqual(html52.dataset.agyWindowBlurred, "1", "Unfocused host window must set data-agy-window-blurred='1'");
+            assert.strictEqual(html52.dataset.agyFxBudget, "1", "Unfocused host window must KEEP data-agy-fx-budget='1' to prevent 8px -> 20px blur spike");
+            win52.dispatchEvent(new win52.CustomEvent("agy-host-focus", { detail: { focused: true } }));
+            assert.strictEqual(html52.dataset.agyWindowBlurred, undefined, "Refocusing host window must clear data-agy-window-blurred");
+
+            // Static wallpaper without parallax/weather drops FX budget so full panel blur is preserved
+            api52.setState({ staticWallpaperMode: true, parallaxEnabled: false, weatherMode: "off" });
+            assert.strictEqual(html52.dataset.agyFxBudget, undefined, "Static wallpaper without parallax/weather must clear data-agy-fx-budget");
+
+            const stepRaf52 = (ts) => {
+                const item = rafQueue52.shift();
+                if (item && !item.cancelled) item.fn(ts);
+            };
+            // 3) Weather 1080p render scaling, 4-bucket batching, radial snow sprites & adaptive FPS
+            api52.setState({ staticWallpaperMode: false, weatherMode: "fog", weatherIntensity: 1.0 });
+            stepRaf52(1000);
+            const fogSnap52 = api52.getFxRuntimeSnapshot();
+            assert(fogSnap52.weatherCanvasWidth > 0 && fogSnap52.weatherCanvasWidth <= 760 && fogSnap52.weatherCanvasHeight <= 440, `Fog canvas at 1920x1080 must downscale <=760px (got ${fogSnap52.weatherCanvasWidth}x${fogSnap52.weatherCanvasHeight})`);
+            assert.strictEqual(fogSnap52.fxTargetFrameMs, 16.67, "Idle fog cadence must run at smooth 60fps (16.67ms)");
+
+            wxStats52.drawImage = 0; wxStats52.arc = 0; wxStats52.fill = 0;
+            api52.setState({ weatherMode: "snow", weatherIntensity: 1.0 });
+            stepRaf52(1100);
+            const snowSnap52 = api52.getFxRuntimeSnapshot();
+            assert.strictEqual(snowSnap52.weatherCanvasWidth, 1280, "Snow canvas at 1920x1080 (DPR 1.5) must cap longest edge at 1280px instead of 2880px");
+            assert.strictEqual(snowSnap52.weatherCanvasHeight, 720);
+            assert.strictEqual(snowSnap52.fxTargetFrameMs, 16.67, "Idle snow cadence must run at smooth 60fps (16.67ms)");
+            assert(wxStats52.drawImage >= 200, `Snow must render via pre-rendered bokeh sprite drawImage calls (got ${wxStats52.drawImage})`);
+            assert.strictEqual(wxStats52.arc, 0, "Sprite-accelerated snow frame must perform ZERO per-flake ctx.arc calls");
+
+            wxStats52.stroke = 0; wxStats52.moveTo = 0;
+            api52.setState({ weatherMode: "rain", weatherIntensity: 1.0 });
+            stepRaf52(1200);
+            const rainSnap52 = api52.getFxRuntimeSnapshot();
+            assert.strictEqual(rainSnap52.fxTargetFrameMs, 16.67, "Idle rain cadence must align to 60fps (16.67ms, 60Hz divisor)");
+            assert(rainSnap52.weatherParticleCount >= 240 && wxStats52.moveTo >= 240, "Batched rain must still plot every raindrop streak");
+            assert(wxStats52.stroke >= 1 && wxStats52.stroke <= 6, `Batched rain must collapse 270 strokes into <=6 alpha buckets (got ${wxStats52.stroke})`);
+
+            // Moving cursor with parallaxEnabled shifts FX cadence up to 60fps (15ms) while moving
+            api52.setState({ parallaxEnabled: true });
+            win52.dispatchEvent({ type: "pointermove", clientX: 1600, clientY: 900 });
+            assert.strictEqual(api52.getFxRuntimeSnapshot().fxTargetFrameMs, 15, "Active cursor parallax movement must restore 60fps (15ms) cadence");
+
+            // 4) Background tab detaches video decoder after 3500ms & restores stream on tab reactivation
+            api52.setState({ weatherMode: "off", parallaxEnabled: false });
+            bgVid52.src = "http://127.0.0.1:12345/stream/0?t=tok_52";
+            bgVid52.currentTime = 3.25;
+            timers52.length = 0;
+            wxStats52.removedSrc = 0;
+            win52.dispatchEvent(new win52.CustomEvent("agy-tab-visibility", { detail: { visible: false } }));
+            const detachTimer52 = timers52.find((t) => !t.cleared && t.ms === 3500);
+            assert(detachTimer52, "Hiding tab with active video must schedule 3500ms decoder detach timer");
+            detachTimer52.fn();
+            assert.strictEqual(bgVid52.src, "", "Delayed hidden detach must release bgVideo src");
+            assert(wxStats52.removedSrc >= 1 && wxStats52.loadCalls >= 1, "Detaching hidden video decoder must call removeAttribute('src') + load()");
+            win52.dispatchEvent(new win52.CustomEvent("agy-tab-visibility", { detail: { visible: true } }));
+            assert.strictEqual(bgVid52.src, "http://127.0.0.1:12345/stream/0?t=tok_52", "Returning to tab must restore detached bgVideo stream");
+
+            // 5) sharedTheme.js host-focus blur attribute synchronization
+            const shHtml52 = mkEl52("html");
+            const shWinEvs52 = new Map();
+            const shSb52 = {
+                window: {
+                    document: { documentElement: shHtml52, hidden: false, addEventListener() {} },
+                    addEventListener(ev, fn) { if (!shWinEvs52.has(ev)) shWinEvs52.set(ev, []); shWinEvs52.get(ev).push(fn); },
+                    removeEventListener() {}, dispatchEvent() {}, matchMedia: () => ({ matches: true }),
+                },
+                document: null, __AgyContrast: contrast, __AGY_SHELL_BOOT__: { baseUrl: "http://127.0.0.1:12345", apiToken: "t" },
+                Map, Set, Array, Object, Number, String, Boolean, Math, Date, RegExp, Error, Promise, parseInt, parseFloat, encodeURIComponent,
+            };
+            shSb52.document = shSb52.window.document;
+            shSb52.window.window = shSb52.window;
+            shSb52.globalThis = shSb52.window;
+            vm.runInNewContext(sharedThemeJs52, shSb52, { filename: "sharedTheme52.test.js" });
+            assert.strictEqual(shHtml52.dataset.agyWindowBlurred, "0", "sharedTheme must boot with agyWindowBlurred='0' when focused");
+            for (const fn of shWinEvs52.get("agy-host-focus") || []) fn({ detail: { focused: false, source: "host" } });
+            assert.strictEqual(shHtml52.dataset.agyWindowBlurred, "1", "sharedTheme must set agyWindowBlurred='1' on host window blur");
+            for (const fn of shWinEvs52.get("agy-host-focus") || []) fn({ detail: { focused: true, source: "host" } });
+            assert.strictEqual(shHtml52.dataset.agyWindowBlurred, "0", "sharedTheme must clear agyWindowBlurred to '0' on host window focus");
+        }
+
+        // [53/53] Display-matched 1080p video proxy cache, browserChrome FX blur cap, dynamic parallax will-change & hidden weather timer gating
+        {
+            console.log("[53/53] Testing display-matched video proxy cache, browserChrome blur budget, settled parallax will-change & hidden weather timer gating...");
+            const brCss53 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/browserChrome.css"), "utf8");
+            const wpLayerCss53 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/wallpaperLayer.css"), "utf8");
+            const trSrc53 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8");
+
+            assert(brCss53.includes('html[data-agy-theme-mode][data-agy-fx-budget="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"])') && brCss53.includes("blur(min(var(--agy-panel-blur, 20px), 8px))"), "browserChrome.css must cap blur at 8px under data-agy-fx-budget='1'");
+            assert(!/#agy-parallax-particles,\s*#agy-parallax-particles-fg\s*\{[^}]*will-change:\s*transform/m.test(wpLayerCss53), "wallpaperLayer.css must NOT lock permanent will-change: transform on static particle canvases");
+            assert(trSrc53.includes('const wantWillChange = parallaxSettled ? "" : "transform";'), "themeRuntime.js must clear parallax will-change once cursor parallax settles");
+            assert(/weatherAutoSyncTimer\s*=\s*setInterval\([\s\S]{0,180}if\s*\(!fxTabVisible\s*\|\|\s*isDocumentHidden\(\)\)\s*return;/.test(trSrc53), "weatherAutoSyncTimer must skip auto-weather polling while tab is hidden");
+
+            // Display-matched video proxy helper checks (zero real ffmpeg spawn needed)
+            const cap1080 = wp.resolveDisplayVideoCap({ getPrimaryDisplay: () => ({ size: { width: 1920, height: 1080 }, scaleFactor: 1 }) });
+            assert.deepStrictEqual(cap1080, { width: 1920, height: 1080 });
+            const cap4k = wp.resolveDisplayVideoCap({ getPrimaryDisplay: () => ({ size: { width: 3840, height: 2160 }, scaleFactor: 1 }) });
+            assert.deepStrictEqual(cap4k, { width: 3840, height: 2160 });
+
+            const tmpVidDir53 = fs.mkdtempSync(path.join(os.tmpdir(), "agy-vproxy53-"));
+            const big4kPath53 = path.join(tmpVidDir53, "wall_4k.mp4");
+            fs.writeFileSync(big4kPath53, Buffer.alloc(300 * 1024, 1));
+            const big4kItem = { kind: "video", filePath: big4kPath53, offset: 0, size: 300 * 1024, width: 3840, height: 2160, mime: "video/mp4" };
+            const native1080Item = { kind: "video", filePath: big4kPath53, offset: 0, size: 300 * 1024, width: 1920, height: 1080, mime: "video/mp4" };
+            const pkgEmbeddedItem = { kind: "video", filePath: big4kPath53, offset: 1024, size: 300 * 1024, width: 3840, height: 2160, mime: "video/mp4" };
+
+            try {
+                assert.strictEqual(wp.shouldProxyVideoItem(big4kItem, cap1080), true, "4K standalone video on 1080p screen must qualify for display-matched proxy");
+                assert.strictEqual(wp.shouldProxyVideoItem(big4kItem, cap4k), false, "4K video on native 4K screen must NOT be downgraded");
+                assert.strictEqual(wp.shouldProxyVideoItem(native1080Item, cap1080), false, "Native 1080p video on 1080p screen must stream untouched");
+                assert.strictEqual(wp.shouldProxyVideoItem(pkgEmbeddedItem, cap1080), false, "Offset-embedded .pkg video must not trigger ffmpeg proxy");
+
+                const spawnCalls53 = [];
+                let spawnCloseCb53 = null;
+                let readyEvents53 = [];
+                const mockSpawn53 = (cmd, args) => {
+                    spawnCalls53.push({ cmd, args });
+                    return {
+                        once(ev, fn) { if (ev === "close") spawnCloseCb53 = fn; },
+                        unref() {},
+                        kill() {},
+                    };
+                };
+                const st53 = fs.statSync(big4kPath53);
+                const expectedProxyPath53 = wp.computeVideoProxyCachePath(big4kItem, cap1080, st53.mtimeMs);
+                try { if (expectedProxyPath53 && fs.existsSync(expectedProxyPath53)) fs.unlinkSync(expectedProxyPath53); } catch {}
+
+                // Cold miss: immediately streams original without blocking and queues background 1080p@30fps transcode
+                const coldSrc53 = wp.resolveStreamMediaSource(big4kItem, {
+                    cap: cap1080,
+                    spawnImpl: mockSpawn53,
+                    onReady: (info) => readyEvents53.push(info),
+                });
+                assert.strictEqual(coldSrc53.isProxy, false, "Cache miss must immediately stream original file with 0ms wait");
+                assert.strictEqual(coldSrc53.filePath, big4kPath53);
+                assert.strictEqual(spawnCalls53.length, 1, "Cache miss must queue background ffmpeg proxy build");
+                assert(spawnCalls53[0].args.includes("libx264") && spawnCalls53[0].args.includes("60") && spawnCalls53[0].args.includes("-an"), "ffmpeg proxy build must target 60fps muted libx264");
+                assert(spawnCalls53[0].args.includes("18") && spawnCalls53[0].args.includes("-maxrate") && spawnCalls53[0].args.includes("12000k"), "ffmpeg proxy build must use high visual quality -crf 18 and -maxrate 12000k for 1080p60");
+                assert(spawnCalls53[0].args.some((a) => String(a).includes("flags=lanczos")), "ffmpeg proxy downscale must use sharp Lanczos filter");
+                assert(path.basename(expectedProxyPath53).startsWith("v3_"), "v3 proxy cache filenames must use v3_ prefix so stale legacy cache auto-prunes");
+                assert(spawnCalls53[0].args.includes("-refs") && spawnCalls53[0].args.includes("2"), "ffmpeg proxy build must limit DPB reference frames (-refs 2) for lower GPU VRAM");
+
+                // Simulating ffmpeg close(0) promotes tmp -> proxyPath and emits onReady for instant SSE hot-swap
+                const tmpOut53 = `${expectedProxyPath53}.${process.pid}.tmp.mp4`;
+                fs.mkdirSync(path.dirname(expectedProxyPath53), { recursive: true });
+                fs.writeFileSync(tmpOut53, Buffer.alloc(64 * 1024, 2));
+                assert.strictEqual(typeof spawnCloseCb53, "function");
+                spawnCloseCb53(0);
+                assert.strictEqual(readyEvents53.length, 1, "Completed ffmpeg proxy must fire onReady callback for SSE hot-swap");
+                assert.strictEqual(fs.existsSync(expectedProxyPath53), true, "Completed ffmpeg proxy must atomically promote tmp file");
+
+                // Warm hit: once cached proxy exists, resolveStreamMediaSource serves it transparently
+                const warmSrc53 = wp.resolveStreamMediaSource(big4kItem, { cap: cap1080, spawnImpl: mockSpawn53 });
+                assert.strictEqual(warmSrc53.isProxy, true, "Cached 1080p proxy must be served transparently on subsequent streams");
+                assert.strictEqual(warmSrc53.filePath, expectedProxyPath53);
+                assert.strictEqual(warmSrc53.size, 64 * 1024);
+
+                // High-bitrate 1080p@60fps video (>8 Mbps) also qualifies for proxy, while normal 4 Mbps 1080p stays untouched
+                const highBitrate1080 = { kind: "video", filePath: big4kPath53, offset: 0, size: 25 * 1024 * 1024, duration: 10, width: 1920, height: 1080, mime: "video/mp4" };
+                const normalBitrate1080 = { kind: "video", filePath: big4kPath53, offset: 0, size: 5 * 1024 * 1024, duration: 10, width: 1920, height: 1080, mime: "video/mp4" };
+                assert.strictEqual(wp.shouldProxyVideoItem(highBitrate1080, cap1080), true, "High-bitrate (>8 Mbps) 1080p video must qualify for gentle 30fps proxy");
+                assert.strictEqual(wp.shouldProxyVideoItem(normalBitrate1080, cap1080), false, "Normal-bitrate 1080p video must not be re-encoded");
+
+                // Idle background pre-warmer skips already-cached videos, sorts shortest-first, and runs gently with -threads 1
+                const shortPath53 = path.join(tmpVidDir53, "short_4k.mp4");
+                const longPath53 = path.join(tmpVidDir53, "long_4k.mp4");
+                fs.writeFileSync(shortPath53, Buffer.alloc(300 * 1024, 3));
+                fs.writeFileSync(longPath53, Buffer.alloc(300 * 1024, 4));
+                const shortItem53 = { id: "s4k", index: 1, kind: "video", filePath: shortPath53, offset: 0, size: 300 * 1024, duration: 6, width: 3840, height: 2160, mime: "video/mp4" };
+                const longItem53 = { id: "l4k", index: 2, kind: "video", filePath: longPath53, offset: 0, size: 300 * 1024, duration: 180, width: 3840, height: 2160, mime: "video/mp4" };
+                const pending53 = wp.getPendingVideoProxyItems([big4kItem, longItem53, shortItem53], cap1080);
+                assert.strictEqual(pending53.length, 2, "Pre-warmer must skip already-cached big4kItem and queue only uncached items");
+                assert.strictEqual(pending53[0].item.id, "s4k", "Pre-warmer must prioritize shortest videos first");
+                const prewarmSpawns53 = [];
+                wp.scheduleIdleVideoProxyPrewarm({
+                    delayMs: 0,
+                    immediate: true,
+                    cap: cap1080,
+                    items: [big4kItem, longItem53, shortItem53],
+                    spawnImpl: (cmd, args) => {
+                        prewarmSpawns53.push({ cmd, args });
+                        return { once() {}, unref() {}, kill() {} };
+                    },
+                });
+                assert.strictEqual(prewarmSpawns53.length, 1, "Idle pre-warmer must spawn only 1 gentle ffmpeg worker at a time");
+                const tIdx53 = prewarmSpawns53[0].args.indexOf("-threads");
+                assert.strictEqual(prewarmSpawns53[0].args[tIdx53 + 1], "1", "Idle background pre-warmer must throttle ffmpeg to -threads 1");
+                try { fs.unlinkSync(expectedProxyPath53); } catch {}
+            } finally {
+                wp.dispose();
+                fs.rmSync(tmpVidDir53, { recursive: true, force: true });
+            }
+        }
+
+        // [54/54] Static sceneImg hidden deferral/detach, one-shot filter/downscale pre-bake, weather canvas chrome inset & decoupled snow FPS
+        {
+            console.log("[54/54] Testing static sceneImg hidden detach, one-shot filter pre-bake, weather canvas chrome inset & decoupled snow FPS...");
+            const timers54 = [];
+            let tid54 = 1;
+            const rafQueue54 = [];
+            let rafId54 = 1;
+            const winEvs54 = new Map();
+            const docEvs54 = new Map();
+            let blobCounter54 = 0;
+            const revokedBlobs54 = [];
+            const bakeDraws54 = [];
+            let weatherClearCount54 = 0;
+            let sceneImgRemoveSrc54 = 0;
+
+            const mkStyle54 = () => {
+                const props = new Map();
+                return {
+                    display: "", opacity: "", filter: "", transform: "", willChange: "", objectFit: "",
+                    colorScheme: "",
+                    setProperty(k, v) { props.set(String(k), String(v)); },
+                    getPropertyValue(k) { return props.get(String(k)) || ""; },
+                    removeProperty(k) { props.delete(String(k)); },
+                };
+            };
+            const mkEl54 = (tag, id = "") => {
+                const attrs = new Map();
+                const evs = new Map();
+                const ch = [];
+                const el = {
+                    nodeType: 1, tagName: String(tag).toUpperCase(), id, className: "",
+                    dataset: {}, children: ch, style: mkStyle54(), isConnected: true,
+                    src: "", naturalWidth: 0, naturalHeight: 0, width: 0, height: 0,
+                    paused: true, muted: true, volume: 0, playbackRate: 1, currentTime: 0, duration: 0,
+                    parentElement: null,
+                    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+                    setAttribute(k, v) { attrs.set(k, String(v)); },
+                    getAttribute(k) { return k === "src" ? (el.src || null) : (attrs.has(k) ? attrs.get(k) : null); },
+                    hasAttribute(k) { return k === "src" ? Boolean(el.src) : attrs.has(k); },
+                    removeAttribute(k) {
+                        attrs.delete(k);
+                        if (k === "src") {
+                            el.src = "";
+                            if (el.tagName === "IMG") sceneImgRemoveSrc54++;
+                        }
+                    },
+                    appendChild(c) { if (c) { c.parentElement = el; ch.push(c); } return c; },
+                    prepend(c) { if (c) { c.parentElement = el; ch.unshift(c); } },
+                    append(...ns) { ns.forEach((c) => el.appendChild(c)); },
+                    remove() {},
+                    addEventListener(ev, fn) { if (!evs.has(ev)) evs.set(ev, []); evs.get(ev).push(fn); },
+                    removeEventListener() {},
+                    dispatchEvent(ev) { for (const fn of (evs.get(ev.type) || []).slice()) fn(ev); },
+                    dispatchEvent(ev) { for (const fn of (evs.get(ev.type) || []).slice()) fn(ev); },
+                    pause() { el.paused = true; },
+                    play() { el.paused = false; return Promise.resolve(); },
+                    load() {},
+                    matches(sel) {
+                        if (sel.startsWith("#")) return el.id === sel.slice(1);
+                        if (sel.startsWith(".")) return String(el.className || "").split(/\s+/).includes(sel.slice(1));
+                        return el.tagName.toLowerCase() === sel.toLowerCase();
+                    },
+                    closest: () => null, contains: () => false,
+                    querySelector(sel) {
+                        for (const c of ch) {
+                            if (sel.startsWith("#") && c.id === sel.slice(1)) return c;
+                            if (sel.startsWith(".") && String(c.className || "").split(/\s+/).includes(sel.slice(1))) return c;
+                            const found = c.querySelector(sel);
+                            if (found) return found;
+                        }
+                        return null;
+                    },
+                    querySelectorAll() { return []; },
+                    attachShadow() {
+                        const sr = mkEl54("shadow");
+                        const dummyCache = new Map();
+                        const getDummy = (s) => {
+                            if (!dummyCache.has(s)) {
+                                const d = mkEl54("div");
+                                d.querySelectorAll = () => [];
+                                d.querySelector = (sub) => getDummy(sub);
+                                dummyCache.set(s, d);
+                            }
+                            return dummyCache.get(s);
+                        };
+                        sr.getElementById = (x) => sr.querySelector("#" + x);
+                        sr.querySelector = (s) => getDummy(s);
+                        sr.querySelectorAll = () => [];
+                        this.shadowRoot = sr;
+                        return sr;
+                    },
+                    getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+                    getContext() {
+                        const isWeather = el.id === "agy-weather-canvas";
+                        const ctx = {
+                            filter: "none", globalAlpha: 1, fillStyle: "", strokeStyle: "", lineWidth: 1, lineCap: "butt",
+                            setTransform() {},
+                            clearRect() { if (isWeather) weatherClearCount54++; },
+                            beginPath() {}, moveTo() {}, lineTo() {}, arc() {}, fill() {}, stroke() {}, fillRect() {},
+                            createRadialGradient: () => ({ addColorStop() {} }),
+                            createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+                            putImageData() {},
+                            drawImage(img, x, y, w, h) {
+                                if (!isWeather && img && img.tagName === "IMG") {
+                                    bakeDraws54.push({ filter: ctx.filter, w, h });
+                                }
+                            },
+                            getImageData: () => ({ data: new Uint8ClampedArray(4 * 4 * 4) }),
+                        };
+                        return ctx;
+                    },
+                    toBlob(cb, mime) {
+                        cb({ size: 12345, type: mime || "image/jpeg" });
+                    },
+                };
+                return el;
+            };
+
+            const html54 = mkEl54("html");
+            const head54 = mkEl54("head");
+            const body54 = mkEl54("body");
+            html54.appendChild(head54);
+            html54.appendChild(body54);
+            const sidebar54 = mkEl54("aside");
+            sidebar54.setAttribute("aria-label", "Sidebar");
+            sidebar54.getBoundingClientRect = () => ({ left: 0, top: 36, right: 260, bottom: 1080, width: 260, height: 1044 });
+            const titlebar54 = mkEl54("div");
+            titlebar54.setAttribute("data-testid", "title-menu-bar");
+            titlebar54.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1920, bottom: 36, width: 1920, height: 36 });
+            body54.appendChild(sidebar54);
+            body54.appendChild(titlebar54);
+
+            const doc54 = {
+                documentElement: html54, head: head54, body: body54, hidden: false, visibilityState: "visible",
+                createElement: (t) => mkEl54(t),
+                getElementById: (id) => body54.querySelector("#" + id) || head54.querySelector("#" + id),
+                querySelector(sel) {
+                    if (sel.includes('aria-label="Sidebar"')) return sidebar54;
+                    if (sel.includes('title-menu-bar')) return titlebar54;
+                    return body54.querySelector(sel);
+                },
+                querySelectorAll: () => [],
+                addEventListener(ev, fn) { if (!docEvs54.has(ev)) docEvs54.set(ev, []); docEvs54.get(ev).push(fn); },
+                removeEventListener() {},
+            };
+            const CustomEvent54 = class { constructor(t, o) { this.type = t; this.detail = o?.detail; } };
+            const win54 = {
+                document: doc54, innerWidth: 1920, innerHeight: 1080, devicePixelRatio: 1,
+                CustomEvent: CustomEvent54,
+                matchMedia: () => ({ matches: true, addEventListener() {} }),
+                addEventListener(ev, fn) { if (!winEvs54.has(ev)) winEvs54.set(ev, []); winEvs54.get(ev).push(fn); },
+                removeEventListener() {},
+                dispatchEvent(ev) { for (const fn of (winEvs54.get(ev.type) || []).slice()) fn(ev); },
+                requestAnimationFrame(fn) { const id = rafId54++; rafQueue54.push({ id, fn, cancelled: false }); return id; },
+                cancelAnimationFrame(id) { for (const r of rafQueue54) if (r.id === id) r.cancelled = true; },
+                performance: { now: () => 1000 },
+                URL: {
+                    createObjectURL: () => "blob:mock-baked-" + (++blobCounter54),
+                    revokeObjectURL: (u) => { revokedBlobs54.push(u); },
+                },
+            };
+            win54.window = win54;
+            const sb54 = {
+                window: win54, self: win54, document: doc54, console,
+                __AgyContrast: contrast,
+                __AGY_WP_BOOT__: {
+                    port: 12345, apiToken: "tok_54",
+                    baseTheme: { accentRgb: "96, 165, 250", tintRgb: "12, 14, 20", uiFont: "Segoe UI" },
+                    initialBgMode: "wallpaper", initialWallpaperEnabled: true, initialTabVisible: false,
+                    initialMedia: { kind: "image", src: "http://127.0.0.1:12345/stream/0?t=tok_54", id: "img54" },
+                    initialConfig: {
+                        bgMode: "wallpaper", wallpaperEnabled: true,
+                        videoBlur: 0, videoSat: 1.5, videoContrast: 1.15,
+                        parallaxEnabled: true, parallaxStrength: 2,
+                        weatherMode: "snow", weatherIntensity: 1,
+                        pauseVideoOnBlur: true, reduceMotion: false,
+                    },
+                },
+                URL: win54.URL, CustomEvent: CustomEvent54, performance: win54.performance,
+                localStorage: { getItem: () => null, setItem() {} },
+                requestAnimationFrame: win54.requestAnimationFrame, cancelAnimationFrame: win54.cancelAnimationFrame,
+                setTimeout: (fn, ms) => { const item = { id: tid54++, fn, ms: Number(ms) || 0, cleared: false }; timers54.push(item); return item.id; },
+                clearTimeout: (id) => { for (const t of timers54) if (t.id === id) t.cleared = true; },
+                setInterval: () => 1, clearInterval() {},
+                fetch: (u) => {
+                    const s = String(u || "");
+                    if (s.includes("/list")) return Promise.resolve({ ok: true, json: () => Promise.resolve({ videos: [{ id: "img54", index: 0, kind: "image", title: "wall.tex" }] }) });
+                    if (s.includes("/config") && !s.includes("/extras/")) {
+                        return Promise.resolve({ ok: true, json: () => Promise.resolve({ bgMode: "wallpaper", currentId: "img54", videoBlur: 0, videoSat: 1.5, videoContrast: 1.15, parallaxEnabled: true, parallaxStrength: 2, weatherMode: "snow", weatherIntensity: 1, pauseVideoOnBlur: true }) });
+                    }
+                    return Promise.resolve({ ok: true, json: () => Promise.resolve({ videos: [], fonts: [] }) });
+                },
+                EventSource: class { addEventListener() {} close() {} },
+                MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+                Math, Date, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise, Float32Array, Uint8ClampedArray, Uint8Array, parseInt, parseFloat, isFinite, isNaN, encodeURIComponent,
+            };
+            sb54.globalThis = sb54;
+            vm.runInNewContext(wp.buildInjectedJs("default", wp.BASE_THEME, 12345, "tok_54", { initialTabVisible: false }), sb54, { filename: "themeRuntime54.test.js" });
+            for (let m = 0; m < 8; m++) await Promise.resolve();
+
+            const layer54 = body54.querySelector("#agy-wallpaper-layer");
+            const sceneImg54 = layer54.querySelector(".agy-scene-bg");
+            const weatherCanvas54 = layer54.querySelector("#agy-weather-canvas");
+            assert(sceneImg54 && weatherCanvas54, "Wallpaper layer must contain sceneImg and weatherCanvas");
+
+            // 1) Cold hidden tab pre-loads static sceneImg.src (0% GPU when hidden, eliminates 433ms black screen on first switch)
+            assert.strictEqual(sceneImg54.src, "http://127.0.0.1:12345/stream/0?t=tok_54", "Cold hidden tab must pre-load static sceneImg.src so first tab switch has zero black screen");
+
+            // 2) Becoming visible keeps sceneImg.src and triggers one-shot filter/downscale pre-bake on load
+            win54.__agyThemeApi.setState({
+                bgMode: "wallpaper", wallpaperEnabled: true,
+                videoBlur: 0, videoSat: 1.5, videoContrast: 1.15,
+                parallaxEnabled: true, parallaxStrength: 2,
+                weatherMode: "snow", weatherIntensity: 1,
+                pauseVideoOnBlur: true, reduceMotion: false,
+            });
+            timers54.length = 0;
+            win54.dispatchEvent(new CustomEvent54("agy-tab-visibility", { detail: { visible: true } }));
+            assert.strictEqual(sceneImg54.src, "http://127.0.0.1:12345/stream/0?t=tok_54", "Visible tab must have static sceneImg stream ready");
+            sceneImg54.complete = true;
+            sceneImg54.naturalWidth = 3840;
+            sceneImg54.naturalHeight = 2160;
+            sceneImg54.dispatchEvent({ type: "load" });
+            const bakeTimer54 = timers54.find((t) => !t.cleared && t.ms === 120);
+            assert(bakeTimer54, "Loaded static sceneImg must schedule one-shot pre-bake timer");
+            bakeTimer54.fn();
+            assert.strictEqual(bakeDraws54.length, 1, "Pre-bake must render static wallpaper once into offscreen canvas");
+            assert(bakeDraws54[0].w <= 2230 && bakeDraws54[0].h <= 1260, `Pre-bake must downscale 4K image to viewport overscan budget (got ${bakeDraws54[0].w}x${bakeDraws54[0].h})`);
+            assert.strictEqual(bakeDraws54[0].filter, "saturate(1.5) contrast(1.15)", "Pre-bake must apply CSS saturate/contrast filter once in canvas");
+            assert(sceneImg54.src.startsWith("blob:mock-baked-"), "Pre-bake must swap sceneImg.src to baked blob URL");
+            assert.strictEqual(sceneImg54.style.filter, "none", "Pre-baked sceneImg must clear live CSS filter to avoid per-frame Filter RenderPass");
+            assert.strictEqual(win54.__agyThemeApi.getFxRuntimeSnapshot().bakedSceneImgActive, true);
+
+            // 3) Changing filter revokes old blob URL and restores raw src
+            win54.__agyThemeApi.setState({ videoSat: 1.0, videoContrast: 1.0 });
+            assert(revokedBlobs54.length >= 1, "Changing filter must revoke previous baked blob URL");
+            assert.strictEqual(sceneImg54.src, "http://127.0.0.1:12345/stream/0?t=tok_54", "Filter reset must restore raw sceneImg src cleanly");
+
+            // 4) Weather canvas insets outside docked Sidebar (260px) and Titlebar (36px) without overlapping them
+            const snap54 = win54.__agyThemeApi.getFxRuntimeSnapshot();
+            assert.strictEqual(snap54.weatherInsetLeft, 260, "Weather canvas must inset past docked 260px Sidebar");
+            assert.strictEqual(snap54.weatherInsetTop, 36, "Weather canvas must inset below 36px Titlebar");
+            assert.strictEqual(weatherCanvas54.style.getPropertyValue("--agy-weather-left"), "260px");
+            assert.strictEqual(weatherCanvas54.style.getPropertyValue("--agy-weather-top"), "36px");
+            assert.strictEqual(weatherCanvas54.style.transform, "", "Inset weatherCanvas must not translate3d back over Sidebar/Titlebar");
+
+            // 5) Moving cursor runs both parallax and snow smoothly at 60fps (16ms)
+            for (const fn of (winEvs54.get("pointermove") || [])) fn({ clientX: 1600, clientY: 200 });
+            weatherClearCount54 = 0;
+            const seenSceneTransforms54 = new Set();
+            let simTs54 = 2000;
+            for (let step = 0; step < 6; step++) {
+                const pending = rafQueue54.filter((r) => !r.cancelled);
+                rafQueue54.length = 0;
+                if (pending.length === 0) break;
+                pending[pending.length - 1].fn(simTs54);
+                if (sceneImg54.style.transform) seenSceneTransforms54.add(sceneImg54.style.transform);
+                simTs54 += 16;
+            }
+            assert(seenSceneTransforms54.size >= 4, `Parallax must animate smoothly at 60fps during cursor movement (got ${seenSceneTransforms54.size} distinct transforms)`);
+            assert(weatherClearCount54 >= 5, `60fps snow must draw smoothly alongside parallax (got ${weatherClearCount54} draws in 6x16ms frames)`);
+
+            // 6) Hiding tab keeps static sceneImg attached (0% GPU when hidden, zero black flash on return)
+            timers54.length = 0;
+            win54.dispatchEvent(new CustomEvent54("agy-tab-visibility", { detail: { visible: false } }));
+            const imgDetTimer54 = timers54.find((t) => !t.cleared && t.ms === 3500);
+            assert(imgDetTimer54, "Hiding tab must still schedule hidden detach timer");
+            imgDetTimer54.fn();
+            assert.strictEqual(sceneImg54.src, "http://127.0.0.1:12345/stream/0?t=tok_54", "Static sceneImg must stay attached on hidden tab to prevent black flash on return");
+            assert.strictEqual(sceneImgRemoveSrc54, 0, "Static sceneImg must not call removeAttribute('src') when hidden");
+            win54.dispatchEvent(new CustomEvent54("agy-tab-visibility", { detail: { visible: true } }));
+            assert.strictEqual(sceneImg54.src, "http://127.0.0.1:12345/stream/0?t=tok_54", "Returning to tab must immediately show attached static sceneImg");
+        }
+
+        // [55/55] Live-video 5px blur cap, constant audio glow shadow radius, requestVideoFrameCallback weather lock & SSE video-proxy-ready hot-swap
+        {
+            console.log("[55/55] Testing live-video 5px blur cap, fixed audio glow shadow, video-frame weather sync & SSE proxy hot-swap...");
+            const ideCss55 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/ideSurfaces.css"), "utf8");
+            const modCss55 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/modalsAndPopovers.css"), "utf8");
+            const brCss55 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/browserChrome.css"), "utf8");
+            assert(ideCss55.includes('html[data-agy-live-video="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) [aria-label="Sidebar"]') && ideCss55.includes("backdrop-filter: none !important;"), "ideSurfaces.css must skip tall Sidebar backdrop-filter RenderPass during live video");
+            assert(ideCss55.includes('html[data-agy-live-video="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) body[data-agy-theme] .surface-composer') && ideCss55.includes("blur(min(var(--agy-panel-blur, 20px), 5px))"), "ideSurfaces.css must keep 5px frosted glass cap on composer/editors under data-agy-live-video='1'");
+            assert(modCss55.includes('html[data-agy-live-video="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) div:has(> div > [data-testid="title-menu-bar"])::before') && modCss55.includes("backdrop-filter: none !important;"), "modalsAndPopovers.css must skip titlebar backdrop-filter RenderPass during live video");
+            assert(ideCss55.includes('html[data-agy-tab-hidden="1"] :is(') && ideCss55.includes('html[data-agy-window-blurred="1"] :is(') && ideCss55.includes('[class*="animate-"]:not(.animate-spin)') && ideCss55.includes("animation-play-state: paused !important;"), "ideSurfaces.css must pause stock Antigravity animations on hidden tab and non-spinner animations on blur");
+            assert(brCss55.includes('html[data-agy-theme-mode][data-agy-live-video="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"])') && brCss55.includes("blur(min(var(--agy-panel-blur, 20px), 5px))"), "browserChrome.css must cap browser bar blur at 5px under data-agy-live-video='1'");
+            assert(!ideCss55.includes("calc(6px + var(--agy-audio-bass"), "Audio border pulse on .surface-composer must use constant box-shadow blur radius to avoid per-frame shadow mask re-rasterization");
+
+            const winEvs55 = new Map();
+            const sseEvs55 = new Map();
+            const rafQ55 = [];
+            const vfcQ55 = [];
+            let nextRaf55 = 1;
+            let nextVfc55 = 1;
+            let vfcCancelled55 = 0;
+
+            const mkStyle55 = () => {
+                const props = new Map();
+                return {
+                    display: "", opacity: "", filter: "", transform: "", willChange: "", objectFit: "", colorScheme: "",
+                    setProperty(k, v) { props.set(String(k), String(v)); },
+                    getPropertyValue(k) { return props.get(String(k)) || ""; },
+                    removeProperty(k) { props.delete(String(k)); },
+                };
+            };
+            const mkEl55 = (tag, id = "") => {
+                const attrs = new Map();
+                const evs = new Map();
+                const ch = [];
+                const el = {
+                    nodeType: 1, tagName: String(tag).toUpperCase(), id, className: "",
+                    dataset: {}, children: ch, style: mkStyle55(), isConnected: true,
+                    src: "", width: 0, height: 0, paused: true, muted: true, volume: 0, playbackRate: 1,
+                    currentTime: 18.5, duration: 120, parentElement: null,
+                    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+                    setAttribute(k, v) { attrs.set(k, String(v)); },
+                    getAttribute(k) { return k === "src" ? (el.src || null) : (attrs.has(k) ? attrs.get(k) : null); },
+                    hasAttribute(k) { return k === "src" ? Boolean(el.src) : attrs.has(k); },
+                    removeAttribute(k) { attrs.delete(k); if (k === "src") el.src = ""; },
+                    appendChild(c) { if (c) { c.parentElement = el; ch.push(c); } return c; },
+                    prepend(c) { if (c) { c.parentElement = el; ch.unshift(c); } },
+                    append(...ns) { ns.forEach((c) => el.appendChild(c)); },
+                    remove() {},
+                    addEventListener(ev, fn, opts) { if (!evs.has(ev)) evs.set(ev, []); evs.get(ev).push({ fn, once: Boolean(opts && opts.once) }); },
+                    removeEventListener() {},
+                    dispatchEvent(ev) {
+                        const list = evs.get(ev.type) || [];
+                        const keep = [];
+                        for (const item of list.slice()) {
+                            item.fn(ev);
+                            if (!item.once) keep.push(item);
+                        }
+                        evs.set(ev.type, keep);
+                    },
+                    pause() { el.paused = true; el.dispatchEvent({ type: "pause" }); },
+                    play() { el.paused = false; el.dispatchEvent({ type: "play" }); return Promise.resolve(); },
+                    load() {},
+                    requestVideoFrameCallback(cb) { const hid = nextVfc55++; vfcQ55.push({ id: hid, cb, cancelled: false }); return hid; },
+                    cancelVideoFrameCallback(hid) { for (const x of vfcQ55) if (x.id === hid && !x.cancelled) { x.cancelled = true; vfcCancelled55++; } },
+                    matches: () => false, closest: () => null, contains: () => false,
+                    querySelector(sel) {
+                        for (const c of ch) {
+                            if (sel.startsWith("#") && c.id === sel.slice(1)) return c;
+                            const f = c.querySelector(sel);
+                            if (f) return f;
+                        }
+                        return null;
+                    },
+                    querySelectorAll: () => [],
+                    attachShadow() {
+                        const sr = mkEl55("shadow");
+                        const dc = new Map();
+                        const gd = (s) => { if (!dc.has(s)) { const d = mkEl55("div"); d.querySelector = gd; d.querySelectorAll = () => []; dc.set(s, d); } return dc.get(s); };
+                        sr.getElementById = (x) => gd("#" + x);
+                        sr.querySelector = gd;
+                        sr.querySelectorAll = () => [];
+                        this.shadowRoot = sr;
+                        return sr;
+                    },
+                    getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+                    getContext: () => ({
+                        setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, arc() {}, fill() {}, stroke() {}, fillRect() {}, drawImage() {},
+                        createRadialGradient: () => ({ addColorStop() {} }),
+                        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+                        putImageData() {}, getImageData: () => ({ data: new Uint8ClampedArray(64) }),
+                    }),
+                };
+                return el;
+            };
+            const html55 = mkEl55("html");
+            const head55 = mkEl55("head");
+            const body55 = mkEl55("body");
+            html55.appendChild(head55);
+            html55.appendChild(body55);
+            const doc55 = {
+                documentElement: html55, head: head55, body: body55, hidden: false, visibilityState: "visible",
+                createElement: (t) => mkEl55(t),
+                getElementById: (id) => body55.querySelector("#" + id) || head55.querySelector("#" + id),
+                querySelector: (s) => body55.querySelector(s),
+                querySelectorAll: () => [],
+                addEventListener() {}, removeEventListener() {},
+            };
+            const CustomEvent55 = class { constructor(t, o) { this.type = t; this.detail = o?.detail; } };
+            const win55 = {
+                document: doc55, innerWidth: 1920, innerHeight: 1080, devicePixelRatio: 1,
+                CustomEvent: CustomEvent55,
+                matchMedia: () => ({ matches: true, addEventListener() {} }),
+                addEventListener(ev, fn) { if (!winEvs55.has(ev)) winEvs55.set(ev, []); winEvs55.get(ev).push(fn); },
+                removeEventListener() {},
+                dispatchEvent(ev) { for (const fn of (winEvs55.get(ev.type) || []).slice()) fn(ev); },
+                requestAnimationFrame(fn) { const id = nextRaf55++; rafQ55.push({ id, fn, cancelled: false }); return id; },
+                cancelAnimationFrame(id) { for (const r of rafQ55) if (r.id === id) r.cancelled = true; },
+                performance: { now: () => 5000 },
+            };
+            win55.window = win55;
+            const sb55 = {
+                window: win55, self: win55, document: doc55, console,
+                __AgyContrast: contrast,
+                CustomEvent: CustomEvent55, performance: win55.performance,
+                localStorage: { getItem: () => null, setItem() {} },
+                requestAnimationFrame: win55.requestAnimationFrame, cancelAnimationFrame: win55.cancelAnimationFrame,
+                setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+                fetch: (u) => {
+                    const s = String(u || "");
+                    if (s.includes("/list")) return Promise.resolve({ ok: true, json: () => Promise.resolve({ videos: [{ id: "vid55", index: 0, kind: "video", title: "wall4k.mp4" }] }) });
+                    if (s.includes("/config") && !s.includes("/extras/")) {
+                        return Promise.resolve({ ok: true, json: () => Promise.resolve({ bgMode: "wallpaper", currentId: "vid55", paused: false, staticWallpaperMode: false, parallaxEnabled: true, weatherMode: "snow", weatherIntensity: 1 }) });
+                    }
+                    return Promise.resolve({ ok: true, json: () => Promise.resolve({ videos: [], fonts: [] }) });
+                },
+                EventSource: class {
+                    addEventListener(ev, fn) { if (!sseEvs55.has(ev)) sseEvs55.set(ev, []); sseEvs55.get(ev).push(fn); }
+                    close() {}
+                },
+                MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+                Math, Date, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise, Float32Array, Uint8ClampedArray, Uint8Array, parseInt, parseFloat, isFinite, isNaN, encodeURIComponent,
+            };
+            sb55.globalThis = sb55;
+            vm.runInNewContext(wp.buildInjectedJs("default", wp.BASE_THEME, 12345, "tok_55", { initialTabVisible: true }), sb55, { filename: "themeRuntime55.test.js" });
+            for (let m = 0; m < 10; m++) await Promise.resolve();
+
+            const layer55 = body55.querySelector("#agy-wallpaper-layer");
+            const bgVid55 = layer55.children.find((c) => c.tagName === "VIDEO");
+            assert(bgVid55, "bgVideo must mount in #agy-wallpaper-layer");
+            win55.__agyThemeApi.setState({ bgMode: "wallpaper", wallpaperEnabled: true, paused: false, staticWallpaperMode: false, parallaxEnabled: true, weatherMode: "snow", weatherIntensity: 1 });
+            bgVid55.src = "http://127.0.0.1:12345/stream/0?t=tok_55";
+            bgVid55.play();
+            win55.__agyThemeApi.syncParallaxAndWeather();
+
+            // 1) Playing video sets data-agy-live-video="1" and keeps 60fps weather unthrottled on rAF (never downgraded by 30fps rVFC)
+            assert.strictEqual(html55.dataset.agyLiveVideo, "1", "Active playing video must set data-agy-live-video='1'");
+            const snapLive55 = win55.__agyThemeApi.getFxRuntimeSnapshot();
+            assert.strictEqual(snapLive55.liveVideoActive, true);
+            assert.strictEqual(snapLive55.weatherSyncedToVideo, false, "60fps weather must run on 60fps rAF instead of throttling to video frames via rVFC");
+
+            // 2) Moving cursor continues smooth 60fps parallax rAF
+            for (const fn of (winEvs55.get("pointermove") || [])) fn({ clientX: 1500, clientY: 300 });
+            assert(rafQ55.length >= 1, "Active cursor parallax must schedule 60fps rAF");
+            assert.strictEqual(win55.__agyThemeApi.getFxRuntimeSnapshot().weatherSyncedToVideo, false, "Active cursor parallax must switch back to 60fps rAF");
+
+            // 3) SSE video-proxy-ready hot-swaps bgVideo.src with &vp= cache-buster, clears live CSS filter when bakedFilter matches, and falls back to raw=1 if sliders change
+            win55.__agyThemeApi.setState({ videoBlur: 0, videoSat: 1.5, videoContrast: 1.15 });
+            bgVid55.currentTime = 42.5;
+            for (const fn of (sseEvs55.get("video-proxy-ready") || [])) {
+                fn({ data: JSON.stringify({ id: "vid55", index: 0, bakedFilter: { sat: 1.5, con: 1.15 }, ts: 987654321 }) });
+            }
+            assert(bgVid55.src.includes("/stream/0?t=tok_55&vp=987654321"), `SSE video-proxy-ready must hot-swap bgVideo.src to proxied stream (got ${bgVid55.src})`);
+            assert.strictEqual(bgVid55.style.filter, "none", "Pre-baked video proxy matching current sat/contrast must clear bgVideo CSS filter to 'none'");
+            assert.strictEqual(win55.__agyThemeApi.getFxRuntimeSnapshot().videoFilterPrebaked, true);
+            bgVid55.currentTime = 0;
+            bgVid55.dispatchEvent({ type: "loadedmetadata" });
+            assert.strictEqual(bgVid55.currentTime, 42.5, "Hot-swapped video proxy must restore previous playback position on loadedmetadata");
+
+            // Changing videoSat away from baked value swaps cleanly to raw=1 + live CSS filter (zero double-filtering)
+            win55.__agyThemeApi.setState({ videoSat: 1.25 });
+            assert(bgVid55.src.includes("raw=1"), `Changing slider away from baked proxy must request raw=1 stream (got ${bgVid55.src})`);
+            assert(bgVid55.style.filter.includes("saturate(1.25)"), `Raw fallback stream must restore live CSS saturate filter (got ${bgVid55.style.filter})`);
+
+            // 4) Pausing video clears data-agy-live-video so static 8px blur cap restores
+            bgVid55.pause();
+            assert.strictEqual(html55.dataset.agyLiveVideo, undefined, "Pausing video must clear data-agy-live-video");
+        }
+
+        // === [56/56] Cold-start First-Frame Paint Gate, Zero-FOUC CSS, Compositor-Only Reveal & reduceMotion ===
+        {
+            console.log("[56/56] Testing cold-start paint gate, zero-FOUC CSS, timeout fallback, cold all_open tab & reduceMotion...");
+            const wp56 = require(path.join(ROOT, "customization/agy/plugins/wallpaperPlugin.js"));
+            const mediaScanner56 = require(path.join(ROOT, "customization/agy/services/mediaScanner.js"));
+            const contrastMod56 = require(path.join(ROOT, "customization/agy/core/colorContrast.js"));
+
+            // 1) Zero-FOUC CSS & Compositor-Only Reveal Choreography invariants
+            const css56 = wp56.buildInjectedCss(wp56.BASE_THEME);
+            const shellCss56 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/shell.css"), "utf8");
+            assert(
+                css56.includes('[data-testid="custom-window-controls"],\n[data-window-controls],'),
+                "Native window controls must be hidden unconditionally without waiting for html[data-agy-theme-mode]"
+            );
+            assert(
+                css56.includes('[data-testid="context-usage-indicator"]'),
+                "Native context usage indicator must remain hidden immediately on CSS injection"
+            );
+            assert(
+                css56.includes('html[data-agy-boot="pending"] body > :not(#agy-wallpaper-layer)') &&
+                css56.includes('opacity: 0 !important;') &&
+                !css56.includes('html[data-agy-boot="pending"] #agy-wallpaper-layer,'),
+                "Paint gate must hide UI layers via opacity: 0 while keeping #agy-wallpaper-layer seamlessly visible (zero black/white flash)"
+            );
+            assert(
+                css56.includes('html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) *') &&
+                css56.includes('animation-play-state: running !important;') &&
+                shellCss56.includes('html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]) *') &&
+                shellCss56.includes('animation-play-state: running !important;'),
+                "window-blurred animation pause must NEVER freeze active cold-start reveal keyframes"
+            );
+            assert(
+                css56.includes('html[data-agy-boot="ready"] :is(#agy-wallpaper-layer, #root, #app, #agy-extras-shadow-host)') &&
+                css56.includes('will-change: auto;'),
+                "Paint gate must automatically clear will-change back to auto once data-agy-boot='ready'"
+            );
+            assert(
+                css56.includes('html[data-agy-reduce-motion="1"]') && css56.includes('@media (prefers-reduced-motion: reduce)'),
+                "Reveal CSS must respect both data-agy-reduce-motion='1' and OS prefers-reduced-motion"
+            );
+            // Verify every startup reveal @keyframes block animates STRICTLY opacity & transform (never backdrop-filter/width/height/box-shadow/filter)
+            const allRevealCss56 = css56 + "\n" + shellCss56;
+            const kfRe56 = /@keyframes\s+(agyBoot\w+|agySurfaceEnter\w+|agyShell\w+)\s*\{([\s\S]*?\})\s*\}/g;
+            let kfCount56 = 0;
+            let mKf56;
+            while ((mKf56 = kfRe56.exec(allRevealCss56)) !== null) {
+                kfCount56++;
+                const body = mKf56[2];
+                for (const forbidden of ["backdrop-filter", "width", "height", "box-shadow", "filter"]) {
+                    assert(
+                        !new RegExp("\\b" + forbidden + "\\s*:", "i").test(body),
+                        `Startup reveal keyframe ${mKf56[1]} must NEVER animate ${forbidden} (2-CU iGPU budget)`
+                    );
+                }
+            }
+            assert(kfCount56 >= 7, `Expected >= 7 compositor-only cold-start keyframes across renderer + shell CSS (got ${kfCount56})`);
+
+            // 2) Pre-boot attributes script applies zero-FOUC flags synchronously before insertCSS
+            const preAttrs56 = new Map();
+            const preBodyAttrs56 = new Map();
+            const preSb56 = {
+                window: { matchMedia: () => ({ matches: false }) },
+                document: {
+                    documentElement: {
+                        getAttribute: (k) => (preAttrs56.has(k) ? preAttrs56.get(k) : null),
+                        setAttribute: (k, v) => preAttrs56.set(k, String(v)),
+                        removeAttribute: (k) => preAttrs56.delete(k),
+                    },
+                    body: {
+                        getAttribute: (k) => (preBodyAttrs56.has(k) ? preBodyAttrs56.get(k) : null),
+                        setAttribute: (k, v) => preBodyAttrs56.set(k, String(v)),
+                    },
+                },
+            };
+            const origReadCfg56 = mediaScanner56.readAppearanceConfig;
+            const origScanWp56 = mediaScanner56.scanWallpapers;
+            mediaScanner56.readAppearanceConfig = () => ({
+                themeMode: "light",
+                uiContrast: "high",
+                bgMode: "wallpaper",
+                reduceMotion: true,
+                showTopTabBar: false,
+                reduceBackdropBlur: false,
+                privacyMode: true,
+            });
+            try {
+                vm.runInNewContext(wp56.buildPreBootAttrsJs(), preSb56, { filename: "preboot56.test.js" });
+            } finally {
+                mediaScanner56.readAppearanceConfig = origReadCfg56;
+            }
+            assert.strictEqual(preAttrs56.get("data-agy-boot"), "pending", "Pre-boot script must arm data-agy-boot='pending'");
+            assert.strictEqual(preAttrs56.get("data-agy-surface"), "light", "Pre-boot script must set light surface before insertCSS");
+            assert.strictEqual(preAttrs56.get("data-agy-contrast"), "high", "Pre-boot script must set contrast before insertCSS");
+            assert.strictEqual(preAttrs56.get("data-agy-reduce-motion"), "1", "Pre-boot script must set reduce-motion before insertCSS");
+            assert.strictEqual(preAttrs56.get("data-agy-no-topbar"), "1", "Pre-boot script must set no-topbar before insertCSS");
+            assert.strictEqual(preBodyAttrs56.get("data-agy-theme"), "custom", "Pre-boot script must mark body[data-agy-theme]");
+
+            // Helper to boot real themeRuntime.js + settingsModal.js with controllable DOM, media & timers
+            const runRendererBootScenario = async (opts = {}) => {
+                const {
+                    cfg = { bgMode: "wallpaper", wallpaperEnabled: true, paused: false, staticWallpaperMode: false, reduceMotion: false, weatherMode: "rain" },
+                    hasInitialMedia = true,
+                    initialTabVisible = true,
+                    startWithEmptyRoot = true,
+                } = opts;
+                const prevRead56 = mediaScanner56.readAppearanceConfig;
+                const prevScan56 = mediaScanner56.scanWallpapers;
+                mediaScanner56.readAppearanceConfig = () => ({ ...cfg, currentId: hasInitialMedia ? "vid56" : "" });
+                mediaScanner56.scanWallpapers = () => (hasInitialMedia ? [{ id: "vid56", index: 0, kind: "video", name: "vid56.mp4", path: "/tmp/vid56.mp4", size: 1024 }] : []);
+                let js56 = "";
+                try {
+                    js56 = wp56.buildInjectedJs("acc56", wp56.BASE_THEME, 12356, "tok_56", { initialTabVisible });
+                } finally {
+                    mediaScanner56.readAppearanceConfig = prevRead56;
+                    mediaScanner56.scanWallpapers = prevScan56;
+                }
+
+                const styleProps = new Map();
+                const html = {
+                    nodeType: 1,
+                    dataset: {},
+                    style: {
+                        setProperty: (k, v) => styleProps.set(k, String(v)),
+                        getPropertyValue: (k) => styleProps.get(k) || "",
+                        removeProperty: (k) => styleProps.delete(k),
+                    },
+                    getAttribute: (k) => {
+                        const ds = k.replace(/^data-/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+                        return html.dataset[ds] ?? null;
+                    },
+                    setAttribute: (k, v) => {
+                        const ds = k.replace(/^data-/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+                        html.dataset[ds] = String(v);
+                    },
+                    removeAttribute: (k) => {
+                        const ds = k.replace(/^data-/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+                        delete html.dataset[ds];
+                    },
+                    appendChild() {},
+                };
+                const makeEl = (tag) => {
+                    const listeners = new Map();
+                    const el = {
+                        nodeType: 1,
+                        tagName: String(tag || "DIV").toUpperCase(),
+                        id: "",
+                        className: "",
+                        children: [],
+                        childNodes: [],
+                        dataset: {},
+                        attributes: new Map(),
+                        style: {
+                            display: "",
+                            opacity: "",
+                            filter: "",
+                            transform: "",
+                            setProperty(k, v) { this[k] = String(v); },
+                            getPropertyValue(k) { return this[k] || ""; },
+                            removeProperty(k) { delete this[k]; },
+                        },
+                        classList: {
+                            _s: new Set(),
+                            add(c) { this._s.add(c); },
+                            remove(c) { this._s.delete(c); },
+                            toggle(c, f) { const on = f === undefined ? !this._s.has(c) : Boolean(f); if (on) this._s.add(c); else this._s.delete(c); return on; },
+                            contains(c) { return this._s.has(c); },
+                        },
+                        paused: true,
+                        readyState: 0,
+                        currentTime: 0,
+                        duration: 60,
+                        src: "",
+                        complete: false,
+                        naturalWidth: 0,
+                        width: 0,
+                        height: 0,
+                        getContext: () => ({
+                            clearRect() {}, fillRect() {}, beginPath() {}, arc() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {},
+                            save() {}, restore() {}, translate() {}, scale() {}, setTransform() {}, createLinearGradient: () => ({ addColorStop() {} }),
+                            createRadialGradient: () => ({ addColorStop() {} }), createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData() {},
+                        }),
+                        appendChild(c) { if (c) { c.parentNode = el; el.children.push(c); el.childNodes.push(c); } return c; },
+                        prepend(c) { if (c) { c.parentNode = el; el.children.unshift(c); el.childNodes.unshift(c); } return c; },
+                        removeChild(c) { el.children = el.children.filter((x) => x !== c); el.childNodes = el.childNodes.filter((x) => x !== c); },
+                        setAttribute(k, v) { el.attributes.set(k, String(v)); if (k === "id") el.id = String(v); },
+                        getAttribute(k) { return el.attributes.has(k) ? el.attributes.get(k) : null; },
+                        hasAttribute(k) { return el.attributes.has(k); },
+                        removeAttribute(k) { el.attributes.delete(k); if (k === "src") el.src = ""; },
+                        addEventListener(ev, fn, o) {
+                            if (!listeners.has(ev)) listeners.set(ev, []);
+                            listeners.get(ev).push({ fn, once: Boolean(o && o.once) });
+                        },
+                        removeEventListener(ev, fn) {
+                            const arr = listeners.get(ev);
+                            if (arr) listeners.set(ev, arr.filter((x) => x.fn !== fn));
+                        },
+                        dispatchEvent(ev) {
+                            const type = typeof ev === "string" ? ev : ev?.type;
+                            const arr = (listeners.get(type) || []).slice();
+                            for (const entry of arr) {
+                                if (entry.once) el.removeEventListener(type, entry.fn);
+                                entry.fn(typeof ev === "string" ? { type } : ev);
+                            }
+                        },
+                        play() { el.paused = false; return Promise.resolve(); },
+                        pause() { el.paused = true; el.dispatchEvent("pause"); },
+                        load() {},
+                        attachShadow() {
+                            const sr = makeEl("shadow");
+                            sr.getElementById = () => null;
+                            sr.querySelector = () => null;
+                            sr.querySelectorAll = () => [];
+                            el.shadowRoot = sr;
+                            return sr;
+                        },
+                        querySelector: (sel) => {
+                            if (sel === "#agy-wallpaper-layer") return el.children.find((c) => c.id === "agy-wallpaper-layer") || null;
+                            return null;
+                        },
+                        querySelectorAll: () => [],
+                        closest: () => null,
+                        matches: () => false,
+                    };
+                    return el;
+                };
+                const rootEl = makeEl("div");
+                rootEl.id = "root";
+                const body = makeEl("body");
+                if (startWithEmptyRoot) body.appendChild(rootEl);
+                let mountedSidebar = null;
+                let mountedTitlebar = null;
+                let mountedComposer = null;
+
+                const timers = [];
+                let tid = 1;
+                const moCallbacks = [];
+                const winEvs = new Map();
+                const readyPosts = [];
+                const uiReadyEvents = [];
+                let widgetSyncCalls = 0;
+
+                const doc = {
+                    documentElement: html,
+                    body,
+                    head: makeEl("head"),
+                    hidden: false,
+                    visibilityState: "visible",
+                    createElement: makeEl,
+                    getElementById: (id) => {
+                        if (id === "root") return startWithEmptyRoot ? rootEl : null;
+                        if (id === "agy-wallpaper-layer") return body.children.find((c) => c.id === "agy-wallpaper-layer") || null;
+                        return null;
+                    },
+                    querySelector: (sel) => {
+                        if (sel.includes('[aria-label="Sidebar"]') && mountedSidebar) return mountedSidebar;
+                        if (sel.includes('[data-testid="title-menu-bar"]') && mountedTitlebar) return mountedTitlebar;
+                        if (sel.includes(".surface-composer") && mountedComposer) return mountedComposer;
+                        return null;
+                    },
+                    querySelectorAll: () => [],
+                    addEventListener() {},
+                    removeEventListener() {},
+                };
+                const win = {
+                    innerWidth: 1600,
+                    innerHeight: 900,
+                    devicePixelRatio: 1,
+                    document: doc,
+                    __AgyContrast: contrastMod56,
+                    __agySyncWidgetsNow: () => { widgetSyncCalls++; },
+                    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+                    addEventListener: (ev, fn) => {
+                        if (!winEvs.has(ev)) winEvs.set(ev, []);
+                        winEvs.get(ev).push(fn);
+                    },
+                    removeEventListener() {},
+                    dispatchEvent: (ev) => {
+                        if (ev && ev.type === "agy-ui-ready") uiReadyEvents.push(ev.detail);
+                        for (const fn of (winEvs.get(ev?.type) || []).slice()) fn(ev);
+                    },
+                };
+                const sb = {
+                    window: win,
+                    document: doc,
+                    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+                    CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+                    EventSource: class { addEventListener() {} close() {} },
+                    fetch: (url, reqOpts) => {
+                        const u = String(url || "");
+                        if (u.includes("/ui/ready")) {
+                            readyPosts.push(JSON.parse(String(reqOpts?.body || "{}")));
+                            return Promise.resolve({ json: async () => ({ ok: true }) });
+                        }
+                        if (u.includes("/list")) return Promise.resolve({ json: async () => ({ videos: [] }) });
+                        if (u.includes("/fonts/list")) return Promise.resolve({ json: async () => ({ fonts: [] }) });
+                        return Promise.resolve({ json: async () => ({}) });
+                    },
+                    setTimeout: (fn, ms) => {
+                        const item = { id: tid++, fn, ms: Number(ms) || 0, cleared: false };
+                        timers.push(item);
+                        return item.id;
+                    },
+                    clearTimeout: (id) => { for (const t of timers) if (t.id === id) t.cleared = true; },
+                    setInterval: () => 1,
+                    clearInterval() {},
+                    requestAnimationFrame: () => 1,
+                    cancelAnimationFrame() {},
+                    MutationObserver: class {
+                        constructor(cb) { this._cb = cb; }
+                        observe() { moCallbacks.push(this._cb); }
+                        disconnect() {}
+                        takeRecords() { return []; }
+                    },
+                    Math, Date, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise, Float32Array, Uint8ClampedArray, Uint8Array, parseInt, parseFloat, isFinite, isNaN, encodeURIComponent,
+                };
+                sb.globalThis = sb;
+                vm.runInNewContext(js56, sb, { filename: "themeRuntime56.test.js" });
+                const layer = body.children.find((c) => c.id === "agy-wallpaper-layer");
+                const bgVid = layer?.children?.find((c) => c.tagName === "VIDEO") || null;
+                return {
+                    win, html, rootEl, bgVid, timers, moCallbacks, readyPosts, uiReadyEvents,
+                    getWidgetSyncCalls: () => widgetSyncCalls,
+                    mountIdeShell: () => {
+                        mountedSidebar = makeEl("div");
+                        mountedSidebar.getBoundingClientRect = () => ({ left: 0, top: 0, right: 260, bottom: 900, width: 260, height: 900 });
+                        mountedTitlebar = makeEl("div");
+                        mountedTitlebar.getAttribute = (k) => (k === "data-testid" ? "title-menu-bar" : null);
+                        mountedTitlebar.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1600, bottom: 36, width: 1600, height: 36 });
+                        mountedComposer = makeEl("div");
+                        rootEl.appendChild(mountedSidebar);
+                        rootEl.appendChild(mountedComposer);
+                        for (const cb of moCallbacks.slice()) cb([]);
+                    },
+                    fireTimersByMs: (targetMs) => {
+                        for (const t of timers.slice()) {
+                            if (!t.cleared && t.ms === targetMs) {
+                                t.cleared = true;
+                                t.fn();
+                            }
+                        }
+                    },
+                };
+            };
+
+            // 3) Full two-phase synchronized barrier:
+            //    - ignores empty React loading wrapper inside #root
+            //    - waits for real IDE chrome + first video frame -> sends POST /ui/ready while HOLDING in 'pending' (zero off-screen animation!)
+            //    - starts 'revealing' ONLY after host dispatches agy-reveal -> auto-clears will-change into 'ready' at 480ms
+            const sc1 = await runRendererBootScenario({ startWithEmptyRoot: true, hasInitialMedia: true, initialTabVisible: true });
+            assert.strictEqual(sc1.html.dataset.agyBoot, "pending", "Visible cold boot with empty #root + unready video must hold paint gate in 'pending'");
+            assert.strictEqual(sc1.html.dataset.agyLiveVideo, "1", "liveVideoBootIntent must pre-apply data-agy-live-video='1' on cold video boot to prevent backdrop-filter jump");
+            assert.strictEqual(sc1.readyPosts.length, 0, "Must not emit /ui/ready before DOM and media are ready");
+
+            // Simulate React mounting a loading spinner wrapper inside #root before Sidebar/Titlebar/Composer exist
+            sc1.rootEl.appendChild({ nodeType: 1, tagName: "DIV", className: "loading-spinner" });
+            for (const cb of sc1.moCallbacks.slice()) cb([]);
+            assert.strictEqual(sc1.html.dataset.agyBoot, "pending", "Empty React loading wrapper inside #root must NOT prematurely release the paint gate");
+            assert.strictEqual(sc1.readyPosts.length, 0, "Must NOT send /ui/ready when only a loading spinner is mounted");
+
+            sc1.mountIdeShell();
+            assert.strictEqual(sc1.html.dataset.agyBoot, "pending", "Mounting DOM alone must still wait for initial video frame (up to 320ms grace)");
+
+            sc1.bgVid.readyState = 2;
+            sc1.bgVid.dispatchEvent("loadeddata");
+            assert.strictEqual(sc1.readyPosts.length, 1, "Once real IDE chrome + first video frame are ready, must POST /ui/ready");
+            assert.strictEqual(sc1.readyPosts[0].view, "tab");
+            assert.strictEqual(sc1.uiReadyEvents.length, 1, "Must dispatch agy-ui-ready event");
+            assert.strictEqual(sc1.getWidgetSyncCalls(), 1, "Pre-reveal barrier must synchronously mount/sync extras widgets before first paint");
+            assert.strictEqual(sc1.win.__agyThemeApi.getFxRuntimeSnapshot().weatherInsetLeft, 260, "Pre-reveal barrier must refresh weather canvas left inset from mounted Sidebar");
+            assert.strictEqual(sc1.win.__agyThemeApi.getFxRuntimeSnapshot().weatherInsetTop, 36, "Pre-reveal barrier must refresh weather canvas top inset from mounted Titlebar");
+            assert.strictEqual(sc1.html.dataset.agyBoot, "pending", "Phase 1 READY must hold data-agy-boot='pending' until host dispatches agy-reveal after BaseWindow.show()/setVisible(true)");
+
+            // Phase 2: Host shows window/view and dispatches agy-reveal -> VSync frame -> revealing -> ready
+            sc1.win.dispatchEvent({ type: "agy-reveal", detail: { cold: true, firstReveal: true, view: "tab" } });
+            sc1.fireTimersByMs(64);
+            assert.strictEqual(sc1.html.dataset.agyBoot, "revealing", "Host agy-reveal + VSync paint frame must transition paint gate into 'revealing'");
+
+            sc1.fireTimersByMs(620);
+            assert.strictEqual(sc1.html.dataset.agyBoot, "ready", "Reveal timer (620ms) must flip data-agy-boot to 'ready' to auto-clear will-change");
+
+            // 4) Failsafe timeout fallback: startup never hangs when DOM/media AND host agy-reveal never resolve
+            const scTimeout = await runRendererBootScenario({ startWithEmptyRoot: true, hasInitialMedia: true, initialTabVisible: true });
+            assert.strictEqual(scTimeout.html.dataset.agyBoot, "pending");
+            scTimeout.fireTimersByMs(1600);
+            assert.strictEqual(scTimeout.readyPosts.length, 1, "1600ms DOM/media failsafe must still signal /ui/ready");
+            scTimeout.fireTimersByMs(550);
+            assert.strictEqual(scTimeout.html.dataset.agyBoot, "revealing", "550ms host-reveal failsafe must release paint gate into 'revealing' even if host never sends agy-reveal");
+            scTimeout.fireTimersByMs(620);
+            assert.strictEqual(scTimeout.html.dataset.agyBoot, "ready");
+
+            // 5) Respect reduceMotion: instant 0ms reveal without 'revealing' state or timers
+            const scRed = await runRendererBootScenario({
+                cfg: { bgMode: "solid", wallpaperEnabled: false, reduceMotion: true },
+                hasInitialMedia: false,
+                startWithEmptyRoot: false,
+                initialTabVisible: true,
+            });
+            assert.strictEqual(scRed.html.dataset.agyReduceMotion, "1");
+            assert.strictEqual(scRed.html.dataset.agyBoot, "ready", "reduceMotion=true must jump straight to 'ready' (0ms, no reveal animation)");
+            assert.strictEqual(scRed.win.__agyThemeApi.getBootState().phase, "ready");
+            assert(!scRed.timers.some((t) => !t.cleared && t.ms === 620), "reduceMotion=true must not schedule reveal cleanup timer");
+
+            // 6) Cold all_open hidden tab (initialTabVisible: false): notifies /ui/ready and pre-warms straight to 'ready' (zero black screen or flying panels on first click)
+            const scCold = await runRendererBootScenario({
+                cfg: { bgMode: "solid", wallpaperEnabled: false, reduceMotion: false },
+                hasInitialMedia: false,
+                startWithEmptyRoot: false,
+                initialTabVisible: false,
+            });
+            assert.strictEqual(scCold.readyPosts.length, 1, "Hidden cold tab must still notify /ui/ready so host does not stall");
+            assert.strictEqual(scCold.html.dataset.agyBoot, "ready", "Pre-warmed hidden cold tab must transition straight to data-agy-boot='ready' so first click is instant with zero pop-in");
+            assert.strictEqual(scCold.win.__agyThemeApi.getBootState().pendingFirstReveal, false);
+
+            scCold.win.dispatchEvent({ type: "agy-tab-visibility", detail: { visible: true } });
+            assert.strictEqual(scCold.html.dataset.agyBoot, "ready", "Activating pre-warmed cold tab must remain immediately 'ready'");
+        }
+
+        // 57) Unlimited video duration, scene.pkg raw PNG/MP4/DXT5-LZ4 extraction, project.json file & no-preview guard
+        {
+            console.log("[57/57] Testing unlimited video duration, scene.pkg image/MP4/DXT5-LZ4 extraction & preview exclusion...");
+            const ms57 = require(path.join(ROOT, "customization/agy/services/mediaScanner.js"));
+            const wp57 = require(path.join(ROOT, "customization/agy/plugins/wallpaperPlugin.js"));
+            const paths57 = require(path.join(ROOT, "customization/agy/core/paths.js"));
+            const { PassThrough } = require("stream");
+
+            const buildPkg = (entries) => {
+                const ver = Buffer.from("PKGV0001", "utf8");
+                const hdrParts = [];
+                const verLenBuf = Buffer.alloc(4);
+                verLenBuf.writeUInt32LE(ver.length, 0);
+                hdrParts.push(verLenBuf, ver);
+                const cntBuf = Buffer.alloc(4);
+                cntBuf.writeUInt32LE(entries.length, 0);
+                hdrParts.push(cntBuf);
+                let curOff = 0;
+                const dataParts = [];
+                for (const ent of entries) {
+                    const nb = Buffer.from(ent.name, "utf8");
+                    const meta = Buffer.alloc(4 + nb.length + 8);
+                    meta.writeUInt32LE(nb.length, 0);
+                    nb.copy(meta, 4);
+                    meta.writeUInt32LE(curOff, 4 + nb.length);
+                    meta.writeUInt32LE(ent.data.length, 8 + nb.length);
+                    hdrParts.push(meta);
+                    dataParts.push(ent.data);
+                    curOff += ent.data.length;
+                }
+                return Buffer.concat([...hdrParts, ...dataParts]);
+            };
+
+            const buildTexB3 = ({ fmt, texW, texH, imgW, imgH, isLz4, decompSize, payload }) => {
+                const h1 = Buffer.from("TEXV0005\0TEXI0001\0", "ascii");
+                const texi = Buffer.alloc(28);
+                texi.writeUInt32LE(fmt, 0);
+                texi.writeUInt32LE(0, 4);
+                texi.writeUInt32LE(texW, 8);
+                texi.writeUInt32LE(texH, 12);
+                texi.writeUInt32LE(imgW, 16);
+                texi.writeUInt32LE(imgH, 20);
+                const h2 = Buffer.from("TEXB0003\0", "ascii");
+                const texb = Buffer.alloc(12);
+                texb.writeUInt32LE(1, 0);
+                texb.writeInt32LE(0, 4);
+                texb.writeUInt32LE(1, 8);
+                const mip = Buffer.alloc(20);
+                mip.writeUInt32LE(texW, 0);
+                mip.writeUInt32LE(texH, 4);
+                mip.writeUInt32LE(isLz4 ? 1 : 0, 8);
+                mip.writeUInt32LE(decompSize || 0, 12);
+                mip.writeUInt32LE(payload.length, 16);
+                return Buffer.concat([h1, texi, h2, texb, mip, payload]);
+            };
+
+            const buildMp4Stub = (durSec, width, height) => {
+                const ftyp = Buffer.from("000000146674797069736f6d0000020069736f6d", "hex");
+                const mvhd = Buffer.alloc(36);
+                mvhd.write("mvhd", 4, "ascii");
+                mvhd[8] = 0; // version 0
+                mvhd.writeUInt32BE(1000, 20); // timescale (idx + 16)
+                mvhd.writeUInt32BE(durSec * 1000, 24); // duration (idx + 20)
+                const tkhd = Buffer.alloc(96);
+                tkhd.write("tkhd", 4, "ascii");
+                tkhd[8] = 0;
+                tkhd.writeUInt32BE(width * 65536, 84); // idx + 80
+                tkhd.writeUInt32BE(height * 65536, 88); // idx + 84
+                return Buffer.concat([ftyp, mvhd, tkhd]);
+            };
+
+            const makeLz4LiteralsOnly = (rawBuf) => {
+                // Encode buffer as pure LZ4 literal sequence (valid for small test blocks)
+                const len = rawBuf.length;
+                const extra = len >= 15 ? Math.floor((len - 15) / 255) + 1 : 0;
+                const out = Buffer.allocUnsafe(1 + extra + len);
+                let p = 0;
+                if (len < 15) {
+                    out[p++] = len << 4;
+                } else {
+                    out[p++] = 0xf0;
+                    let rem = len - 15;
+                    while (rem >= 255) { out[p++] = 255; rem -= 255; }
+                    out[p++] = rem;
+                }
+                rawBuf.copy(out, p);
+                return out;
+            };
+
+            const tmp57 = fs.mkdtempSync(path.join(os.tmpdir(), "agy-wpscene-"));
+            const cfg57 = path.join(tmp57, "cfg");
+            const ws57 = path.join(tmp57, "ws");
+            const custom57 = path.join(tmp57, "custom");
+            fs.mkdirSync(cfg57, { recursive: true });
+            fs.mkdirSync(custom57, { recursive: true });
+
+            // 1) Long video (> 240s, e.g. 600s = 10 min) must NOT be skipped
+            fs.mkdirSync(path.join(ws57, "long_vid"), { recursive: true });
+            fs.writeFileSync(path.join(ws57, "long_vid", "project.json"), JSON.stringify({ title: "Long 10min Video", type: "video" }));
+            fs.writeFileSync(path.join(ws57, "long_vid", "bg.mp4"), buildMp4Stub(600, 1920, 1080));
+
+            // 2) Small MP4-in-.tex (< 800KB) in scene.pkg + tiny 336x336 mask sprite
+            fs.mkdirSync(path.join(ws57, "small_mp4_tex"), { recursive: true });
+            fs.writeFileSync(path.join(ws57, "small_mp4_tex", "project.json"), JSON.stringify({ title: "Compact MP4 Tex", type: "scene" }));
+            const smallMp4 = Buffer.concat([buildMp4Stub(15, 1080, 1080), Buffer.alloc(100000)]);
+            const smallMp4Tex = buildTexB3({ fmt: 0, texW: 1080, texH: 1080, imgW: 1080, imgH: 1080, isLz4: 0, payload: smallMp4 });
+            const tinyEyeMp4Tex = buildTexB3({ fmt: 0, texW: 336, texH: 336, imgW: 336, imgH: 336, isLz4: 0, payload: buildMp4Stub(5, 336, 336) });
+            fs.writeFileSync(path.join(ws57, "small_mp4_tex", "scene.pkg"), buildPkg([
+                { name: "materials/main.tex", data: smallMp4Tex },
+                { name: "materials/eye.tex", data: tinyEyeMp4Tex },
+            ]));
+
+            // 3) Single-layer scene.pkg with raw PNG -> zero-copy direct streaming + mask exclusion
+            fs.mkdirSync(path.join(ws57, "raw_png_scene"), { recursive: true });
+            fs.writeFileSync(path.join(ws57, "raw_png_scene", "project.json"), JSON.stringify({ title: "Raw PNG Scene", type: "scene" }));
+            fs.writeFileSync(path.join(ws57, "raw_png_scene", "preview.jpg"), Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]));
+            const fakePng = Buffer.from("89504e470d0a1a0a0000000d4948445200000780000004380806000000", "hex");
+            const bgPngTex = buildTexB3({ fmt: 0, texW: 2048, texH: 2048, imgW: 1920, imgH: 1080, isLz4: 0, payload: fakePng });
+            const maskTex = buildTexB3({ fmt: 9, texW: 1920, texH: 1080, imgW: 1920, imgH: 1080, isLz4: 0, payload: Buffer.alloc(128) });
+            fs.writeFileSync(path.join(ws57, "raw_png_scene", "scene.pkg"), buildPkg([
+                { name: "scene.json", data: Buffer.from(JSON.stringify({
+                    general: { orthogonalprojection: { width: 1920, height: 1080 } },
+                    objects: [
+                        { name: "bg", image: "models/bg.json", visible: true },
+                    ],
+                })) },
+                { name: "models/bg.json", data: Buffer.from(JSON.stringify({ material: "materials/bg.json" })) },
+                { name: "materials/bg.json", data: Buffer.from(JSON.stringify({ passes: [{ textures: ["bg"] }] })) },
+                { name: "materials/masks/bad.tex", data: maskTex },
+                { name: "materials/bg.tex", data: bgPngTex },
+            ]));
+
+            // 3b) Multi-layer scene.pkg compositing (blue opaque bg + centered red half-alpha overlay)
+            const zlib57 = require("zlib");
+            const makeSolidPng = (w, h, r, g, b, a) => {
+                const stride = w * 4;
+                const raw = Buffer.alloc((stride + 1) * h);
+                for (let y = 0; y < h; y++) {
+                    const row = y * (stride + 1);
+                    for (let x = 0; x < w; x++) {
+                        const p = row + 1 + x * 4;
+                        raw[p] = r; raw[p + 1] = g; raw[p + 2] = b; raw[p + 3] = a;
+                    }
+                }
+                const mkChunk = (tp, d) => {
+                    const l = d ? d.length : 0;
+                    const o = Buffer.alloc(12 + l);
+                    o.writeUInt32BE(l, 0);
+                    o.write(tp, 4, 4, "ascii");
+                    if (l) d.copy(o, 8);
+                    o.writeUInt32BE(zlib57.crc32(o.subarray(4, 8 + l)) >>> 0, 8 + l);
+                    return o;
+                };
+                const ihdr = Buffer.alloc(13);
+                ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
+                ihdr[8] = 8; ihdr[9] = 6;
+                return Buffer.concat([
+                    Buffer.from("89504e470d0a1a0a", "hex"),
+                    mkChunk("IHDR", ihdr),
+                    mkChunk("IDAT", zlib57.deflateSync(raw)),
+                    mkChunk("IEND", null),
+                ]);
+            };
+            fs.mkdirSync(path.join(ws57, "multi_layer_scene"), { recursive: true });
+            fs.writeFileSync(path.join(ws57, "multi_layer_scene", "project.json"), JSON.stringify({ title: "Multi Layer Scene", type: "scene" }));
+            const mlBgTex = buildTexB3({ fmt: 0, texW: 960, texH: 540, imgW: 960, imgH: 540, isLz4: 0, payload: makeSolidPng(960, 540, 0, 0, 255, 255) });
+            const mlFgTex = buildTexB3({ fmt: 0, texW: 960, texH: 540, imgW: 960, imgH: 540, isLz4: 0, payload: makeSolidPng(960, 540, 255, 0, 0, 128) });
+            fs.writeFileSync(path.join(ws57, "multi_layer_scene", "scene.pkg"), buildPkg([
+                { name: "scene.json", data: Buffer.from(JSON.stringify({
+                    general: { orthogonalprojection: { width: 960, height: 540 } },
+                    objects: [
+                        { name: "bg", image: "models/bg.json", visible: true, size: "960 540", origin: "480 270 0" },
+                        { name: "fg", image: "models/fg.json", visible: true, size: "960 540", origin: "480 270 0" },
+                    ],
+                })) },
+                { name: "models/bg.json", data: Buffer.from(JSON.stringify({ material: "materials/bg.json" })) },
+                { name: "models/fg.json", data: Buffer.from(JSON.stringify({ material: "materials/fg.json" })) },
+                { name: "materials/bg.json", data: Buffer.from(JSON.stringify({ passes: [{ textures: ["bg"] }] })) },
+                { name: "materials/fg.json", data: Buffer.from(JSON.stringify({ passes: [{ textures: ["fg"] }] })) },
+                { name: "materials/bg.tex", data: mlBgTex },
+                { name: "materials/fg.tex", data: mlFgTex },
+            ]));
+
+            // 3c) Disassembled animated puppet atlas scene -> must be skipped cleanly
+            fs.mkdirSync(path.join(ws57, "puppet_atlas_scene"), { recursive: true });
+            fs.writeFileSync(path.join(ws57, "puppet_atlas_scene", "project.json"), JSON.stringify({ title: "Puppet Atlas", type: "scene" }));
+            fs.writeFileSync(path.join(ws57, "puppet_atlas_scene", "scene.pkg"), buildPkg([
+                { name: "scene.json", data: Buffer.from(JSON.stringify({
+                    general: { orthogonalprojection: { width: 1920, height: 1080 } },
+                    objects: [
+                        {
+                            name: "char",
+                            image: "models/char.json",
+                            visible: true,
+                            size: "1920 1080",
+                            origin: "960 540 0",
+                            animationlayers: [{ id: 1, animation: 1 }],
+                        },
+                    ],
+                })) },
+                { name: "models/char.json", data: Buffer.from(JSON.stringify({ material: "materials/char.json", puppet: "models/char_puppet.mdl" })) },
+                { name: "materials/char.json", data: Buffer.from(JSON.stringify({ passes: [{ textures: ["char"] }] })) },
+                { name: "materials/char.tex", data: bgPngTex },
+            ]));
+
+            // 4) Scene.pkg with LZ4-compressed DXT5 (fmt=4, 960x540)
+            fs.mkdirSync(path.join(ws57, "dxt5_scene"), { recursive: true });
+            fs.writeFileSync(path.join(ws57, "dxt5_scene", "project.json"), JSON.stringify({ title: "DXT5 LZ4 Scene", type: "scene" }));
+            const dxtBlocks = (960 / 4) * Math.ceil(540 / 4) * 16;
+            const rawDxt = Buffer.alloc(dxtBlocks, 0xff);
+            const lz4Dxt = makeLz4LiteralsOnly(rawDxt);
+            const dxtTex = buildTexB3({ fmt: 4, texW: 960, texH: 540, imgW: 960, imgH: 540, isLz4: 1, decompSize: rawDxt.length, payload: lz4Dxt });
+            fs.writeFileSync(path.join(ws57, "dxt5_scene", "scene.pkg"), buildPkg([
+                { name: "materials/hero.tex", data: dxtTex },
+            ]));
+
+            // 5) project.json "file" with high-res WebP + rejected low-res/preview-only items
+            fs.mkdirSync(path.join(ws57, "pj_webp", "art"), { recursive: true });
+            fs.writeFileSync(path.join(ws57, "pj_webp", "project.json"), JSON.stringify({ title: "WebP Cover", type: "image", file: "art/cover.webp" }));
+            const webpHdr = Buffer.alloc(32);
+            webpHdr.write("RIFF", 0, "ascii");
+            webpHdr.writeUInt32LE(24, 4);
+            webpHdr.write("WEBP", 8, "ascii");
+            webpHdr.write("VP8X", 12, "ascii");
+            webpHdr.writeUIntLE(1920 - 1, 24, 3);
+            webpHdr.writeUIntLE(1080 - 1, 27, 3);
+            fs.writeFileSync(path.join(ws57, "pj_webp", "art", "cover.webp"), webpHdr);
+
+            fs.mkdirSync(path.join(ws57, "preview_only"), { recursive: true });
+            fs.writeFileSync(path.join(ws57, "preview_only", "project.json"), JSON.stringify({ title: "Web Preview Only", type: "web", file: "index.html", preview: "preview.jpg" }));
+            fs.writeFileSync(path.join(ws57, "preview_only", "preview.jpg"), Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]));
+
+            fs.mkdirSync(path.join(ws57, "lowres_img"), { recursive: true });
+            fs.writeFileSync(path.join(ws57, "lowres_img", "project.json"), JSON.stringify({ title: "LowRes Cover", type: "image", file: "small.png" }));
+            const smallPng = Buffer.from("89504e470d0a1a0a0000000d49484452000001900000012c0806000000", "hex"); // 400x300
+            fs.writeFileSync(path.join(ws57, "lowres_img", "small.png"), smallPng);
+
+            const prevCfg57 = process.env.AGY_CONFIG_DIR;
+            const prevCustom57 = process.env.AGY_WALLPAPERS_DIR;
+            process.env.AGY_CONFIG_DIR = cfg57;
+            process.env.AGY_WALLPAPERS_DIR = custom57;
+            paths57.invalidatePathsCaches();
+            ms57.invalidateAppearanceConfigCache();
+            try {
+                fs.writeFileSync(path.join(cfg57, "wallpaper_config.json"), JSON.stringify({ wallpaperDir: ws57 }), "utf8");
+                const items57 = ms57.scanWallpapers(true);
+                const byFolder = new Map(items57.map((it) => [it.folder, it]));
+
+                assert(byFolder.has("long_vid"), "Video longer than 240s must be included without duration limit");
+                assert.strictEqual(byFolder.get("long_vid").duration, 600);
+
+                const smallMp4Items = items57.filter((it) => it.folder === "small_mp4_tex");
+                assert.strictEqual(smallMp4Items.length, 1, "MP4-in-.tex <800KB must be included while 336x336 sprite is skipped");
+                assert.strictEqual(smallMp4Items[0].id, "small_mp4_tex_main.tex");
+
+                assert(byFolder.has("raw_png_scene"), "scene.pkg with raw PNG must be included");
+                assert.strictEqual(byFolder.get("raw_png_scene").id, "raw_png_scene_bg.tex", "Single-layer scene must stream directly");
+                assert.strictEqual(byFolder.get("raw_png_scene").mime, "image/png");
+                assert.strictEqual(byFolder.get("raw_png_scene").width, 1920);
+                assert(!byFolder.get("raw_png_scene").texDecode, "Single-layer raw PNG must use zero-copy direct streaming");
+
+                assert(byFolder.has("multi_layer_scene"), "Multi-layer scene.pkg must be included");
+                const mlItem = byFolder.get("multi_layer_scene");
+                assert(mlItem.texDecode && mlItem.texDecode.sceneComposite, "Multi-layer scene must carry sceneComposite");
+                assert.strictEqual(mlItem.texDecode.sceneComposite.layers.length, 2);
+                const mlRes = ms57.resolveWeTexImageSource(mlItem);
+                assert(mlRes && mlRes.filePath && fs.existsSync(mlRes.filePath), "Multi-layer scene must composite to cached PNG");
+                const mlPng = fs.readFileSync(mlRes.filePath);
+                assert.strictEqual(mlPng.readUInt32BE(16), 960);
+                assert.strictEqual(mlPng.readUInt32BE(20), 540);
+                // Verify alpha blend: red(255,0,0,128) over blue(0,0,255,255) -> r~128, g=0, b~127
+                const mlIdat = zlib57.inflateSync(mlPng.subarray(8 + 25 + 8, mlPng.length - 12 - 4));
+                assert(mlIdat[1] >= 126 && mlIdat[1] <= 130, `Blended red channel expected ~128, got ${mlIdat[1]}`);
+                assert.strictEqual(mlIdat[2], 0);
+                assert(mlIdat[3] >= 125 && mlIdat[3] <= 129, `Blended blue channel expected ~127, got ${mlIdat[3]}`);
+
+                assert(!byFolder.has("puppet_atlas_scene"), "Animated skeletal puppet atlas scene must be skipped cleanly");
+
+                assert(byFolder.has("dxt5_scene"), "scene.pkg with LZ4+DXT5 must be included");
+                const dxtItem = byFolder.get("dxt5_scene");
+                assert(dxtItem.texDecode, "DXT5 scene item must carry texDecode descriptor");
+
+                assert(byFolder.has("pj_webp"), "project.json file WebP must be included");
+                assert.strictEqual(byFolder.get("pj_webp").width, 1920);
+                assert.strictEqual(byFolder.get("pj_webp").height, 1080);
+
+                assert(!byFolder.has("preview_only"), "preview.*-only items must never be ingested");
+                assert(!byFolder.has("lowres_img"), "low-res 400x300 scene image must be excluded");
+
+                // Verify handleStreamRoute decodes LZ4+DXT5 to valid 960x540 PNG and caches it
+                const dxtChunks = [];
+                let dxtStatus = 0;
+                const dxtRes = new PassThrough();
+                dxtRes.writeHead = (code) => { dxtStatus = code; };
+                dxtRes.on("data", (c) => dxtChunks.push(c));
+                const dxtDone = new Promise((resolve) => dxtRes.on("finish", resolve));
+                wp57.handleStreamRoute({
+                    reqUrl: new URL(`http://127.0.0.1/stream/${dxtItem.index}`),
+                    req: { method: "GET", headers: {} },
+                    res: dxtRes,
+                });
+                await dxtDone;
+                const pngOut = Buffer.concat(dxtChunks);
+                assert.strictEqual(dxtStatus, 200);
+                assert.strictEqual(pngOut.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", "Streamed decoded DXT5 must be valid PNG");
+                assert.strictEqual(pngOut.readUInt32BE(16), 960);
+                assert.strictEqual(pngOut.readUInt32BE(20), 540);
+            } finally {
+                ms57.clearWallpaperCache();
+                ms57.invalidateAppearanceConfigCache();
+                if (prevCfg57 === undefined) delete process.env.AGY_CONFIG_DIR;
+                else process.env.AGY_CONFIG_DIR = prevCfg57;
+                if (prevCustom57 === undefined) delete process.env.AGY_WALLPAPERS_DIR;
+                else process.env.AGY_WALLPAPERS_DIR = prevCustom57;
+                paths57.invalidatePathsCaches();
+                fs.rmSync(tmp57, { recursive: true, force: true });
+            }
+        }
+
+        // 58) Runtime UI smoothness: static-chat blur skip, reveal blur cap, deferred/skipped getImageData & non-blocking boot pill sync
+        {
+            console.log("[58/58] Testing runtime smoothness (chat card blur skip, reveal blur cap, getImageData skip/defer & deferred pill sync)...");
+            const ideCss58 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/ideSurfaces.css"), "utf8");
+            const modCss58 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/modalsAndPopovers.css"), "utf8").replace(/\r\n/g, "\n");
+            const shellCss58 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/shell.css"), "utf8");
+            const themeRt58 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8");
+
+            assert(
+                ideCss58.includes("[data-main-content-body] .agy-user-bubble") &&
+                ideCss58.includes("contain: layout style;"),
+                "ideSurfaces.css must skip stacked backdrop-filter on scrollable chat bubbles and isolate layout/style"
+            );
+            assert(
+                ideCss58.includes('html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]):not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]):not([data-agy-live-video="1"]) :is([aria-label="Sidebar"], .surface-composer)') &&
+                ideCss58.includes("blur(min(var(--agy-panel-blur, 20px), 6px))"),
+                "ideSurfaces.css must cap Sidebar & composer blur radius during reveal transform animation"
+            );
+            assert(
+                modCss58.includes("[data-main-content-body] :is(\n    .bg-card,\n    .group\\/terminal-card,\n    .group\\/run-command") &&
+                modCss58.includes('html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]):not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]):not([data-agy-live-video="1"]) div:has(> div > [data-testid="title-menu-bar"])::before'),
+                "modalsAndPopovers.css must skip per-card blur inside scrollable chat viewport and cap titlebar blur during reveal"
+            );
+            assert(
+                shellCss58.includes('html:is([data-agy-live-video="1"], [data-agy-parallax="1"]):not([data-agy-no-blur="1"]) .card') &&
+                shellCss58.includes('html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]):not([data-agy-no-blur="1"]) .page .card'),
+                "shell.css must skip Picker per-card blur during live video, parallax, and reveal choreography"
+            );
+            assert(
+                !themeRt58.includes("setTimeout(() => schedulePillSync({ full: true }), 350);") &&
+                !themeRt58.includes("runDeferredBootPillSync"),
+                "themeRuntime.js must not fire redundant mid-boot full-DOM schedulePillSync sweeps"
+            );
+
+            // Real VM check of analyzeCurrentWallpaperOnce skip (manual accent + autoContrast=false) and reveal deferral
+            const wpMod58 = require(path.join(ROOT, "customization/agy/plugins/wallpaperPlugin.js"));
+            const msMod58 = require(path.join(ROOT, "customization/agy/services/mediaScanner.js"));
+            const buildWpHarness58 = ({ adaptiveAccent, autoContrast, initialBoot }) => {
+                let getImageDataCalls = 0;
+                const scheduledTimers = [];
+                const docDataset = { agyBoot: initialBoot || "ready" };
+                const prevRead58 = msMod58.readAppearanceConfig;
+                const prevScan58 = msMod58.scanWallpapers;
+                let js58 = "";
+                msMod58.readAppearanceConfig = () => ({
+                    bgMode: "wallpaper",
+                    wallpaperEnabled: true,
+                    adaptiveAccent,
+                    autoContrast,
+                    reduceMotion: false,
+                    currentId: "img58",
+                });
+                msMod58.scanWallpapers = () => [{ id: "img58", index: 0, kind: "image", name: "img58.png", path: "/tmp/img58.png", size: 1024 }];
+                try {
+                    js58 = wpMod58.buildInjectedJs("default", wpMod58.BASE_THEME, 12358, "tok_58", { initialTabVisible: true });
+                } finally {
+                    msMod58.readAppearanceConfig = prevRead58;
+                    msMod58.scanWallpapers = prevScan58;
+                }
+                const makeEl58 = (tag) => {
+                    const listeners = new Map();
+                    const el = {
+                        tagName: String(tag || "DIV").toUpperCase(),
+                        id: "",
+                        className: "",
+                        style: {
+                            _props: new Map(),
+                            setProperty(k, v) { this._props.set(k, String(v)); },
+                            getPropertyValue(k) { return this._props.get(k) || ""; },
+                            removeProperty(k) { this._props.delete(k); },
+                        },
+                        dataset: {},
+                        children: [],
+                        childNodes: [],
+                        attributes: new Map(),
+                        classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+                        setAttribute(k, v) { this.attributes.set(k, String(v)); },
+                        getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; },
+                        hasAttribute(k) { return this.attributes.has(k); },
+                        removeAttribute(k) { this.attributes.delete(k); },
+                        appendChild(c) { this.children.push(c); return c; },
+                        prepend(c) { this.children.unshift(c); return c; },
+                        addEventListener(t, fn) {
+                            if (!listeners.has(t)) listeners.set(t, []);
+                            listeners.get(t).push(fn);
+                        },
+                        removeEventListener() {},
+                        dispatchLocal(t) {
+                            const arr = listeners.get(t) || [];
+                            for (const fn of arr.slice()) fn();
+                        },
+                        querySelector: () => null,
+                        querySelectorAll: () => [],
+                        closest: () => null,
+                        matches: () => false,
+                        attachShadow() {
+                            return {
+                                appendChild() {},
+                                prepend() {},
+                                querySelector: () => null,
+                                querySelectorAll: () => [],
+                                getElementById: () => null,
+                            };
+                        },
+                    };
+                    if (el.tagName === "CANVAS") {
+                        el.getContext = () => ({
+                            drawImage() {},
+                            clearRect() {},
+                            setTransform() {},
+                            getImageData() {
+                                getImageDataCalls++;
+                                return { data: new Uint8ClampedArray(32 * 18 * 4).fill(180) };
+                            },
+                        });
+                    }
+                    if (el.tagName === "IMG") {
+                        el.complete = true;
+                        el.naturalWidth = 1920;
+                        el.naturalHeight = 1080;
+                    }
+                    return el;
+                };
+                const htmlEl = makeEl58("html");
+                htmlEl.dataset = docDataset;
+                htmlEl.setAttribute = (k, v) => {
+                    htmlEl.attributes.set(k, String(v));
+                    if (k === "data-agy-boot") docDataset.agyBoot = String(v);
+                };
+                const bodyEl = makeEl58("body");
+                const doc58 = {
+                    documentElement: htmlEl,
+                    body: bodyEl,
+                    head: makeEl58("head"),
+                    hidden: false,
+                    visibilityState: "visible",
+                    readyState: "complete",
+                    createElement: makeEl58,
+                    getElementById: () => null,
+                    querySelector: () => null,
+                    querySelectorAll: () => [],
+                    addEventListener() {},
+                    removeEventListener() {},
+                };
+                const win58 = {
+                    document: doc58,
+                    innerWidth: 1440,
+                    innerHeight: 900,
+                    devicePixelRatio: 1,
+                    addEventListener() {},
+                    removeEventListener() {},
+                    dispatchEvent() {},
+                    matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+                    getComputedStyle: () => ({}),
+                    CustomEvent: function CustomEvent(t, o) { this.type = t; this.detail = o?.detail; },
+                    location: { href: "http://127.0.0.1/" },
+                    navigator: { language: "en-US" },
+                };
+                const sb58 = {
+                    window: win58,
+                    document: doc58,
+                    console,
+                    Date,
+                    Math,
+                    Number,
+                    String,
+                    Boolean,
+                    Array,
+                    Object,
+                    Set,
+                    Map,
+                    WeakSet,
+                    WeakMap,
+                    RegExp,
+                    JSON,
+                    URL,
+                    Promise,
+                    Uint8ClampedArray,
+                    Float32Array,
+                    Uint8Array,
+                    parseInt,
+                    parseFloat,
+                    isFinite,
+                    isNaN,
+                    encodeURIComponent,
+                    CustomEvent: win58.CustomEvent,
+                    MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+                    ResizeObserver: class { observe() {} disconnect() {} },
+                    setTimeout: (fn, ms) => {
+                        const rec = { fn, ms: Number(ms) || 0, cleared: false };
+                        scheduledTimers.push(rec);
+                        return scheduledTimers.length;
+                    },
+                    clearTimeout: (id) => {
+                        if (scheduledTimers[id - 1]) scheduledTimers[id - 1].cleared = true;
+                    },
+                    setInterval: () => 1,
+                    clearInterval() {},
+                    requestAnimationFrame: () => 1,
+                    cancelAnimationFrame() {},
+                    fetch: async () => ({ ok: false, json: async () => ({}) }),
+                };
+                sb58.globalThis = sb58;
+                vm.runInNewContext(js58, sb58);
+                const layerEl = bodyEl.children.find((c) => c.id === "agy-wallpaper-layer");
+                const imgEl = layerEl?.children?.find((c) => c.tagName === "IMG") || null;
+                return {
+                    win: win58,
+                    doc: doc58,
+                    imgEl,
+                    getImageDataCalls: () => getImageDataCalls,
+                    scheduledTimers,
+                };
+            };
+
+            const hSkip = buildWpHarness58({ adaptiveAccent: false, autoContrast: false, initialBoot: "ready" });
+            hSkip.win.__agyThemeApi.buildSerializedDomDump();
+            assert.strictEqual(hSkip.win.__agyThemeApi.getAccentTrace().reason, "sampling_not_needed", "Manual accent + autoContrast=false must report sampling_not_needed");
+            assert.strictEqual(hSkip.getImageDataCalls(), 0, "Manual accent + autoContrast=false must NOT trigger synchronous GPU->CPU getImageData readback");
+            const forcedRes58 = hSkip.win.__agyThemeApi.resampleAccent();
+            assert(hSkip.getImageDataCalls() >= 1 && forcedRes58, "Explicit force resampleAccent() must still work even when adaptiveAccent=false");
+
+            const hReveal = buildWpHarness58({ adaptiveAccent: true, autoContrast: true, initialBoot: "revealing" });
+            hReveal.doc.documentElement.dataset.agyBoot = "revealing";
+            const beforeRevealCalls = hReveal.getImageDataCalls();
+            hReveal.win.__agyThemeApi.buildSerializedDomDump();
+            assert.strictEqual(hReveal.win.__agyThemeApi.getAccentTrace().reason, "deferred_during_reveal", "Non-forced sampling during data-agy-boot='revealing' must defer instead of stalling reveal");
+            assert.strictEqual(hReveal.getImageDataCalls(), beforeRevealCalls, "Deferred reveal-phase sampling must perform 0 getImageData calls while revealing");
+            const revealDeferTimer = hReveal.scheduledTimers.find((t) => !t.cleared && t.ms === 520);
+            assert(revealDeferTimer, "Reveal-phase wallpaper sampling must schedule a 520ms post-reveal deferral timer");
+            hReveal.doc.documentElement.dataset.agyBoot = "ready";
+            revealDeferTimer.fn();
+            assert(hReveal.getImageDataCalls() > beforeRevealCalls, "Deferred timer must complete wallpaper sampling once reveal finishes");
+        }
+
+        // 59) Weather rendering smoothness (cached canvas/fog gradient, precomputed rain vectors, 128x64 fog tile) & cross-account FX parity
+        {
+            console.log("[59/59] Testing weather gradient/canvas caching, precomputed rain vectors, Sidebar ResizeObserver & cross-account FX parity...");
+            const themeRt59 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8");
+            assert(
+                themeRt59.includes("let cachedWeatherCanvasInfo =") &&
+                themeRt59.includes("let cachedFogVeilGrad = null;") &&
+                themeRt59.includes("function attachWeatherSidebarResizeObserver()"),
+                "themeRuntime.js must cache weather canvas/fog gradient and track Sidebar resizes across accounts"
+            );
+            assert(
+                themeRt59.includes("dx: (vx / norm) * len,") &&
+                themeRt59.includes("fxBuckets[b].push(rx, ry, rx + p.dx, ry + p.dy);"),
+                "Rain/storm particles must precompute dx/dy vectors once instead of calling Math.hypot per drop per frame"
+            );
+            assert(
+                themeRt59.includes("const tw = 128, th = 64;") &&
+                themeRt59.includes("for (let t = 0; t < Math.min(1, weatherParticles.length); t++)"),
+                "Fog must use lightweight 128x64 noise tile and single mist sheet pass for 2-CU iGPU"
+            );
+            assert(
+                themeRt59.includes("if (ranSync) {\n            fxSyncRafDetected = true;") &&
+                themeRt59.includes("fxSyncRafDetected = false;\n        weatherInsetCache.ts = 0;"),
+                "themeRuntime.js must never poison fxSyncRafDetected on nested calls and must reset FX cadence/inset on tab activation"
+            );
+            assert(
+                themeRt59.includes('document.documentElement?.dataset?.agyBoot === "revealing"') &&
+                themeRt59.includes("bakeSceneImgTimer = setTimeout(runBake, 550);"),
+                "scheduleBakeStaticSceneImg must defer JPEG canvas encoding while data-agy-boot='revealing'"
+            );
+        }
+
+        // 60) Stage 2: Lazy Shadow DOM, spinner continuity, _listRouteCache & INITIAL_MEDIA filter fixes, host metrics cache, FX continuity bus, cached fog gradients & zero 2.5s BCR polling
+        {
+            console.log("[60/60] Testing Stage 2 (lazy Shadow DOM, smooth spinner CSS, host metrics cache, INITIAL_MEDIA filter, cross-tab FX continuity & zero BCR polling)...");
+            const wpMod60 = require(path.join(ROOT, "customization/agy/plugins/wallpaperPlugin.js"));
+            const msMod60 = require(path.join(ROOT, "customization/agy/services/mediaScanner.js"));
+            const wpLayerCss60 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/wallpaperLayer.css"), "utf8");
+            const ideCss60 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/ideSurfaces.css"), "utf8");
+            const plJs60 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/playerWidget.js"), "utf8");
+
+            // 1) Spinner smoothness CSS & no-blur .switch-overlay & zero agyBootWallpaperSettle scale jump
+            assert(!wpLayerCss60.includes("@keyframes agyBootWallpaperSettle"), "wallpaperLayer.css must not scale-jump #agy-wallpaper-layer on reveal");
+            assert(wpLayerCss60.includes('html[data-agy-window-blurred="1"] :not(.animate-spin):not([data-agy-spinner="1"])'), "wallpaperLayer.css must keep .animate-spin smooth when window is blurred");
+            assert(ideCss60.includes('[class*="animate-"]:not(.animate-spin)') && ideCss60.includes('html:not([data-agy-tab-hidden="1"]):not([data-agy-reduce-motion="1"]) .animate-spin'), "ideSurfaces.css must exclude .animate-spin from blur pause and hint will-change: transform");
+            assert(plJs60.includes(':host-context(html[data-agy-live-video="1"]) .switch-overlay') && plJs60.includes("will-change: transform;"), "playerWidget.js must disable switch-overlay blur under live video and compositor-hint .spinner");
+
+            // 2) INITIAL_MEDIA filtering respects hiddenIds / hideMature / hideLowRes / mediaFilter & _listRouteCache null-safety
+            const sampleItems60 = [
+                { id: "hidden0", index: 0, kind: "video", isMature: false, isLowRes: false },
+                { id: "mature1", index: 1, kind: "video", isMature: true, isLowRes: false },
+                { id: "low2", index: 2, kind: "image", isMature: false, isLowRes: true },
+                { id: "goodImg3", index: 3, kind: "image", isMature: false, isLowRes: false },
+            ];
+            const picked60 = wpMod60.selectActiveWallpaperItem(sampleItems60, {
+                hiddenIds: ["hidden0"],
+                hideMature: true,
+                hideLowRes: true,
+                mediaFilter: "image",
+                currentId: "hidden0",
+            });
+            assert.strictEqual(picked60?.id, "goodImg3", "selectActiveWallpaperItem must filter hiddenIds, hideMature, hideLowRes & mediaFilter");
+
+            // Host metrics cache round-trip + SSE broadcast
+            const sseBroadcasts60 = [];
+            const savedM60 = wpMod60.setCachedWallpaperMetrics(
+                { id: "goodImg3", adaptiveRgb: "110, 190, 250", brightLuma: 195, darkLuma: 60, lumaBoost: 0.24 },
+                (ev, p) => sseBroadcasts60.push({ ev, p })
+            );
+            assert.strictEqual(savedM60?.adaptiveRgb, "110, 190, 250");
+            assert.strictEqual(wpMod60.getCachedWallpaperMetrics("goodImg3")?.lumaBoost, 0.24);
+            assert.strictEqual(sseBroadcasts60.length, 1);
+            assert.strictEqual(sseBroadcasts60[0].ev, "wallpaper-metrics");
+
+            // _listRouteCache defensive guard when handleListRoute runs after cache reset
+            const prevScan60 = msMod60.scanWallpapers;
+            const prevRead60 = msMod60.readAppearanceConfig;
+            msMod60.scanWallpapers = () => sampleItems60;
+            msMod60.readAppearanceConfig = () => ({ bgMode: "wallpaper", currentId: "goodImg3", hiddenIds: ["hidden0"], hideMature: true, hideLowRes: true, mediaFilter: "image" });
+            let listResBody60 = "";
+            try {
+                wpMod60.handleListRoute({
+                    reqUrl: new URL("http://127.0.0.1:12345/list"),
+                    res: { writeHead() {}, end(b) { listResBody60 = String(b || ""); } },
+                });
+            } finally {
+                msMod60.scanWallpapers = prevScan60;
+                msMod60.readAppearanceConfig = prevRead60;
+            }
+            assert(listResBody60.includes("goodImg3"), "handleListRoute must return valid JSON cleanly");
+
+            // 3) Dual-tab VM verification: Lazy Shadow DOM + host metrics skip getImageData + identical cross-tab parallax/weather + zero 2.5s BCR polling + fog gradient cache + video poster before 3.5s detach
+            const spawnTabVm60 = (label, bootOverrides = {}, hooks = {}) => {
+                let getImgDataCount = 0;
+                let bcrSidebarCount = 0;
+                let linearGradCount = 0;
+                let shadowAttachCount = 0;
+                const sampleFill = Number.isFinite(hooks.sampleFill) ? hooks.sampleFill : 180;
+                const winEvs = new Map();
+                const rafQ = [];
+                const timers = [];
+                let nextRaf = 1;
+                let nextTid = 1;
+                let mockNow = 1700000050000;
+                const contrast60 = require(path.join(ROOT, "customization/agy/core/colorContrast.js"));
+                const mkStyle = () => {
+                    const p = new Map();
+                    return {
+                        display: "", opacity: "", filter: "", transform: "", willChange: "", objectFit: "", colorScheme: "", cssText: "", visibility: "",
+                        setProperty(k, v) { p.set(String(k), String(v)); },
+                        getPropertyValue(k) { return p.get(String(k)) || ""; },
+                        removeProperty(k) { p.delete(String(k)); },
+                    };
+                };
+                const mkEl = (tag, id = "") => {
+                    const attrs = new Map();
+                    const evs = new Map();
+                    const ch = [];
+                    const cls = new Set();
+                    const el = {
+                        nodeType: 1, tagName: String(tag || "DIV").toUpperCase(), id, className: "",
+                        dataset: {}, children: ch, style: mkStyle(), isConnected: true, parentNode: null, parentElement: null,
+                        src: "", width: 0, height: 0, naturalWidth: 1920, naturalHeight: 1080, complete: true,
+                        videoWidth: 1920, videoHeight: 1080, readyState: 4, paused: true, muted: true, volume: 0, playbackRate: 1, currentTime: 12.5, duration: 60,
+                        classList: {
+                            add(...a) { a.forEach((c) => cls.add(c)); },
+                            remove(...a) { a.forEach((c) => cls.delete(c)); },
+                            toggle(c, f) { if (f === undefined) { if (cls.has(c)) cls.delete(c); else cls.add(c); } else if (f) cls.add(c); else cls.delete(c); },
+                            contains: (c) => cls.has(c),
+                        },
+                        setAttribute(k, v) { attrs.set(k, String(v)); if (k === "src") el.src = String(v); },
+                        getAttribute(k) { return k === "src" ? (el.src || null) : (attrs.has(k) ? attrs.get(k) : null); },
+                        hasAttribute(k) { return k === "src" ? Boolean(el.src) : attrs.has(k); },
+                        removeAttribute(k) { attrs.delete(k); if (k === "src") el.src = ""; },
+                        appendChild(c) { if (c) { c.parentNode = el; c.parentElement = el; ch.push(c); } return c; },
+                        prepend(c) { if (c) { c.parentNode = el; c.parentElement = el; ch.unshift(c); } },
+                        append(...ns) { ns.forEach((c) => el.appendChild(c)); },
+                        addEventListener(ev, fn) { if (!evs.has(ev)) evs.set(ev, []); evs.get(ev).push(fn); },
+                        removeEventListener() {},
+                        attachShadow() {
+                            shadowAttachCount++;
+                            const sr = mkEl("#shadow-root");
+                            sr.getElementById = (x) => sr.querySelector("#" + x);
+                            el.shadowRoot = sr;
+                            return sr;
+                        },
+                        querySelector(sel) {
+                            if (sel.startsWith("#")) {
+                                const want = sel.slice(1);
+                                const stack = [...ch];
+                                while (stack.length) {
+                                    const cur = stack.shift();
+                                    if (cur.id === want) return cur;
+                                    if (cur.children) stack.push(...cur.children);
+                                }
+                                // Return synthetic backdrop/panel on demand when innerHTML wasn't parsed in mini-DOM
+                                if (el.tagName === "#SHADOW-ROOT" && (want === "backdrop" || want === "panel")) {
+                                    const syn = mkEl("div", want);
+                                    el.appendChild(syn);
+                                    return syn;
+                                }
+                            }
+                            return null;
+                        },
+                        querySelectorAll: () => [],
+                        getContext: () => ({
+                            setTransform() {}, clearRect() {}, beginPath() {},
+                            moveTo(x, y) { if (typeof hooks.onMoveTo === "function") hooks.onMoveTo(x, y, el.id); },
+                            lineTo() {}, closePath() {}, stroke() {}, fill() {}, arc() {}, ellipse() {}, fillRect() {}, drawImage() {},
+                            getImageData: () => { getImgDataCount++; return { data: new Uint8ClampedArray(64 * 36 * 4).fill(sampleFill) }; },
+                            createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+                            putImageData() {},
+                            createLinearGradient: () => { linearGradCount++; return { addColorStop() {} }; },
+                            createRadialGradient: () => ({ addColorStop() {} }),
+                        }),
+                        toDataURL: () => "data:image/jpeg;base64,TABPOSTER60",
+                        play: () => { el.paused = false; return Promise.resolve(); },
+                        pause: () => { el.paused = true; },
+                        load() {},
+                    };
+                    return el;
+                };
+                const html = mkEl("html");
+                const head = mkEl("head");
+                const body = mkEl("body");
+                const sidebar = mkEl("aside");
+                sidebar.setAttribute("aria-label", "Sidebar");
+                sidebar.getBoundingClientRect = () => { bcrSidebarCount++; return { left: 0, top: 0, right: 260, bottom: 800, width: 260, height: 800 }; };
+                body.appendChild(sidebar);
+                html.append(head, body);
+                const doc = {
+                    documentElement: html, head, body, hidden: false, visibilityState: "visible", readyState: "complete",
+                    createElement: (t) => mkEl(t),
+                    getElementById: (id) => html.querySelector("#" + id),
+                    querySelector: (s) => (s.includes("Sidebar") ? sidebar : html.querySelector(s)),
+                    querySelectorAll: () => [],
+                    addEventListener() {}, removeEventListener() {},
+                };
+                const CustomEvent60 = class { constructor(t, o) { this.type = t; this.detail = o?.detail; } };
+                const win = {
+                    document: doc, innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1,
+                    CustomEvent: CustomEvent60,
+                    matchMedia: () => ({ matches: true, addEventListener() {} }),
+                    addEventListener(ev, fn) { if (!winEvs.has(ev)) winEvs.set(ev, []); winEvs.get(ev).push(fn); },
+                    removeEventListener() {},
+                    dispatchEvent(ev) { for (const fn of (winEvs.get(ev.type) || []).slice()) fn(ev); },
+                    requestAnimationFrame: (fn) => { const id = nextRaf++; rafQ.push({ id, fn, cancelled: false }); return id; },
+                    cancelAnimationFrame: (id) => { const r = rafQ.find((x) => x.id === id); if (r) r.cancelled = true; },
+                    performance: { now: () => mockNow },
+                };
+                win.window = win;
+                const MockDate = class extends Date { constructor(...a) { super(...a); } static now() { return mockNow; } };
+                const sb = {
+                    window: win, self: win, document: doc, console,
+                    __AgyContrast: contrast60,
+                    __AGY_WP_BOOT__: {
+                        port: 12360, apiToken: "tok_60",
+                        baseTheme: wpMod60.BASE_THEME,
+                        initialTabVisible: true,
+                        initialBgMode: "wallpaper",
+                        initialWallpaperEnabled: true,
+                        videoEpochMs: 1700000000000,
+                        weatherEpochMs: 1700000000000,
+                        initialMedia: { id: "vid60", index: 0, kind: "video", src: "http://127.0.0.1:12360/stream/0?t=tok_60" },
+                        initialWallpaperMetrics: { id: "vid60", adaptiveRgb: "110, 190, 250", brightLuma: 195, darkLuma: 60, lumaBoost: 0.24 },
+                        initialConfig: {
+                            bgMode: "wallpaper", wallpaperEnabled: true, adaptiveAccent: true, autoContrast: true,
+                            parallaxEnabled: true, parallaxStrength: 1.0, weatherMode: "fog", weatherIntensity: 0.8,
+                            reduceMotion: false, currentId: "vid60",
+                        },
+                        ...bootOverrides,
+                    },
+                    CustomEvent: CustomEvent60, Date: MockDate, performance: win.performance,
+                    localStorage: { getItem: () => null, setItem() {} },
+                    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame: win.cancelAnimationFrame,
+                    setTimeout: (fn, ms) => { const it = { id: nextTid++, fn, ms: Number(ms) || 0, cleared: false }; timers.push(it); return it.id; },
+                    clearTimeout: (id) => { const it = timers.find((x) => x.id === id); if (it) it.cleared = true; },
+                    setInterval: () => 1, clearInterval() {},
+                    EventSource: class { addEventListener() {} close() {} },
+                    MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+                    ResizeObserver: class { observe() {} disconnect() {} },
+                    fetch: async (url, reqOpts) => {
+                        if (typeof hooks.onFetch === "function") hooks.onFetch(url, reqOpts);
+                        return { ok: true, json: async () => ({ videos: [], fonts: [] }) };
+                    },
+                    Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise, Float32Array, Uint8ClampedArray, Uint8Array, parseInt, parseFloat, isFinite, isNaN, encodeURIComponent,
+                };
+                sb.globalThis = sb;
+                const rtFiles = [
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/browserHoleChrome.js"), "utf8"),
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/surfaceTagger.js"), "utf8"),
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8"),
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/settingsModal.js"), "utf8"),
+                ].join("\n");
+                vm.runInNewContext(`(() => {\n${rtFiles}\n})();`, sb, { filename: `tab_${label}.test.js` });
+                return {
+                    win, doc, timers, rafQ,
+                    setNow(v) { mockNow = v; },
+                    getCounts: () => ({ getImgDataCount, bcrSidebarCount, linearGradCount, shadowAttachCount }),
+                    resetCounts: () => { getImgDataCount = 0; bcrSidebarCount = 0; linearGradCount = 0; },
+                };
+            };
+
+            const tabA = spawnTabVm60("A");
+            const tabB = spawnTabVm60("B");
+
+            // Lazy Shadow DOM: ZERO attachShadow & DOM mount before openModal()
+            assert.strictEqual(tabA.win.__agyThemeApi.isModalUiReady(), false, "Shadow DOM modal must stay lazy before openModal()");
+            assert.strictEqual(tabA.getCounts().shadowAttachCount, 0, "Cold tab boot must perform ZERO attachShadow() calls");
+            assert.strictEqual(tabA.doc.getElementById("agy-wp-shadow-host"), null, "Cold tab boot must not mount #agy-wp-shadow-host before openModal()");
+            tabA.win.__agyWallpaperOpenModal("perf");
+            assert.strictEqual(tabA.win.__agyThemeApi.isModalUiReady(), true, "openModal() must build Shadow DOM lazily on first open");
+            assert.strictEqual(tabA.getCounts().shadowAttachCount, 1);
+
+            // Host-cached wallpaper metrics skip canvas getImageData() completely on Tab B
+            tabB.resetCounts();
+            tabB.win.__agyThemeApi.getAccentTrace();
+            assert.strictEqual(tabB.getCounts().getImgDataCount, 0, "Tab with initialWallpaperMetrics must perform 0 getImageData() readbacks");
+            assert.strictEqual(tabB.win.__agyThemeApi.getState().adaptiveRgb, "110, 190, 250");
+
+            // Identical cross-account parallax snap from Host Continuity Bus
+            const busEv = { visible: true, parallax: { nx: 0.6, ny: -0.4 }, videoEpochMs: 1700000000000, weatherEpochMs: 1700000000000 };
+            tabA.win.dispatchEvent(new tabA.win.CustomEvent("agy-tab-visibility", { detail: busEv }));
+            tabB.win.dispatchEvent(new tabB.win.CustomEvent("agy-tab-visibility", { detail: busEv }));
+            const snapA60 = tabA.win.__agyThemeApi.getFxRuntimeSnapshot();
+            const snapB60 = tabB.win.__agyThemeApi.getFxRuntimeSnapshot();
+            assert.strictEqual(snapA60.parallaxX, snapB60.parallaxX, "Account A & B must have identical parallaxX on switch");
+            assert.strictEqual(snapA60.parallaxY, snapB60.parallaxY, "Account A & B must have identical parallaxY on switch");
+            assert.strictEqual(snapA60.mediaScale, snapB60.mediaScale, "Account A & B must have identical overscan mediaScale");
+            assert.strictEqual(snapA60.weatherParticleCount, snapB60.weatherParticleCount, "Account A & B must have identical weather particle count");
+
+            // Event-driven weather inset (ZERO 2.5s getBoundingClientRect() polling) & cached fog band gradients
+            tabA.resetCounts();
+            tabA.setNow(1700000060000); // +10 seconds later (well past old 2500ms TTL!)
+            let stepTs60 = 5000;
+            for (let f = 0; f < 4; f++) {
+                const pending = tabA.rafQ.filter((r) => !r.cancelled);
+                tabA.rafQ.length = 0;
+                if (pending.length) pending[pending.length - 1].fn(stepTs60);
+                stepTs60 += 40;
+            }
+            assert.strictEqual(tabA.getCounts().bcrSidebarCount, 0, "drawWeatherFrame must perform ZERO 2.5s getBoundingClientRect() polling when Sidebar did not resize");
+            assert.strictEqual(tabA.getCounts().linearGradCount, 0, "Cached fog band gradients must perform ZERO createLinearGradient() allocations on steady frames");
+
+            // Hidden tab preserves parallax pose + captures bgVideo.poster before 3500ms detach
+            const bgVidA60 = tabA.doc.getElementById("agy-wallpaper-layer").children.find((c) => c.tagName === "VIDEO");
+            assert(bgVidA60, "bgVideo must exist in wallpaper layer");
+            bgVidA60.src = "http://127.0.0.1:12360/stream/0?t=tok_60";
+            tabA.timers.length = 0;
+            tabA.win.dispatchEvent(new tabA.win.CustomEvent("agy-tab-visibility", { detail: { visible: false } }));
+            assert.strictEqual(tabA.win.__agyThemeApi.getFxRuntimeSnapshot().parallaxX, snapA60.parallaxX, "Hiding tab must preserve parallaxX without snapping to 0");
+            const detTimerA60 = tabA.timers.find((t) => !t.cleared && t.ms === 3500);
+            assert(detTimerA60, "Hiding tab must schedule 3500ms video detach");
+            detTimerA60.fn();
+            assert.strictEqual(bgVidA60.src, "", "3500ms hidden detach must clear bgVideo.src");
+            assert.strictEqual(bgVidA60.getAttribute("poster"), "data:image/jpeg;base64,TABPOSTER60", "3500ms hidden detach must capture video poster before clearing src");
+
+            // Regression (Bug #1): __agyWaitFirstMediaFrame hydrates deferred INITIAL_MEDIA when tab.view starts behind /shell/splash (document.hidden === true)
+            {
+                const tabBehindSplash = spawnTabVm60("SplashImg", {
+                    initialTabVisible: true,
+                    initialMedia: { id: "imgSplash", index: 2, kind: "image", src: "http://127.0.0.1:12360/stream/2?t=tok_60" },
+                    initialConfig: { bgMode: "wallpaper", wallpaperEnabled: true, currentId: "imgSplash" },
+                });
+                // Simulate Chromium hidden-WCV initial state before setVisible(true): reset sceneImg.src & force hidden
+                const splashImgEl = tabBehindSplash.doc.getElementById("agy-wallpaper-layer").children.find((c) => c.tagName === "IMG");
+                assert(splashImgEl, "sceneImg must exist");
+                // Re-run with document.hidden=true at boot time to verify real Electron cold-boot path
+                let hiddenBootResolved = false;
+                const hiddenWinEvs = new Map();
+                const hiddenImgEvs = new Map();
+                const mkHiddenEl = (tag) => {
+                    const attrs = new Map();
+                    const el = {
+                        tagName: String(tag || "div").toUpperCase(),
+                        id: "", className: "", dataset: {}, children: [], childNodes: [], parentNode: null,
+                        src: "", complete: false, naturalWidth: 0, naturalHeight: 0, readyState: 0, paused: true,
+                        style: { display: "", opacity: "", filter: "", transform: "", setProperty(k, v) { this[k] = String(v); }, getPropertyValue(k) { return this[k] || ""; }, removeProperty(k) { delete this[k]; } },
+                        classList: { _s: new Set(), add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); }, toggle() {}, contains: () => false },
+                        setAttribute(k, v) { attrs.set(k, String(v)); if (k === "id") el.id = String(v); },
+                        getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+                        hasAttribute(k) { return attrs.has(k); },
+                        removeAttribute(k) { attrs.delete(k); if (k === "src") el.src = ""; },
+                        appendChild(c) { if (c) { c.parentNode = el; el.children.push(c); el.childNodes.push(c); } return c; },
+                        prepend(c) { if (c) { c.parentNode = el; el.children.unshift(c); el.childNodes.unshift(c); } return c; },
+                        addEventListener(ev, fn) { if (el.tagName === "IMG") { if (!hiddenImgEvs.has(ev)) hiddenImgEvs.set(ev, []); hiddenImgEvs.get(ev).push(fn); } },
+                        removeEventListener() {},
+                        querySelector: () => null, querySelectorAll: () => [],
+                        getContext: () => ({ clearRect() {}, fillRect() {}, drawImage() {}, setTransform() {}, getImageData: () => ({ data: new Uint8ClampedArray(16) }) }),
+                        play: () => Promise.resolve(), pause() {}, load() {},
+                    };
+                    return el;
+                };
+                const hHtml = mkHiddenEl("html");
+                const hBody = mkHiddenEl("body");
+                hHtml.appendChild(hBody);
+                const hDoc = {
+                    documentElement: hHtml, body: hBody, head: mkHiddenEl("head"),
+                    hidden: true, visibilityState: "hidden", readyState: "complete",
+                    createElement: mkHiddenEl,
+                    getElementById: (id) => hBody.children.find((c) => c.id === id) || null,
+                    querySelector: () => null, querySelectorAll: () => [],
+                    addEventListener() {}, removeEventListener() {},
+                };
+                const hWin = {
+                    document: hDoc, innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1,
+                    CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+                    matchMedia: () => ({ matches: false, addEventListener() {} }),
+                    addEventListener(ev, fn) { if (!hiddenWinEvs.has(ev)) hiddenWinEvs.set(ev, []); hiddenWinEvs.get(ev).push(fn); },
+                    removeEventListener() {}, dispatchEvent() {},
+                };
+                hWin.window = hWin;
+                const hSb = {
+                    window: hWin, self: hWin, document: hDoc, console, __AgyContrast: require(path.join(ROOT, "customization/agy/core/colorContrast.js")),
+                    __AGY_WP_BOOT__: {
+                        port: 12360, apiToken: "tok_60", baseTheme: wpMod60.BASE_THEME,
+                        initialTabVisible: true, initialBgMode: "wallpaper", initialWallpaperEnabled: true,
+                        initialMedia: { id: "imgSplash", index: 2, kind: "image", src: "http://127.0.0.1:12360/stream/2?t=tok_60" },
+                        initialConfig: { bgMode: "wallpaper", wallpaperEnabled: true, currentId: "imgSplash" },
+                    },
+                    CustomEvent: hWin.CustomEvent, Date, performance: { now: () => Date.now() },
+                    localStorage: { getItem: () => null, setItem() {} },
+                    requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+                    setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
+                    EventSource: class { addEventListener() {} close() {} },
+                    MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+                    ResizeObserver: class { observe() {} disconnect() {} },
+                    fetch: async (url, reqOpts) => {
+                        if (typeof hooks.onFetch === "function") hooks.onFetch(url, reqOpts);
+                        return { ok: true, json: async () => ({ videos: [], fonts: [] }) };
+                    },
+                    Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise, Float32Array, Uint8ClampedArray, Uint8Array, parseInt, parseFloat, isFinite, isNaN, encodeURIComponent,
+                };
+                hSb.globalThis = hSb;
+                const rtFilesH = [
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/browserHoleChrome.js"), "utf8"),
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/surfaceTagger.js"), "utf8"),
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8"),
+                ].join("\n");
+                vm.runInNewContext(`(() => {\n${rtFilesH}\n})();`, hSb, { filename: "splashHiddenBoot.test.js" });
+                const hImg = hDoc.getElementById("agy-wallpaper-layer").children.find((c) => c.tagName === "IMG");
+                assert.strictEqual(hImg.src, "http://127.0.0.1:12360/stream/2?t=tok_60", "Static sceneImg pre-loads immediately even while behind splash");
+                const waitP = hWin.__agyWaitFirstMediaFrame(500).then(() => { hiddenBootResolved = true; });
+                await Promise.resolve();
+                assert.strictEqual(hiddenBootResolved, false, "__agyWaitFirstMediaFrame must genuinely wait for image load instead of resolving before decode");
+                hImg.complete = true;
+                hImg.naturalWidth = 1920;
+                for (const fn of (hiddenImgEvs.get("load") || []).slice()) fn();
+                await waitP;
+                assert.strictEqual(hiddenBootResolved, true, "__agyWaitFirstMediaFrame must resolve as soon as image load + paint frame complete");
+            }
+
+            // Regression (Bug #3): Rain return from long hide (>10s) resyncs modularly to sharedWeatherEpochMs without clumping all drops at top edge
+            {
+                const drawnRainYs = [];
+                let recordYs = false;
+                const tabRain = spawnTabVm60("RainSync", {
+                    initialConfig: {
+                        bgMode: "wallpaper", wallpaperEnabled: true, adaptiveAccent: false, autoContrast: false,
+                        parallaxEnabled: false, weatherMode: "rain", weatherIntensity: 0.7, reduceMotion: false, currentId: "vid60",
+                    },
+                }, {
+                    onMoveTo(_x, y, id) { if (recordYs && id === "agy-weather-canvas") drawnRainYs.push(y); },
+                });
+                tabRain.win.dispatchEvent(new tabRain.win.CustomEvent("agy-tab-visibility", { detail: { visible: true, weatherEpochMs: 1700000000000 } }));
+                tabRain.win.dispatchEvent(new tabRain.win.CustomEvent("agy-tab-visibility", { detail: { visible: false } }));
+                tabRain.setNow(1700000062000); // hidden for 12s
+                recordYs = true;
+                tabRain.win.dispatchEvent(new tabRain.win.CustomEvent("agy-tab-visibility", { detail: { visible: true, weatherEpochMs: 1700000000000 } }));
+                recordYs = false;
+                assert(drawnRainYs.length >= 20, `Expected rain drops drawn on return (got ${drawnRainYs.length})`);
+                const belowMid = drawnRainYs.filter((y) => y > 350).length;
+                assert(belowMid >= Math.floor(drawnRainYs.length * 0.25), `Returning from 12s hide must keep raindrops distributed across viewport instead of clumping at top edge (belowMid=${belowMid}/${drawnRainYs.length})`);
+            }
+
+            // Regression (Bug #3a): Light mode dark wallpaper POSTs accurate inverted-luma state.lumaBoost to /wallpaper/metrics
+            {
+                const postedMetrics = [];
+                const tabLightSample = spawnTabVm60("LightSample", {
+                    initialWallpaperMetrics: null,
+                    initialMedia: { id: "darkWp", index: 0, kind: "image", src: "http://127.0.0.1:12360/stream/0?t=tok_60" },
+                    initialConfig: {
+                        themeMode: "light", bgMode: "wallpaper", wallpaperEnabled: true,
+                        adaptiveAccent: true, autoContrast: true, dim: 0.36, currentId: "darkWp",
+                    },
+                }, {
+                    sampleFill: 20,
+                    onFetch(url, reqOpts) {
+                        if (String(url || "").includes("/wallpaper/metrics") && reqOpts?.method === "POST") {
+                            postedMetrics.push(JSON.parse(String(reqOpts.body || "{}")));
+                        }
+                    },
+                });
+                const imgLS = tabLightSample.doc.getElementById("agy-wallpaper-layer").children.find((c) => c.tagName === "IMG");
+                imgLS.complete = true;
+                imgLS.naturalWidth = 1920;
+                imgLS.naturalHeight = 1080;
+                const resTrace = tabLightSample.win.__agyThemeApi.resampleAccent();
+                const cc60 = require(path.join(ROOT, "customization/agy/core/colorContrast.js"));
+                const expectedLightBoost = cc60.getContrastBoost(255 - resTrace.darkLuma, 0.36);
+                assert(expectedLightBoost > 0.15, `Dark wallpaper (darkLuma=${resTrace.darkLuma}) in light mode must produce significant boost (expected=${expectedLightBoost})`);
+                assert.strictEqual(tabLightSample.win.__agyThemeApi.getState().lumaBoost, expectedLightBoost, "state.lumaBoost in light mode must match getContrastBoost(255 - darkLuma, dim)");
+                assert.strictEqual(postedMetrics.length, 1, "resampleAccent() must POST metrics to /wallpaper/metrics");
+                assert.strictEqual(postedMetrics[0].lumaBoost, expectedLightBoost, `POST /wallpaper/metrics must send exact light-mode lumaBoost=${expectedLightBoost} (got ${postedMetrics[0].lumaBoost})`);
+            }
+        }
+
+        // [61/61] Frame-by-frame video regressions: atomic pre-decoded static bake (zero 1-frame flash), 60fps Sidebar scroll, zero visibilitychange parallax reset & __agyPreSyncFrame
+        {
+            console.log("[61/61] Testing video-audit fixes (atomic pre-decoded bake, 60fps Sidebar scroll, zero visibilitychange parallax reset, __agyPreSyncFrame & Picker/Splash parity)...");
+            const ideCss61 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/ideSurfaces.css"), "utf8");
+            const shellCss61 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/shell.css"), "utf8");
+            const rtSrc61 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8");
+            const ctxSrc61 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/contextAndSidebar.js"), "utf8");
+
+            // 1) 60fps Sidebar chat-list scroll invariants
+            assert(rtSrc61.includes('[data-testid="conversation-list-sidebar"]'), "codeSyntaxObserver HIGH_CHURN_IGNORE_SEL must exclude virtualized chat list");
+            assert(ctxSrc61.includes('[data-testid="conversation-list-sidebar"]'), "domMountObserver HIGH_CHURN_AND_OWN_CLOSEST_SEL must exclude virtualized chat list");
+            assert(!ideCss61.includes('linear-gradient(to right, #000 calc(100% - 82px)'), "Sidebar chat rows must not trigger per-hover GPU mask-image render passes");
+            assert(ideCss61.includes('html[data-agy-parallax="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) [aria-label="Sidebar"]'), "Sidebar must skip live backdrop-filter during parallax/FX for 60fps scroll");
+            assert(!ideCss61.includes("@keyframes agySurfaceEnterLeft"), "Flying/sliding Sidebar reveal choreography must be removed for calm instant account switching");
+
+            // 2) Picker brightness parity & zero-jump floating banner
+            assert(shellCss61.includes("background-color: var(--agy-surface-base);"), "Picker .page must match IDE tab --agy-surface-base wash");
+            assert(shellCss61.includes(".banner {\n    position: fixed;") || /\.banner\s*\{\s*position:\s*fixed;/.test(shellCss61), "Picker .banner must use position: fixed toast overlay so cards never jump 50px");
+            assert(shellCss61.includes("animation: agyShellCardEnter") && /animation:\s*agyShellCardEnter[^\n;]*calc\(45ms\s*\+\s*var\(--agy-stagger,\s*0\)\s*\*\s*32ms\)/.test(shellCss61), "Picker cards must use GPU-only synced staggered enter animation (45ms base + 32ms step) after content sync");
+
+            // 3) Atomic pre-decoded bake swap (zero 1-frame unfiltered flash when Image.decode() is pending)
+            let pendingDecodeResolve = null;
+            let bakedSwapBlob = "";
+            const bakeTimers61 = [];
+            const imgEvs61 = new Map();
+            const docEvs61 = new Map();
+            const winEvs61 = new Map();
+            const mkS61 = () => {
+                const p = new Map();
+                return { display: "", opacity: "", filter: "", transform: "", willChange: "", objectFit: "", colorScheme: "", setProperty: (k, v) => p.set(k, String(v)), getPropertyValue: (k) => p.get(k) || "", removeProperty: (k) => p.delete(k) };
+            };
+            const mkE61 = (tag, id = "") => {
+                const ch = [];
+                const a = new Map();
+                const e = {
+                    nodeType: 1, tagName: String(tag).toUpperCase(), id, className: "", dataset: {}, children: ch, style: mkS61(),
+                    isConnected: true, src: "", complete: false, naturalWidth: 0, naturalHeight: 0, width: 0, height: 0,
+                    parentElement: null,
+                    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+                    setAttribute: (k, v) => a.set(k, String(v)),
+                    getAttribute: (k) => (k === "src" ? (e.src || null) : (a.get(k) ?? null)),
+                    hasAttribute: (k) => (k === "src" ? Boolean(e.src) : a.has(k)),
+                    removeAttribute: (k) => { a.delete(k); if (k === "src") e.src = ""; },
+                    appendChild(c) { if (c) { c.parentElement = e; ch.push(c); } return c; },
+                    prepend(c) { if (c) { c.parentElement = e; ch.unshift(c); } },
+                    append(...ns) { ns.forEach((c) => e.appendChild(c)); },
+                    remove() {},
+                    addEventListener(ev, fn) { if (tag === "img") { if (!imgEvs61.has(ev)) imgEvs61.set(ev, []); imgEvs61.get(ev).push(fn); } },
+                    removeEventListener() {}, matches: () => false, closest: () => null, contains: () => false,
+                    querySelector(s) {
+                        for (const c of ch) {
+                            if (s.startsWith("#") && c.id === s.slice(1)) return c;
+                            if (s.startsWith(".") && String(c.className || "").includes(s.slice(1))) return c;
+                            const f = c.querySelector(s);
+                            if (f) return f;
+                        }
+                        return null;
+                    },
+                    querySelectorAll: () => [],
+                    getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+                    getContext: () => ({
+                        filter: "", setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, arc() {}, fill() {}, stroke() {}, fillRect() {}, drawImage() {},
+                        createRadialGradient: () => ({ addColorStop() {} }), createLinearGradient: () => ({ addColorStop() {} }),
+                        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData() {}, getImageData: () => ({ data: new Uint8ClampedArray(64) }),
+                    }),
+                    toBlob(cb) { cb({ size: 2048, type: "image/jpeg" }); },
+                };
+                return e;
+            };
+            const html61 = mkE61("html"), head61 = mkE61("head"), body61 = mkE61("body");
+            html61.appendChild(head61); html61.appendChild(body61);
+            const doc61 = {
+                documentElement: html61, head: head61, body: body61, hidden: false, visibilityState: "visible",
+                createElement: (t) => mkE61(t),
+                getElementById: (id) => body61.querySelector("#" + id) || head61.querySelector("#" + id),
+                querySelector: (s) => body61.querySelector(s),
+                querySelectorAll: () => [],
+                addEventListener(ev, fn) { if (!docEvs61.has(ev)) docEvs61.set(ev, []); docEvs61.get(ev).push(fn); },
+                removeEventListener() {},
+            };
+            const CE61 = class { constructor(t, o) { this.type = t; this.detail = o?.detail; } };
+            const win61 = {
+                document: doc61, innerWidth: 1920, innerHeight: 1080, devicePixelRatio: 1, CustomEvent: CE61,
+                matchMedia: () => ({ matches: false, addEventListener() {} }),
+                addEventListener(ev, fn) { if (!winEvs61.has(ev)) winEvs61.set(ev, []); winEvs61.get(ev).push(fn); },
+                removeEventListener() {},
+                dispatchEvent(ev) { for (const fn of (winEvs61.get(ev.type) || []).slice()) fn(ev); },
+                requestAnimationFrame(fn) { fn(Date.now()); return 1; },
+                cancelAnimationFrame() {},
+                URL: { createObjectURL: () => { bakedSwapBlob = "blob:atomic-61"; return bakedSwapBlob; }, revokeObjectURL() {} },
+            };
+            win61.window = win61;
+            const MockImage61 = class {
+                constructor() { this.src = ""; this.decoding = ""; }
+                decode() { return new Promise((r) => { pendingDecodeResolve = r; }); }
+            };
+            const sb61 = {
+                window: win61, self: win61, document: doc61, console, __AgyContrast: contrast,
+                Image: MockImage61, URL: win61.URL, CustomEvent: CE61, Date, performance: { now: () => Date.now() },
+                localStorage: { getItem: () => null, setItem() {} },
+                requestAnimationFrame: win61.requestAnimationFrame, cancelAnimationFrame() {},
+                setTimeout: (fn, ms) => { const it = { id: bakeTimers61.length + 1, fn, ms: Number(ms) || 0, cleared: false }; bakeTimers61.push(it); return it.id; },
+                clearTimeout: (id) => { for (const t of bakeTimers61) if (t.id === id) t.cleared = true; },
+                setInterval: () => 1, clearInterval() {},
+                fetch: async () => ({ ok: true, json: async () => ({ videos: [], fonts: [] }) }),
+                EventSource: class { addEventListener() {} close() {} },
+                MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+                ResizeObserver: class { observe() {} disconnect() {} },
+                __AGY_WP_BOOT__: {
+                    port: 12361, apiToken: "tok_61", baseTheme: wp.BASE_THEME,
+                    initialTabVisible: true, initialBgMode: "wallpaper", initialWallpaperEnabled: true,
+                    initialMedia: { id: "scene61", index: 0, kind: "image", src: "http://127.0.0.1:12361/stream/0?t=tok_61" },
+                    initialConfig: { bgMode: "wallpaper", wallpaperEnabled: true, videoSat: 1.4, videoContrast: 1.15, parallaxEnabled: true, parallaxStrength: 1.0, weatherMode: "snow" },
+                },
+                Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise, Float32Array, Uint8ClampedArray, Uint8Array, parseInt, parseFloat, isFinite, isNaN, encodeURIComponent,
+            };
+            sb61.globalThis = sb61;
+            const rtBundle61 = [
+                fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/browserHoleChrome.js"), "utf8"),
+                fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/surfaceTagger.js"), "utf8"),
+                rtSrc61,
+            ].join("\n");
+            vm.runInNewContext(`(() => {\n${rtBundle61}\n})();`, sb61, { filename: "videoAudit61.test.js" });
+
+            const img61 = doc61.getElementById("agy-wallpaper-layer").children.find((c) => c.tagName === "IMG");
+            img61.complete = true; img61.naturalWidth = 3840; img61.naturalHeight = 2160;
+            for (const fn of (imgEvs61.get("load") || []).slice()) fn();
+            const bTimer = bakeTimers61.find((t) => !t.cleared && t.ms === 120);
+            assert(bTimer, "Static image load must schedule bake timer");
+            bTimer.fn();
+            assert(typeof pendingDecodeResolve === "function", "Bake swap must pre-decode blob via Image.decode() before touching live sceneImg");
+            assert.strictEqual(img61.src, "http://127.0.0.1:12361/stream/0?t=tok_61", "sceneImg.src must remain raw URL until blob pre-decode finishes");
+            assert.notStrictEqual(img61.style.filter, "none", "sceneImg.style.filter must NOT clear to 'none' before pre-decode finishes (prevents 1-frame bright flash)");
+            pendingDecodeResolve();
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            assert.strictEqual(img61.src, "blob:atomic-61", "After pre-decode resolves, sceneImg.src must swap atomically");
+            assert.strictEqual(img61.style.filter, "none", "After pre-decode resolves, sceneImg.style.filter must clear atomically");
+
+            // 4) Zero parallax reset on visibilitychange + __agyPreSyncFrame instant alignment
+            await win61.__agyPreSyncFrame({ parallax: { nx: 0.6, ny: -0.4 }, videoEpochMs: 1700000000000, weatherEpochMs: 1700000000000 });
+            const poseBeforeHide = win61.__agyThemeApi.getFxRuntimeSnapshot();
+            assert(Math.abs(poseBeforeHide.parallaxX) > 10 && Math.abs(poseBeforeHide.parallaxY) > 5, "__agyPreSyncFrame must align parallax pose immediately before view becomes visible");
+            doc61.hidden = true; doc61.visibilityState = "hidden";
+            for (const fn of (docEvs61.get("visibilitychange") || []).slice()) fn();
+            const poseAfterHide = win61.__agyThemeApi.getFxRuntimeSnapshot();
+            assert.strictEqual(poseAfterHide.parallaxX, poseBeforeHide.parallaxX, "visibilitychange(hidden) must preserve parallaxX without snapping to 0");
+            assert.strictEqual(poseAfterHide.parallaxY, poseBeforeHide.parallaxY, "visibilitychange(hidden) must preserve parallaxY without snapping to 0");
+        }
+
+        // [62/62] Recording #3 frame-by-frame regressions: zero occluder re-parent black flash, outgoing parallax handoff,
+        // zero telemetry/onboarding flash, snow-over-black guard, 60fps smooth sidebar wheel + rAF privacySpoiler & compositor-only UI animations
+        {
+            console.log("[62/62] Testing Recording #3 fixes (zero occluder re-parent, outgoing parallax handoff, zero telemetry flash, snow guard, 60fps smooth wheel & compositor animations)...");
+            const tmSrc62 = fs.readFileSync(path.join(ROOT, "customization/agy/services/tabManager.js"), "utf8");
+            const rtSrc62 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8");
+            const pickerSrc62 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/picker.js"), "utf8");
+            const ctxSrc62 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/contextAndSidebar.js"), "utf8");
+            const privSrc62 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/privacySpoiler.js"), "utf8");
+            const i18nSrc62 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/i18nEngine.js"), "utf8");
+            const wpLayerCss62 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/wallpaperLayer.css"), "utf8");
+            const ideCss62 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/ideSurfaces.css"), "utf8");
+            const modalsCss62 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/modalsAndPopovers.css"), "utf8");
+            const shellCss62 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/shell.css"), "utf8");
+            const settingsCss62 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/settingsModal.css"), "utf8");
+
+            // 1) Zero occluder re-parenting in mountViewOccludedBehindCurrent & zero re-parent swap in raiseViewAboveContent
+            const mountMatch62 = tmSrc62.match(/function mountViewOccludedBehindCurrent[\s\S]*?\n\}/);
+            assert(mountMatch62, "mountViewOccludedBehindCurrent must exist in tabManager.js");
+            assert(!mountMatch62[0].includes("addChildView(occluderView)"), "mountViewOccludedBehindCurrent must NEVER call addChildView(occluderView) (causes 67-150ms DWM black flash)");
+            assert(tmSrc62.includes("captureOutgoingParallaxNorm"), "tabManager.js must capture exact rendered parallax norm from outgoing view before switching");
+            assert(rtSrc62.includes("window.__agyGetParallaxNorm"), "themeRuntime.js must expose window.__agyGetParallaxNorm() for exact outgoing parallax handoff");
+            assert(pickerSrc62.includes("window.__agyGetParallaxNorm"), "picker.js must expose window.__agyGetParallaxNorm() for exact outgoing parallax handoff");
+
+            // 2) Zero telemetry/onboarding modal flash (CSS + background tab auto-dismiss + pre-boot flag)
+            assert(modalsCss62.includes('html[data-agy-onboarding-accepted="1"]') && modalsCss62.includes('post-onboarding-terms-body'), "modalsAndPopovers.css must suppress accepted onboarding modal with 0 frames painted");
+            assert(ctxSrc62.includes("window.__agyDismissOnboardingIfNeeded = handleRepeatedOnboardingModal"), "contextAndSidebar.js must expose __agyDismissOnboardingIfNeeded for pre-sync dismissal");
+            assert(ctxSrc62.includes("syncOnboardingAcceptedFlag"), "contextAndSidebar.js must sync data-agy-onboarding-accepted flag at boot and on acceptance");
+
+            // 3) Pending-boot luminance veil + snow-over-black guard when wallpaper media is configured
+            assert(wpLayerCss62.includes('html[data-agy-boot="pending"] #agy-wallpaper-layer::after'), "wallpaperLayer.css must apply base-surface veil during pending boot to match final luminance");
+            assert(rtSrc62.includes("const expectsWallpaperMedia = Boolean("), "drawWeatherFrame must guard against snow/rain over black when wallpaper media is configured but undecoded");
+
+            // 4) Native scrolling (zero custom wheel hijacking) + rAF privacySpoiler + i18nEngine row fast-skip
+            assert(!rtSrc62.includes("attachSmoothSidebarWheel"), "themeRuntime.js must NOT attach custom wheel scroll hijacking");
+            assert(privSrc62.includes("textMightHaveSensitiveInfoFast") && privSrc62.includes("queueDeferredPrivacyNode"), "privacySpoiler.js must fast-check & rAF-defer conversation-list-sidebar mutations");
+            assert(i18nSrc62.includes('conversation-row-sidebar'), "i18nEngine.js isFastIgnoredMutationTarget must fast-skip conversation-row-sidebar user titles");
+            assert(ideCss62.includes('[aria-label="Sidebar"] [data-testid="conversation-list-sidebar"]'), "ideSurfaces.css must promote conversation-list-sidebar with translateZ(0) & overscroll-behavior: contain");
+
+            // 5) All new per-element UI @keyframes must animate STRICTLY opacity & transform (2-CU iGPU compositor-only) & respect reduceMotion
+            const allAnimCss62 = [ideCss62, modalsCss62, shellCss62, settingsCss62].join("\n");
+            const newKfNames62 = [
+                "agyUiDropIn", "agyUiSlideSoft", "agyUiRiseSoft", "agyUiCardPop", "agyUiMicroPop", "agyUiTabSettle",
+                "agyPopoverEnter", "agyDialogEnter", "agyShellSoftSettle", "agyShellToastIn",
+                "agyModalBackdropIn", "agyModalPanelIn", "agyModalPaneIn",
+            ];
+            for (const kfName of newKfNames62) {
+                const m = allAnimCss62.match(new RegExp(`@keyframes\\s+${kfName}\\s*\\{([\\s\\S]*?\\})\\s*\\}`));
+                assert(m, `Expected compositor-only @keyframes ${kfName} to be defined`);
+                for (const forbidden of ["backdrop-filter", "width", "height", "box-shadow", "filter"]) {
+                    assert(
+                        !new RegExp("\\b" + forbidden + "\\s*:", "i").test(m[1]),
+                        `@keyframes ${kfName} must NEVER animate ${forbidden} (2-CU iGPU compositor-only invariant)`
+                    );
+                }
+            }
+            assert(ideCss62.includes('html[data-agy-tab-enter="1"][data-agy-boot="ready"]:not([data-agy-reduce-motion="1"])'), "ideSurfaces.css must apply calm compositor-only tab-enter micro-settle");
+            assert(modalsCss62.includes('html[data-agy-reduce-motion="1"]') && modalsCss62.includes('@media (prefers-reduced-motion: reduce)'), "modalsAndPopovers.css animations must respect reduceMotion");
+            assert(settingsCss62.includes('@media (prefers-reduced-motion: reduce)'), "settingsModal.css animations must respect OS prefers-reduced-motion");
+        }
+
+        // [63/63] Recording #4 regressions: zero bokeh/snow over undecoded black, initialParallax seeding,
+        // agyBootVeil spinner hold & fadeout crossfade, 60fps smooth wheel zero-reflow + agyScrolling lock,
+        // and auth-screen card tagging & contrast
+        {
+            console.log("[63/63] Testing Recording #4 regressions (snow/bokeh paint gate, initialParallax, boot veil fade, zero-reflow smooth scroll & auth card tagging)...");
+            const rtSrc63 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8");
+            const pickerSrc63 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/picker.js"), "utf8");
+            const wpLayerCss63 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/wallpaperLayer.css"), "utf8");
+            const ideCss63 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/ideSurfaces.css"), "utf8");
+            const shellCss63 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/shell.css"), "utf8");
+            const settingsCss63 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/settingsModal.css"), "utf8");
+
+            // Setup VM DOM for themeRuntime.js + surfaceTagger.js
+            let pendingDecodeResolve63 = null;
+            let arcDraws63 = 0;
+            let scrollerHeightReads63 = 0;
+            let scrollerClientReads63 = 0;
+            const timers63 = [];
+            const rafQueue63 = [];
+            const winEvs63 = new Map();
+            const docEvs63 = new Map();
+            const imgEvs63 = new Map();
+            const moCallbacks63 = [];
+
+            const mkS63 = () => {
+                const p = new Map();
+                return {
+                    display: "", opacity: "", filter: "", transform: "", willChange: "", objectFit: "", colorScheme: "", width: "", height: "", left: "", top: "",
+                    setProperty: (k, v) => p.set(k, String(v)),
+                    getPropertyValue: (k) => p.get(k) || "",
+                    removeProperty: (k) => p.delete(k),
+                };
+            };
+            const matchSimpleSel63 = (el, part) => {
+                const p = part.trim();
+                if (!p) return false;
+                if (p === "*") return true;
+                let rest = p;
+                const attrMatches = [];
+                rest = rest.replace(/\[([^\]=]+)(?:="([^"]*)")?\]/g, (_, k, v) => { attrMatches.push([k.trim(), v]); return ""; });
+                const tagPart = rest.trim().toUpperCase();
+                if (tagPart && el.tagName !== tagPart) return false;
+                for (const [k, v] of attrMatches) {
+                    const got = el.getAttribute(k);
+                    if (v === undefined ? !el.hasAttribute(k) : got !== v) return false;
+                }
+                return true;
+            };
+            const mkE63 = (tag, id = "", attrsObj = {}, textVal = "") => {
+                const ch = [];
+                const a = new Map();
+                const e = {
+                    nodeType: 1, tagName: String(tag).toUpperCase(), id, className: "", dataset: {}, children: ch, childNodes: ch, style: mkS63(),
+                    isConnected: true, src: "", complete: false, naturalWidth: 0, naturalHeight: 0, width: 0, height: 0,
+                    parentElement: null, scrollTop: 0,
+                    _text: textVal,
+                    get textContent() {
+                        if (this._text) return this._text;
+                        return ch.map((c) => c.textContent || "").join(" ");
+                    },
+                    set textContent(v) { this._text = String(v ?? ""); },
+                    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+                    setAttribute(k, v) {
+                        a.set(k, String(v));
+                        if (k.startsWith("data-")) {
+                            const camel = k.slice(5).replace(/-([a-z])/g, (_, ch2) => ch2.toUpperCase());
+                            e.dataset[camel] = String(v);
+                        }
+                    },
+                    getAttribute(k) {
+                        if (k === "src") return e.src || null;
+                        if (k.startsWith("data-")) {
+                            const camel = k.slice(5).replace(/-([a-z])/g, (_, ch2) => ch2.toUpperCase());
+                            if (camel in e.dataset) return String(e.dataset[camel]);
+                        }
+                        return a.has(k) ? a.get(k) : null;
+                    },
+                    hasAttribute(k) { return k === "src" ? Boolean(e.src) : (a.has(k) || (k.startsWith("data-") && (k.slice(5).replace(/-([a-z])/g, (_, c2) => c2.toUpperCase()) in e.dataset))); },
+                    removeAttribute(k) {
+                        a.delete(k);
+                        if (k === "src") e.src = "";
+                        if (k.startsWith("data-")) {
+                            const camel = k.slice(5).replace(/-([a-z])/g, (_, ch2) => ch2.toUpperCase());
+                            delete e.dataset[camel];
+                        }
+                    },
+                    appendChild(c) { if (c) { c.parentElement = e; ch.push(c); } return c; },
+                    prepend(c) { if (c) { c.parentElement = e; ch.unshift(c); } },
+                    append(...ns) { ns.forEach((c) => e.appendChild(c)); },
+                    remove() {},
+                    addEventListener(ev, fn) { if (tag === "img") { if (!imgEvs63.has(ev)) imgEvs63.set(ev, []); imgEvs63.get(ev).push(fn); } },
+                    removeEventListener() {},
+                    matches(sel) {
+                        return String(sel || "").split(",").some((s) => {
+                            const trimmed = s.trim();
+                            if (!trimmed || trimmed.includes(" ") || trimmed.includes(">")) return false;
+                            return matchSimpleSel63(e, trimmed);
+                        });
+                    },
+                    closest(sel) {
+                        for (let cur = e; cur && cur.nodeType === 1; cur = cur.parentElement) {
+                            if (cur.matches(sel)) return cur;
+                        }
+                        return null;
+                    },
+                    contains(node) {
+                        for (let cur = node; cur; cur = cur.parentElement) if (cur === e) return true;
+                        return false;
+                    },
+                    querySelector(s) { return e.querySelectorAll(s)[0] || null; },
+                    querySelectorAll(s) {
+                        const out = [];
+                        const parts = String(s || "").split(",").map((x) => x.trim()).filter(Boolean);
+                        const walk = (n) => {
+                            for (const c of n.children) {
+                                if (parts.some((p) => {
+                                    if (p === "#root button" || p === "#app button") return c.tagName === "BUTTON" && c.closest("#root, #app");
+                                    if (p === "#root input" || p === "#app input") return c.tagName === "INPUT" && c.closest("#root, #app");
+                                    if (p.startsWith("#")) return c.id === p.slice(1);
+                                    if (p.includes(" ") || p.includes(">")) return false;
+                                    return matchSimpleSel63(c, p);
+                                })) {
+                                    out.push(c);
+                                }
+                                walk(c);
+                            }
+                        };
+                        walk(e);
+                        return out;
+                    },
+                    getBoundingClientRect: () => ({ left: 0, top: 0, right: 1920, bottom: 1080, width: 1920, height: 1080 }),
+                    getContext: () => ({
+                        filter: "", setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+                        arc() { arcDraws63++; },
+                        fill() {}, stroke() {}, fillRect() {}, drawImage() {},
+                        createRadialGradient: () => ({ addColorStop() {} }), createLinearGradient: () => ({ addColorStop() {} }),
+                        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData() {},
+                        getImageData: () => ({ data: new Uint8ClampedArray(64) }),
+                    }),
+                    toBlob(cb) { cb({ size: 2048, type: "image/jpeg" }); },
+                    decode() { return new Promise((r) => { pendingDecodeResolve63 = r; }); },
+                };
+                for (const [k, v] of Object.entries(attrsObj || {})) e.setAttribute(k, v);
+                return e;
+            };
+
+            const html63 = mkE63("html");
+            const head63 = mkE63("head");
+            const body63 = mkE63("body");
+            const root63 = mkE63("div", "root");
+            const sidebar63 = mkE63("div", "", { "aria-label": "Sidebar" });
+            const chatScroller63 = mkE63("div", "", { "data-testid": "conversation-list-sidebar" });
+            Object.defineProperty(chatScroller63, "scrollHeight", { get: () => { scrollerHeightReads63++; return 2000; } });
+            Object.defineProperty(chatScroller63, "clientHeight", { get: () => { scrollerClientReads63++; return 500; } });
+            const chatRow63 = mkE63("div", "", { "data-testid": "conversation-row-sidebar" }, "My chat");
+            chatScroller63.appendChild(chatRow63);
+            sidebar63.appendChild(chatScroller63);
+            const mainBody63 = mkE63("div", "", { "data-main-content-body": "true" });
+            const mainInnerScroll63 = mkE63("div");
+            Object.defineProperty(mainInnerScroll63, "scrollHeight", { get: () => 1800 });
+            Object.defineProperty(mainInnerScroll63, "clientHeight", { get: () => 600 });
+            mainBody63.appendChild(mainInnerScroll63);
+            // Keep root63 empty at boot until section (d) so section (c) verifies the 1600ms bare-spinner veil flow
+            html63.appendChild(head63);
+            html63.appendChild(body63);
+            body63.appendChild(root63);
+            const stepRafFrame63 = (ts) => {
+                const batch = rafQueue63.splice(0, rafQueue63.length);
+                for (const fn of batch) fn(ts);
+            };
+
+            let docQsaCalls63 = 0;
+            const doc63 = {
+                documentElement: html63, head: head63, body: body63, hidden: false, visibilityState: "visible",
+                createElement: (t) => mkE63(t),
+                getElementById: (id) => (id === "root" ? root63 : (body63.querySelector("#" + id) || head63.querySelector("#" + id))),
+                querySelector: (s) => {
+                    if (s === '#root button, #root input, #app button, #app input') return root63.querySelectorAll("button, input")[0] || null;
+                    return body63.querySelector(s);
+                },
+                querySelectorAll: (s) => { docQsaCalls63++; return body63.querySelectorAll(s); },
+                addEventListener(ev, fn) { if (!docEvs63.has(ev)) docEvs63.set(ev, []); docEvs63.get(ev).push(fn); },
+                removeEventListener() {},
+            };
+            const CE63 = class { constructor(t, o) { this.type = t; this.detail = o?.detail; } };
+            const win63 = {
+                document: doc63, innerWidth: 1920, innerHeight: 1080, devicePixelRatio: 1, CustomEvent: CE63,
+                matchMedia: () => ({ matches: false, addEventListener() {} }),
+                getComputedStyle: (el) => ({
+                    overflowY: el === mainInnerScroll63 ? "auto" : "visible",
+                    backgroundColor: "rgba(0,0,0,0)", opacity: "1", filter: "none", backdropFilter: "none",
+                    clipPath: "none", maskImage: "none", mixBlendMode: "normal", isolation: "auto", contain: "none", willChange: "auto",
+                    borderTopWidth: "0px", borderLeftWidth: "0px", position: "static",
+                    getPropertyValue: () => "",
+                }),
+                addEventListener(ev, fn) { if (!winEvs63.has(ev)) winEvs63.set(ev, []); winEvs63.get(ev).push(fn); },
+                removeEventListener() {},
+                dispatchEvent(ev) { for (const fn of (winEvs63.get(ev.type) || []).slice()) fn(ev); },
+                requestAnimationFrame(fn) { rafQueue63.push(fn); return rafQueue63.length; },
+                cancelAnimationFrame() {},
+                URL: { createObjectURL: () => "blob:baked-63", revokeObjectURL() {} },
+            };
+            win63.window = win63;
+            const sb63 = {
+                window: win63, self: win63, document: doc63, console, __AgyContrast: contrast,
+                getComputedStyle: win63.getComputedStyle,
+                Image: class { constructor() { this.src = ""; } decode() { return Promise.resolve(); } },
+                URL: win63.URL, CustomEvent: CE63, Date, performance: { now: () => 1000 },
+                localStorage: { getItem: () => null, setItem() {} },
+                requestAnimationFrame: win63.requestAnimationFrame, cancelAnimationFrame: win63.cancelAnimationFrame,
+                setTimeout: (fn, ms) => { const it = { id: timers63.length + 1, fn, ms: Number(ms) || 0, cleared: false }; timers63.push(it); return it.id; },
+                clearTimeout: (id) => { for (const t of timers63) if (t.id === id) t.cleared = true; },
+                setInterval: () => 1, clearInterval() {},
+                fetch: async () => ({ ok: true, json: async () => ({ videos: [], fonts: [] }) }),
+                EventSource: class { addEventListener() {} close() {} },
+                MutationObserver: class { constructor(cb) { this._cb = cb; moCallbacks63.push(cb); } observe() {} disconnect() {} takeRecords() { return []; } },
+                ResizeObserver: class { observe() {} disconnect() {} },
+                __AGY_WP_BOOT__: {
+                    port: 12363, apiToken: "tok_63", baseTheme: wp.BASE_THEME,
+                    initialTabVisible: true, initialBgMode: "wallpaper", initialWallpaperEnabled: true,
+                    initialParallax: { nx: 0.4, ny: -0.3 },
+                    initialMedia: { id: "scene63", index: 0, kind: "image", src: "http://127.0.0.1:12363/stream/0?t=tok_63" },
+                    initialConfig: { bgMode: "wallpaper", wallpaperEnabled: true, parallaxEnabled: true, parallaxStrength: 1.0, weatherMode: "snow" },
+                },
+                Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise, Float32Array, Uint8ClampedArray, Uint8Array, parseInt, parseFloat, isFinite, isNaN, encodeURIComponent,
+            };
+            sb63.globalThis = sb63;
+            const bundle63 = [
+                fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/browserHoleChrome.js"), "utf8"),
+                fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/surfaceTagger.js"), "utf8"),
+                rtSrc63,
+            ].join("\n");
+            vm.runInNewContext(`(() => {\n${bundle63}\n})();`, sb63, { filename: "videoAudit63.test.js" });
+
+            // (a) Zero bokeh/snow over undecoded black wallpaper frame:
+            // Even if sceneImg.complete becomes true, BEFORE sceneImg.decode() resolves neither depth particles nor snow draw!
+            const img63 = doc63.getElementById("agy-wallpaper-layer").children.find((c) => c.tagName === "IMG");
+            assert(img63, "sceneImg element must exist");
+            arcDraws63 = 0;
+            // Step single VSync frames before image decodes
+            stepRafFrame63(1016);
+            assert.strictEqual(arcDraws63, 0, "Zero snow/bokeh particles must draw while initial wallpaper image has not decoded yet");
+            img63.complete = true; img63.naturalWidth = 1920; img63.naturalHeight = 1080;
+            for (const fn of (imgEvs63.get("load") || []).slice()) fn();
+            // Still pending decode() promise -> 0 draws!
+            arcDraws63 = 0;
+            stepRafFrame63(1032);
+            assert.strictEqual(arcDraws63, 0, "sceneImg.complete=true before sceneImg.decode() finishes must still block all particle/weather draws");
+            // Now resolve decode() -> particle + snow draws resume
+            assert(typeof pendingDecodeResolve63 === "function", "sceneImg load must await decode() before marking sceneImgDecodedSrc ready");
+            pendingDecodeResolve63();
+            pendingDecodeResolve63 = null;
+            for (let i = 0; i < 6; i++) await Promise.resolve();
+            stepRafFrame63(1064);
+            stepRafFrame63(1096);
+            assert(arcDraws63 > 0, "Once sceneImg.decode() resolves, depth particles and snow must resume drawing");
+
+            // (b) Initial parallax parity from __AGY_WP_BOOT__.initialParallax & __agyWaitFirstMediaFrame handoff
+            const snapBoot63 = win63.__agyThemeApi.getFxRuntimeSnapshot();
+            assert(Math.abs(snapBoot63.parallaxX) > 1 && Math.abs(snapBoot63.parallaxY) > 1, `initialParallax {0.4, -0.3} must apply parallax pose from frame 0 (got x=${snapBoot63.parallaxX}, y=${snapBoot63.parallaxY})`);
+            pendingDecodeResolve63 = null;
+            const waitFramePromise63 = win63.__agyWaitFirstMediaFrame(1200, { parallax: { nx: -0.6, ny: 0.5 } });
+            for (let pump = 0; pump < 6; pump++) {
+                if (typeof pendingDecodeResolve63 === "function") {
+                    const resolveDec = pendingDecodeResolve63;
+                    pendingDecodeResolve63 = null;
+                    resolveDec();
+                }
+                for (let m = 0; m < 4; m++) await Promise.resolve();
+                stepRafFrame63(1120 + pump * 16.67);
+            }
+            await waitFramePromise63;
+            const snapHandoff63 = win63.__agyThemeApi.getFxRuntimeSnapshot();
+            assert(snapHandoff63.parallaxX > 0 && snapBoot63.parallaxX < 0, "__agyWaitFirstMediaFrame({ parallax }) must immediately update parallax pose without waiting for pointermove");
+
+            // (c) Boot gate 1600ms timeout + host agy-reveal arms data-agy-boot-veil="1" on bare spinner -> smoothly transitions "1" -> "fading" -> removed when auth/IDE DOM mounts
+            const gateTimers1600 = timers63.filter((t) => !t.cleared && t.ms === 1600);
+            assert(gateTimers1600.length >= 1, "BOOT_GATE_TIMEOUT_MS must schedule 1600ms boot failsafe");
+            for (const gt of gateTimers1600) gt.fn();
+            win63.dispatchEvent(new CE63("agy-reveal", { detail: { reason: "tab-show" } }));
+            stepRafFrame63(1220);
+            stepRafFrame63(1240);
+            assert.strictEqual(html63.dataset.agyBootVeil, "1", "1600ms timeout + agy-reveal while only bare spinner is present (no interactive auth/IDE DOM) must arm data-agy-boot-veil='1'");
+            const loginBtn63 = mkE63("button", "", {}, "Continue with Google");
+            root63.appendChild(loginBtn63);
+            for (const cb of moCallbacks63.slice()) {
+                try { cb([{ type: "childList", target: root63, addedNodes: [loginBtn63] }]); } catch {}
+            }
+            assert.strictEqual(html63.dataset.agyBootVeil, "fading", "Mounting auth/IDE interactive DOM must transition agyBootVeil '1' -> 'fading'");
+            const veilFadeTimer = timers63.find((t) => !t.cleared && t.ms === 290);
+            assert(veilFadeTimer, "Releasing boot spinner veil must schedule 290ms fade-out cleanup timer");
+            veilFadeTimer.fn();
+            assert.strictEqual(html63.dataset.agyBootVeil, undefined, "After 290ms fade-out, data-agy-boot-veil must clear cleanly");
+
+            // (d) Native wheel scroll preserved everywhere (Sidebar + main chat body + Picker .page): zero wheel preventDefault or scrollTop hijacking
+            root63.appendChild(sidebar63);
+            root63.appendChild(mainBody63);
+            let prevented63 = false;
+            win63.dispatchEvent({
+                type: "wheel",
+                deltaX: 0,
+                deltaY: 120,
+                deltaMode: 0,
+                target: chatRow63,
+                defaultPrevented: false,
+                preventDefault() { prevented63 = true; },
+            });
+            assert.strictEqual(prevented63, false, "Wheel over sidebar chat list must remain native without preventDefault()");
+            assert.strictEqual(html63.dataset.agyScrolling, undefined, "Native wheel must not force data-agy-scrolling");
+            assert.strictEqual(chatScroller63.scrollTop, 0, "Native wheel must not be overridden via manual scrollTop");
+            let mainPrev63 = false;
+            win63.dispatchEvent({
+                type: "wheel", deltaX: 0, deltaY: 100, deltaMode: 0,
+                target: mainInnerScroll63, defaultPrevented: false, preventDefault() { mainPrev63 = true; },
+            });
+            assert.strictEqual(mainPrev63, false, "Wheel over [data-main-content-body] must remain native without preventDefault()");
+            assert.strictEqual(mainInnerScroll63.scrollTop, 0, "Main chat scroller scrollTop must remain untouched by custom wheel handlers");
+            assert(!pickerSrc63.includes("pickerSmoothScrollRaf") && !pickerSrc63.includes("stopPickerSmoothWheel"), "picker.js must NOT hijack wheel scrolling on .page");
+
+            // (e) Login card tagging in surfaceTagger + CSS polish/compositor checks
+            sidebar63.removeAttribute("aria-label"); // simulate pure login screen without IDE Sidebar
+            const authOuter63 = mkE63("div", "auth-outer");
+            const authCard63 = mkE63("div", "auth-card");
+            const bizBtn63 = mkE63("button", "", {}, "Use Business Account");
+            authCard63.appendChild(loginBtn63);
+            authCard63.appendChild(bizBtn63);
+            authOuter63.appendChild(authCard63);
+            root63.appendChild(authOuter63);
+            win63.__agyThemeApi.syncPanelSurfaces(doc63);
+            assert.strictEqual(authCard63.getAttribute("data-agy-auth-card"), "1", "surfaceTagger must tag login card with data-agy-auth-card='1'");
+            assert.strictEqual(authOuter63.getAttribute("data-agy-auth-screen"), "1", "surfaceTagger must tag login screen container with data-agy-auth-screen='1'");
+            docQsaCalls63 = 0;
+            win63.__agyThemeApi.syncPanelSurfaces(doc63, [authCard63]);
+            assert.strictEqual(docQsaCalls63, 0, "Scoped syncPanelSurfaces must still perform zero full-document querySelectorAll scans");
+
+            assert(wpLayerCss63.includes("agyBootVeilFadeOut") && wpLayerCss63.includes("data-agy-boot-veil"), "wallpaperLayer.css must crossfade boot veil smoothly across pending->revealing->ready");
+            assert(ideCss63.includes('data-agy-scrolling="1"') && ideCss63.includes("contain: layout style"), "ideSurfaces.css must isolate chat rows and pause hover churn during agyScrolling");
+            assert(ideCss63.includes('[data-agy-auth-card="1"]') && ideCss63.includes('[data-agy-auth-screen="1"]'), "ideSurfaces.css must style login cards for readable contrast over wallpapers");
+            const shellModalMatch63 = shellCss63.match(/@keyframes\s+agyShellModalIn\s*\{([\s\S]*?\})\s*\}/);
+            assert(shellModalMatch63 && !/\b(width|height|filter|backdrop-filter|box-shadow)\s*:/i.test(shellModalMatch63[1]), "shell.css agyShellModalIn must animate strictly transform + opacity");
+            assert(settingsCss63.includes("agyModalPaneIn") && settingsCss63.includes(".cselect-menu.open") && settingsCss63.includes('prefers-reduced-motion: reduce'), "settingsModal.css must define compositor dropdown/pane animations with reduced-motion fallback");
+        }
+
+        // [64/64] Desktop recording audit: backdrop-filter defaults & Backdrop Root cleanup, Splash/Tab/Picker parallax parity & lerp, stable Weather seed
+        {
+            console.log("[64/64] Testing blur defaults, Backdrop Root elimination, Splash/Picker parallax lerp parity & stable Weather seed...");
+            const wpMod64 = require(path.join(ROOT, "customization/agy/plugins/wallpaperPlugin.js"));
+            const shellMod64 = require(path.join(ROOT, "customization/agy/shell/shellRenderer.js"));
+            const contrast64 = require(path.join(ROOT, "customization/agy/core/colorContrast.js"));
+            const settingsCss64 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/settingsModal.css"), "utf8");
+            const modalsCss64 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/modalsAndPopovers.css"), "utf8");
+            const ideCss64 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/ideSurfaces.css"), "utf8");
+            const shellCss64 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/shell.css"), "utf8");
+            const sharedSrc64 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/sharedTheme.js"), "utf8");
+            const pickerSrc64 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/picker.js"), "utf8");
+
+            // 1) reduceBackdropBlur defaults to false across client, sharedTheme & plugin boot
+            const injected64 = wpMod64.buildInjectedJs("default", wpMod64.BASE_THEME, 12345, "tok64");
+            assert(injected64.includes("reduceBackdropBlur: false"), "themeRuntime FACTORY_DEFAULTS must default reduceBackdropBlur to false");
+            assert(sharedSrc64.includes("reduceBackdropBlur: false"), "sharedTheme THEME_DEFAULTS must default reduceBackdropBlur to false");
+            assert(!/\.cselect-menu[^{]*\{[^}]*isolation\s*:\s*isolate/.test(settingsCss64), "settingsModal.css must not isolate .cselect-menu dropdowns (kills child/backdrop blur)");
+            for (const ruleRe of [
+                /\.modal-backdrop\.open\s*\{[^}]*animation\s*:[^}]*\bboth\b/,
+                /\.modal-backdrop\.open\s+\.panel\s*\{[^}]*animation\s*:[^}]*\bboth\b/,
+                /\.cselect-menu\.open\s*\{[^}]*animation\s*:[^}]*\bboth\b/,
+            ]) {
+                assert(!ruleRe.test(settingsCss64), `settingsModal.css must not lock persistent animation fill-mode: both on blur containers (${ruleRe})`);
+            }
+            assert(!modalsCss64.includes("agyPopoverEnter 150ms") && !modalsCss64.includes("agyDialogEnter 180ms"), "modalsAndPopovers.css must keep Backdrop Root animation-fill-mode rules removed on radix/slot dialogs & popovers");
+            assert(!/:is\(#root,\s*#app\)[^{]*animation\s*:\s*agyUiTabSettle/.test(ideCss64), "ideSurfaces.css must not apply agyUiTabSettle to #root/#app (protects titlebar & creates Backdrop Root)");
+            const dropInBlock64 = ideCss64.match(/@keyframes\s+agyUiDropIn\s*\{([\s\S]*?\})\s*\}/);
+            assert(dropInBlock64 && !dropInBlock64[1].includes("translate3d") && dropInBlock64[1].includes("transform: none"), "agyUiDropIn must avoid vertical titlebar translate3d drop");
+            for (const shellRuleRe of [
+                /^\s*\.bar\s*\{[^}]*animation\s*:[^}]*\bboth\b/m,
+                /\.iso-modal-card\s*\{[^}]*animation\s*:[^}]*\bboth\b/,
+                /\.shell-cselect-menu\s*\{[^}]*animation\s*:[^}]*\bboth\b/,
+                /\.page\s+\.header\s*\{[^}]*animation\s*:[^}]*\bboth\b/,
+            ]) {
+                assert(!shellRuleRe.test(shellCss64), `shell.css must not trap backdrop-filter with persistent animation-fill-mode: both (${shellRuleRe})`);
+            }
+
+            // 2) Non-1920x1040 viewport Splash <-> themeRuntime exact 4-decimal overscan scale parity
+            const splashVp = shellMod64.renderSplashHtml(45678, "stok64", {
+                viewportW: 1536,
+                viewportH: 824,
+                readAppearanceConfig: () => ({
+                    bgMode: "wallpaper", wallpaperEnabled: true, parallaxEnabled: true, parallaxStrength: 1.5, currentId: "img64", reduceMotion: false,
+                }),
+                scanWallpapers: () => [{ id: "img64", index: 0, kind: "image" }],
+            });
+            const splashScaleMatch = splashVp.match(/scale\(([0-9.]+)\)/);
+            assert(splashScaleMatch, "Splash with viewportW/viewportH must render overscan scale");
+            const expectedScaleNum = Math.max(1, 1 + Math.max(0.05, ((28 * 1.5 * Math.max(1, Math.min(1.45, 1536 / 1440))) * 2.45) / Math.min(1536, 824))).toFixed(4);
+            assert.strictEqual(splashScaleMatch[1], expectedScaleNum, `Splash scale (${splashScaleMatch[1]}) must match viewport formula (${expectedScaleNum})`);
+
+            // 3) Picker smooth exponential lerp on pointermove + 0px __agyPreSyncFrame handoff + sync rAF guard
+            const pListeners = new Map();
+            const pBgStyleProps = new Map();
+            const pBgEl = {
+                style: {
+                    setProperty(k, v) { pBgStyleProps.set(String(k), String(v)); },
+                    getPropertyValue(k) { return pBgStyleProps.get(String(k)) || ""; },
+                },
+            };
+            const pMkEl = (id = "", selMatch = "") => {
+                const s = new Map();
+                const el = {
+                    nodeType: 1, tagName: "DIV", id, dataset: {}, value: "", checked: false, innerHTML: "", textContent: "",
+                    className: "", style: { display: "", opacity: "", transform: "", filter: "", setProperty(k, v) { s.set(k, v); }, getPropertyValue(k) { return s.get(k) || ""; } },
+                    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+                    addEventListener() {}, removeEventListener() {}, setAttribute() {}, getAttribute: () => null, removeAttribute() {},
+                    appendChild() {}, remove() {},
+                    querySelector: () => null, querySelectorAll: () => [],
+                };
+                return el;
+            };
+            const pRafQueue = [];
+            let pRafSeq = 1;
+            let pPerfNow = 1000;
+            const pWin = {
+                innerWidth: 1920, innerHeight: 1040,
+                performance: { now: () => pPerfNow },
+                __AGY_SHELL_BOOT__: {
+                    port: 12345, token: "stok64", initialVisible: true,
+                    initialConfig: { bgMode: "wallpaper", wallpaperEnabled: true, parallaxEnabled: true, parallaxStrength: 1.0, reduceMotion: false, reduceBackdropBlur: false },
+                    initialParallax: { nx: 0, ny: 0 },
+                    initialVideos: [{ id: "img64", index: 0, kind: "image", title: "wall" }],
+                },
+                addEventListener(ev, fn) { if (!pListeners.has(ev)) pListeners.set(ev, []); pListeners.get(ev).push(fn); },
+                removeEventListener() {},
+                dispatchEvent() {},
+                matchMedia: () => ({ matches: true, addEventListener() {} }),
+                __AgyContrast: contrast64,
+            };
+            const pElCache = new Map();
+            const pDoc = {
+                hidden: false, visibilityState: "visible",
+                documentElement: pMkEl("html"),
+                body: pMkEl("body"),
+                createElement: (t) => pMkEl(t),
+                getElementById: (id) => {
+                    if (!pElCache.has(id)) pElCache.set(id, pMkEl(id));
+                    return pElCache.get(id);
+                },
+                querySelector: (sel) => (sel === ".bg-layer" ? pBgEl : null),
+                querySelectorAll: () => [],
+                addEventListener() {},
+            };
+            pWin.document = pDoc;
+            const pSb = {
+                window: pWin, document: pDoc, performance: pWin.performance, console,
+                Math, Date, Number, String, Boolean, Array, Object, Set, Map, RegExp, JSON, Promise, encodeURIComponent,
+                setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+                requestAnimationFrame: (fn) => { const id = pRafSeq++; pRafQueue.push({ id, fn, cancelled: false }); return id; },
+                cancelAnimationFrame: (id) => { for (const r of pRafQueue) if (r.id === id) r.cancelled = true; },
+                fetch: async () => ({ ok: false, json: async () => ({}) }),
+            };
+            pSb.globalThis = pSb;
+            vm.runInNewContext(sharedSrc64 + "\n" + pickerSrc64, pSb, { filename: "pickerSmooth64.test.js" });
+
+            pWin.__agyPreSyncFrame({ parallax: { nx: 0, ny: 0 } });
+            pRafQueue.length = 0;
+            for (const fn of (pListeners.get("pointermove") || [])) fn({ clientX: 1920, clientY: 520 }); // target nx=1.0 -> maxPx=-37.33px
+            assert(pRafQueue.some((r) => !r.cancelled), "Picker pointermove must schedule rAF lerp step");
+            const firstFrame = pRafQueue.filter((r) => !r.cancelled).pop();
+            pRafQueue.length = 0;
+            pPerfNow = 1016;
+            firstFrame.fn(pPerfNow);
+            const pxAfter1Frame = Math.abs(parseFloat(pBgStyleProps.get("--agy-parallax-x") || "0"));
+            assert(pxAfter1Frame > 1 && pxAfter1Frame < 18, `Picker parallax must smoothly ease on frame 1 (~7px) instead of instant snap (got ${pxAfter1Frame}px)`);
+            for (let s = 0; s < 35; s++) {
+                const next = pRafQueue.filter((r) => !r.cancelled).shift();
+                pRafQueue.length = 0;
+                if (!next) break;
+                pPerfNow += 16.67;
+                next.fn(pPerfNow);
+            }
+            const normConverged = pWin.__agyGetParallaxNorm();
+            assert(normConverged.nx > 0.96, `Picker smooth lerp must converge to target nx=1 (got ${normConverged.nx})`);
+            pWin.__agyPreSyncFrame({ parallax: { nx: -0.5, ny: 0.25 } });
+            const normHandoff = pWin.__agyGetParallaxNorm();
+            assert(Math.abs(normHandoff.nx - (-0.5)) < 0.01 && Math.abs(normHandoff.ny - 0.25) < 0.01, "Picker __agyPreSyncFrame must snap synchronously to handed-off pose");
+
+            // 4) themeRuntime stable weather particle seed across Sidebar mount/resize + initial weatherCanvas transform guard
+            let sidebarWidth64 = 0;
+            const winEvs64 = new Map();
+            const timers64 = [];
+            const rafQ64 = [];
+            let tid64 = 1;
+            let rafId64 = 1;
+            const mkEl64 = (tag, id = "") => {
+                const attrs = new Map();
+                const evs = new Map();
+                const ch = [];
+                const sProps = new Map();
+                const el = {
+                    nodeType: 1, tagName: String(tag || "DIV").toUpperCase(), id, className: "", dataset: {}, children: ch, parentElement: null, parentNode: null, isConnected: true,
+                    src: "", width: 0, height: 0, naturalWidth: 1920, naturalHeight: 1080, complete: true,
+                    style: {
+                        display: "", opacity: "", transform: "", filter: "", willChange: "", objectFit: "", colorScheme: "",
+                        setProperty(k, v) { sProps.set(String(k), String(v)); },
+                        getPropertyValue(k) { return sProps.get(String(k)) || ""; },
+                        removeProperty(k) { sProps.delete(String(k)); },
+                    },
+                    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+                    setAttribute(k, v) { attrs.set(k, String(v)); if (k === "id") el.id = String(v); if (k === "src") el.src = String(v); },
+                    getAttribute(k) { return k === "src" ? (el.src || null) : (attrs.has(k) ? attrs.get(k) : null); },
+                    hasAttribute(k) { return k === "src" ? Boolean(el.src) : attrs.has(k); },
+                    removeAttribute(k) { attrs.delete(k); if (k === "src") el.src = ""; },
+                    appendChild(c) { if (c) { c.parentElement = el; c.parentNode = el; ch.push(c); } return c; },
+                    prepend(c) { if (c) { c.parentElement = el; c.parentNode = el; ch.unshift(c); } },
+                    append(...ns) { ns.forEach((c) => el.appendChild(c)); },
+                    addEventListener(ev, fn) { if (!evs.has(ev)) evs.set(ev, []); evs.get(ev).push(fn); },
+                    removeEventListener() {},
+                    dispatchEvent(ev) { for (const fn of (evs.get(ev.type) || []).slice()) fn(ev); },
+                    querySelector(sel) {
+                        const stack = [...ch];
+                        while (stack.length) {
+                            const cur = stack.shift();
+                            if (sel.startsWith("#") && cur.id === sel.slice(1)) return cur;
+                            if (sel.startsWith(".") && cur.className && cur.className.split(/\s+/).includes(sel.slice(1))) return cur;
+                            if (cur.children) stack.push(...cur.children);
+                        }
+                        return null;
+                    },
+                    querySelectorAll: () => [],
+                    getContext: () => ({
+                        clearRect() {}, setTransform() {}, fillRect() {}, beginPath() {}, arc() {}, fill() {}, moveTo() {}, lineTo() {}, stroke() {},
+                        drawImage(_img, dx, dy, dw, dh) {
+                            if (typeof drawnFlakes64 !== "undefined") drawnFlakes64.push({ x: dx, y: dy, d: dw });
+                        },
+                        createRadialGradient: () => ({ addColorStop() {} }),
+                    }),
+                    decode: () => Promise.resolve(),
+                };
+                return el;
+            };
+            const html64 = mkEl64("html");
+            const head64 = mkEl64("head");
+            const body64 = mkEl64("body");
+            html64.appendChild(head64);
+            html64.appendChild(body64);
+            const sidebar64 = mkEl64("aside");
+            sidebar64.setAttribute("aria-label", "Sidebar");
+            sidebar64.getBoundingClientRect = () => (sidebarWidth64 > 0 ? { left: 0, top: 36, right: sidebarWidth64, bottom: 1040, width: sidebarWidth64, height: 1004 } : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 });
+            body64.appendChild(sidebar64);
+            const doc64 = {
+                documentElement: html64, head: head64, body: body64, hidden: false, visibilityState: "visible",
+                createElement: (t) => mkEl64(t),
+                getElementById: (id) => body64.querySelector("#" + id),
+                querySelector: (sel) => (sel.includes('aria-label="Sidebar"') && sidebarWidth64 > 0 ? sidebar64 : body64.querySelector(sel)),
+                querySelectorAll: () => [],
+                addEventListener() {}, removeEventListener() {},
+            };
+            const CustomEvent64 = class { constructor(t, o) { this.type = t; this.detail = o?.detail; } };
+            const win64 = {
+                document: doc64, innerWidth: 1920, innerHeight: 1040, devicePixelRatio: 1, CustomEvent: CustomEvent64,
+                performance: { now: () => 2000 },
+                matchMedia: () => ({ matches: true, addEventListener() {} }),
+                addEventListener(ev, fn) { if (!winEvs64.has(ev)) winEvs64.set(ev, []); winEvs64.get(ev).push(fn); },
+                removeEventListener() {}, dispatchEvent() {},
+                requestAnimationFrame: (fn) => { const id = rafId64++; rafQ64.push({ id, fn }); return id; },
+                cancelAnimationFrame() {},
+            };
+            win64.window = win64;
+            const sb64 = {
+                window: win64, self: win64, document: doc64, console, CustomEvent: CustomEvent64, performance: win64.performance,
+                __AgyContrast: contrast64,
+                __AGY_WP_BOOT__: {
+                    port: 12345, apiToken: "tok64",
+                    baseTheme: { accentRgb: "96, 165, 250", tintRgb: "12, 14, 20", uiFont: "Segoe UI" },
+                    initialBgMode: "wallpaper", initialWallpaperEnabled: true, initialTabVisible: true,
+                    initialMedia: { kind: "image", src: "http://127.0.0.1:12345/stream/0?t=tok64", id: "img64" },
+                    initialParallax: { nx: 0.4, ny: -0.2 },
+                    initialConfig: {
+                        bgMode: "wallpaper", wallpaperEnabled: true, parallaxEnabled: true, parallaxStrength: 1.5,
+                        weatherMode: "snow", weatherIntensity: 0.8, reduceMotion: false,
+                    },
+                },
+                localStorage: { getItem: () => null, setItem() {} },
+                requestAnimationFrame: win64.requestAnimationFrame, cancelAnimationFrame() {},
+                setTimeout: (fn, ms) => { const t = { id: tid64++, fn, ms, cleared: false }; timers64.push(t); return t.id; },
+                clearTimeout: (id) => { for (const t of timers64) if (t.id === id) t.cleared = true; },
+                setInterval: () => 1, clearInterval() {},
+                fetch: (u) => {
+                    const s = String(u || "");
+                    if (s.includes("/list")) return Promise.resolve({ ok: true, json: () => Promise.resolve({ videos: [{ id: "img64", index: 0, kind: "image", title: "wall" }] }) });
+                    if (s.includes("/config")) {
+                        return Promise.resolve({ ok: true, json: () => Promise.resolve({ bgMode: "wallpaper", wallpaperEnabled: true, currentId: "img64", parallaxEnabled: true, parallaxStrength: 1.5, weatherMode: "snow", weatherIntensity: 0.8, reduceMotion: false }) });
+                    }
+                    return Promise.resolve({ ok: true, json: () => Promise.resolve({ videos: [], fonts: [] }) });
+                },
+                EventSource: class { addEventListener() {} close() {} },
+                MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+                Math, Date, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise, Float32Array, Uint8ClampedArray, Uint8Array, parseInt, parseFloat, isFinite, isNaN, encodeURIComponent,
+            };
+            sb64.globalThis = sb64;
+            let resizeObsCb64 = null;
+            let drawnFlakes64 = [];
+            sb64.ResizeObserver = class { constructor(cb) { resizeObsCb64 = cb; } observe() {} disconnect() {} };
+            vm.runInNewContext(injected64, sb64, { filename: "themeRuntime64.test.js" });
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+
+            win64.__agyThemeApi.setState({
+                bgMode: "wallpaper", wallpaperEnabled: true, parallaxEnabled: true, parallaxStrength: 1.5,
+                weatherMode: "snow", weatherIntensity: 0.8, reduceMotion: false,
+            });
+            const weatherCanvas64 = body64.querySelector("#agy-weather-canvas");
+            const sceneImg64 = body64.querySelector(".agy-scene-bg");
+            sceneImg64.src = "http://127.0.0.1:12345/stream/0?t=tok64";
+            sceneImg64.complete = true;
+            sceneImg64.naturalWidth = 1920;
+            sceneImg64.dispatchEvent({ type: "load" });
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            drawnFlakes64 = [];
+            win64.__agyPreSyncFrame({ weatherEpochMs: Date.now() });
+            const flakesBefore = drawnFlakes64.slice();
+            assert(flakesBefore.length > 20, `Snow weather must draw snowflakes before Sidebar mounts (got ${flakesBefore.length})`);
+
+            sidebarWidth64 = 260;
+            if (typeof resizeObsCb64 === "function") resizeObsCb64();
+            drawnFlakes64 = [];
+            win64.__agyPreSyncFrame({});
+            const flakes260 = drawnFlakes64.slice();
+            assert.strictEqual(flakes260.length, flakesBefore.length, `Mounting 260px Sidebar must preserve exact snowflake count (${flakes260.length} vs ${flakesBefore.length})`);
+            assert.deepStrictEqual(flakes260.map((f) => f.d), flakesBefore.map((f) => f.d), "Mounting 260px Sidebar must preserve exact snowflake radii/order without PRNG respawn");
+            assert.strictEqual(weatherCanvas64.style.transform, "", "Inset weatherCanvas must clear parallax transform immediately when Sidebar mounts");
+            assert.strictEqual(win64.__agyThemeApi.getFxRuntimeSnapshot().weatherInsetLeft, 260);
+
+            sidebarWidth64 = 320;
+            if (typeof resizeObsCb64 === "function") resizeObsCb64();
+            drawnFlakes64 = [];
+            win64.__agyPreSyncFrame({});
+            const flakes320 = drawnFlakes64.slice();
+            assert.strictEqual(flakes320.length, flakesBefore.length, "Resizing Sidebar to 320px must preserve exact snowflake count");
+            assert.deepStrictEqual(flakes320.map((f) => f.d), flakesBefore.map((f) => f.d), "Resizing Sidebar to 320px must preserve snowflake stream without respawn");
+            assert.strictEqual(win64.__agyThemeApi.getFxRuntimeSnapshot().weatherInsetLeft, 320);
+        }
+
+        // ---- [65/65] Desktop recording audit #1-#3: Blur parity, Topbar ::before paint containment, Weather world coords & pre-reveal flush ----
+        {
+            console.log("[65/65] Testing blur parity, topbar ::before containment, world-coord weather & pre-reveal i18n/privacy flush...");
+            const ideCss65 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/ideSurfaces.css"), "utf8");
+            const shellCss65 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/shell.css"), "utf8");
+            const modCss65 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/modalsAndPopovers.css"), "utf8");
+            const setCss65 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/settingsModal.css"), "utf8");
+
+            assert(/html\[data-agy-parallax="1"\]\S*\s+\[aria-label="Sidebar"\][\s\S]*?blur\(min\(var\(--agy-panel-blur,\s*20px\),\s*8px\)\)/m.test(ideCss65), "Sidebar must keep static-parallax 8px blur");
+            assert(/html\[data-agy-live-video="1"\]\S*\s+\[aria-label="Sidebar"\]\s*\{[\s\S]*?backdrop-filter:\s*none\s*!important/m.test(ideCss65), "Sidebar must still disable blur during live video");
+            assert(/:is\(\[data-agy-live-video="1"\],\s*\[data-agy-parallax="1"\]\)[^\{]+\.card\s*\{[\s\S]*?blur\(min\(var\(--agy-panel-blur,\s*20px\),\s*6px\)\)/m.test(shellCss65), "Picker .card must keep 6px blur under static parallax");
+            assert(/html\[data-agy-live-video="1"\]\S*\s+\.card[\s\S]*?backdrop-filter:\s*none\s*!important/m.test(shellCss65), "Picker .card must disable blur during live video");
+            assert(/div:has\(>\s*div\s*>\s*\[data-testid="title-menu-bar"\]\)::before[\s\S]*?contain:\s*layout style paint\s*!important[\s\S]*?transform:\s*translateZ\(0\)\s*!important/m.test(modCss65), "title-menu-bar::before must keep paint containment & GPU promotion");
+            assert(/\.panel::before\s*\{[\s\S]*?backdrop-filter:\s*blur\(var\(--m-panel-blur,\s*var\(--agy-panel-blur,\s*20px\)\)\)/m.test(setCss65), "Settings modal .panel::before must fall back from --m-panel-blur to --agy-panel-blur");
+
+            const wpMod65 = require(path.join(ROOT, "customization/agy/plugins/wallpaperPlugin.js"));
+            const injected65 = wpMod65.buildInjectedJs("default", wpMod65.BASE_THEME, 12345, "tok65");
+            const contrast65 = require(path.join(ROOT, "customization/agy/core/colorContrast.js"));
+            let sidebarW65 = 0;
+            let resizeCb65 = null;
+            let flakes65 = [];
+            let captureFlakes65 = false;
+            let i18nFlushCalls65 = 0;
+            let privFlushCalls65 = 0;
+            let rafSeq65 = 1;
+            let tid65 = 1;
+            const rafQ65 = [];
+            const timers65 = [];
+            const mkEl65 = (tag, idInit = "") => {
+                const attrs = {};
+                const ds = {};
+                const vars = new Map();
+                const evs = new Map();
+                const styleObj = {
+                    display: "", opacity: "", transform: "", filter: "", willChange: "", objectFit: "", colorScheme: "",
+                    setProperty: (k, v) => vars.set(String(k), String(v)),
+                    getPropertyValue: (k) => vars.get(String(k)) || "",
+                    removeProperty: (k) => vars.delete(String(k)),
+                };
+                const el = {
+                    nodeType: 1, tagName: String(tag || "DIV").toUpperCase(),
+                    id: idInit, className: "", children: [], childNodes: [], parentElement: null, parentNode: null, isConnected: true,
+                    src: "", width: 0, height: 0, naturalWidth: 1920, naturalHeight: 1080, complete: true,
+                    style: styleObj, dataset: ds, shadowRoot: null, _vars: vars,
+                    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+                    setAttribute: (k, v) => {
+                        attrs[k] = String(v);
+                        if (k === "id") el.id = String(v);
+                        if (k === "src") el.src = String(v);
+                        if (k.startsWith("data-")) {
+                            const ck = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+                            ds[ck] = String(v);
+                        }
+                    },
+                    getAttribute: (k) => (k === "src" ? (el.src || null) : (k in attrs ? attrs[k] : null)),
+                    hasAttribute: (k) => (k === "src" ? Boolean(el.src) : (k in attrs)),
+                    removeAttribute: (k) => { delete attrs[k]; if (k === "src") el.src = ""; },
+                    appendChild: (c) => {
+                        if (!c) return c;
+                        c.parentElement = el; c.parentNode = el;
+                        if (c.nodeType === 1) el.children.push(c);
+                        el.childNodes.push(c);
+                        return c;
+                    },
+                    prepend: (c) => {
+                        if (!c) return;
+                        c.parentElement = el; c.parentNode = el;
+                        if (c.nodeType === 1) el.children.unshift(c);
+                        el.childNodes.unshift(c);
+                    },
+                    append: (...ns) => { ns.forEach((c) => el.appendChild(c)); },
+                    attachShadow: () => { const sr = mkEl65("shadow"); el.shadowRoot = sr; return sr; },
+                    addEventListener: (ev, fn) => { if (!evs.has(ev)) evs.set(ev, []); evs.get(ev).push(fn); },
+                    removeEventListener() {},
+                    dispatchEvent: (ev) => { for (const fn of (evs.get(ev?.type) || []).slice()) fn(ev); },
+                    querySelector: (sel) => {
+                        const st = [...el.children];
+                        while (st.length) {
+                            const n = st.shift();
+                            if (sel.startsWith("#") && n.id === sel.slice(1)) return n;
+                            if (sel.startsWith(".") && String(n.className).split(/\s+/).includes(sel.slice(1))) return n;
+                            if (n.children) st.push(...n.children);
+                        }
+                        return null;
+                    },
+                    querySelectorAll: () => [],
+                    getContext: () => ({
+                        clearRect() {}, setTransform() {}, fillRect() {}, beginPath() {}, arc() {}, fill() {}, moveTo() {}, lineTo() {}, stroke() {},
+                        drawImage(_img, dx, dy, dw) { if (captureFlakes65) flakes65.push({ x: dx, y: dy, d: dw }); },
+                        createRadialGradient: () => ({ addColorStop() {} }),
+                    }),
+                    decode: () => Promise.resolve(),
+                };
+                return el;
+            };
+            const html65 = mkEl65("html");
+            const head65 = mkEl65("head");
+            const body65 = mkEl65("body");
+            html65.appendChild(head65);
+            html65.appendChild(body65);
+            const sbSidebar65 = mkEl65("aside");
+            sbSidebar65.setAttribute("aria-label", "Sidebar");
+            sbSidebar65.getBoundingClientRect = () => (sidebarW65 > 0 ? { left: 0, top: 36, right: sidebarW65, bottom: 1040, width: sidebarW65, height: 1004 } : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 });
+            body65.appendChild(sbSidebar65);
+            const doc65 = {
+                documentElement: html65, head: head65, body: body65, hidden: false, visibilityState: "visible", readyState: "complete",
+                createElement: (t) => mkEl65(t),
+                getElementById: (id) => {
+                    if (id === "agy-extras-shadow-host" || id === "agy-wp-shadow-host") return body65.querySelector("#" + id);
+                    return body65.querySelector("#" + id);
+                },
+                querySelector: (sel) => (sel.includes('aria-label="Sidebar"') && sidebarW65 > 0 ? sbSidebar65 : body65.querySelector(sel)),
+                querySelectorAll: () => [],
+                addEventListener() {}, removeEventListener() {},
+            };
+            const shadowHost65 = mkEl65("div");
+            shadowHost65.id = "agy-extras-shadow-host";
+            body65.appendChild(shadowHost65);
+            const win65 = {
+                document: doc65, innerWidth: 1920, innerHeight: 1040, devicePixelRatio: 1,
+                CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+                performance: { now: () => 2500 },
+                matchMedia: () => ({ matches: true, addEventListener() {} }),
+                addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+                requestAnimationFrame: (fn) => { rafQ65.push(fn); return rafSeq65++; },
+                cancelAnimationFrame() {},
+                __agyI18n: { refresh: () => { i18nFlushCalls65++; } },
+                __agyPrivacy: { refresh: () => { privFlushCalls65++; } },
+            };
+            win65.window = win65;
+            const sb65 = {
+                window: win65, self: win65, document: doc65, console, CustomEvent: win65.CustomEvent, performance: win65.performance,
+                __AgyContrast: contrast65,
+                __AGY_WP_BOOT__: {
+                    port: 12345, apiToken: "tok65",
+                    baseTheme: { accentRgb: "96, 165, 250", tintRgb: "12, 14, 20", uiFont: "Segoe UI" },
+                    initialBgMode: "wallpaper", initialWallpaperEnabled: true, initialTabVisible: true,
+                    initialParallax: { nx: 0.5, ny: -0.3 },
+                    initialConfig: { bgMode: "wallpaper", wallpaperEnabled: true, parallaxEnabled: true, parallaxStrength: 1.5, panelBlurPx: 18, weatherMode: "snow", weatherIntensity: 0.8, reduceMotion: false },
+                },
+                localStorage: { getItem: () => null, setItem() {} },
+                requestAnimationFrame: win65.requestAnimationFrame, cancelAnimationFrame() {},
+                setTimeout: (fn, ms) => { const t = { id: tid65++, fn, ms, cleared: false }; timers65.push(t); return t.id; },
+                clearTimeout: (id) => { for (const t of timers65) if (t.id === id) t.cleared = true; },
+                setInterval: () => 1, clearInterval() {},
+                ResizeObserver: class { constructor(cb) { resizeCb65 = cb; } observe() {} disconnect() {} },
+                MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+                EventSource: class { addEventListener() {} close() {} },
+                fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({ videos: [], fonts: [] }) }),
+                Math, Date, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise, Float32Array, Uint8ClampedArray, Uint8Array, parseInt, parseFloat, isFinite, isNaN, encodeURIComponent,
+            };
+            sb65.globalThis = sb65;
+            vm.runInNewContext(injected65, sb65, { filename: "themeRuntime65.test.js" });
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+
+            win65.__agyThemeApi.setState({ bgMode: "wallpaper", wallpaperEnabled: true, parallaxEnabled: true, parallaxStrength: 1.5, panelBlurPx: 18, weatherMode: "snow", weatherIntensity: 0.8, reduceMotion: false });
+            win65.__agyThemeApi.syncThemeVisuals?.();
+            assert.strictEqual(shadowHost65._vars.get("--agy-panel-blur"), "18px", "Shadow host must mirror --agy-panel-blur");
+
+            const wCanvas65 = body65.querySelector("#agy-weather-canvas");
+            const scene65 = body65.querySelector(".agy-scene-bg");
+            scene65.src = "http://127.0.0.1:12345/stream/0?t=tok65";
+            scene65.complete = true;
+            scene65.naturalWidth = 1920;
+
+            flakes65 = [];
+            captureFlakes65 = true;
+            win65.__agyPreSyncFrame({ weatherEpochMs: Date.now() });
+            captureFlakes65 = false;
+            assert.strictEqual(wCanvas65.style.transform, "", "Weather canvas must not apply CSS parallax transform on top of canvas coordinate parallax");
+            const xsNoSidebar = flakes65.map((f) => f.x);
+            assert(xsNoSidebar.length > 20, "Must paint snow before Sidebar mounts");
+
+            sidebarW65 = 260;
+            if (typeof resizeCb65 === "function") resizeCb65();
+            flakes65 = [];
+            captureFlakes65 = true;
+            win65.__agyPreSyncFrame({});
+            captureFlakes65 = false;
+            const xsWithSidebar = flakes65.map((f) => f.x);
+            assert.strictEqual(xsWithSidebar.length, xsNoSidebar.length);
+            for (let k = 0; k < Math.min(8, xsNoSidebar.length); k++) {
+                assert(Math.abs((xsWithSidebar[k] + 260) - xsNoSidebar[k]) <= 2, `Snowflake ${k} world X must stay stationary across Sidebar inset (noSidebar=${xsNoSidebar[k]}, with260+260=${xsWithSidebar[k] + 260})`);
+            }
+
+            // Pre-reveal media gate must flush i18n + privacy BEFORE reveal settles
+            i18nFlushCalls65 = 0;
+            privFlushCalls65 = 0;
+            rafQ65.length = 0;
+            const waitP65 = win65.__agyWaitFirstMediaFrame({ waitDom: false, maxWaitMs: 60 });
+            for (let pass = 0; pass < 4; pass++) {
+                await Promise.resolve();
+                while (rafQ65.length > 0) rafQ65.shift()();
+                for (const t of timers65.splice(0)) {
+                    if (!t.cleared) t.fn();
+                }
+            }
+            await waitP65;
+            assert(i18nFlushCalls65 >= 1, "__agyWaitFirstMediaFrame must flush __agyI18n.refresh before lifting reveal veil");
+            assert(privFlushCalls65 >= 1, "__agyWaitFirstMediaFrame must flush __agyPrivacy.refresh before lifting reveal veil");
+        }
+
+        // ---- [66/66] First-tab wallpaper sharpness (DPR-aware sceneImg bake, trailing-edge resize invalidation/re-bake, cross-tab parity & video poster loadeddata clear) ----
+        {
+            console.log("[66/66] Testing DPR-aware sceneImg bake, resize re-bake, hidden-tab parity & first-tab poster loadeddata clear...");
+            const wpMod66 = require(path.join(ROOT, "customization/agy/plugins/wallpaperPlugin.js"));
+            const contrast66 = require(path.join(ROOT, "customization/agy/core/colorContrast.js"));
+
+            const runSceneScenario66 = async (opts) => {
+                let fakeNow = 5000;
+                const FakeDate = class extends Date {
+                    constructor(...args) { super(...(args.length ? args : [fakeNow])); }
+                    static now() { return fakeNow; }
+                };
+                const timers = [];
+                let tid = 1;
+                let blobIdx = 0;
+                const revokedBlobs = [];
+                const bakeDraws = [];
+                const imgEvs = new Map();
+                const vidEvs = new Map();
+                const winEvs = new Map();
+                const makeEl = (tag, idInit = "") => {
+                    const attrs = {};
+                    const ds = {};
+                    const vars = new Map();
+                    const children = [];
+                    const style = {
+                        display: "", opacity: "", transform: "", filter: "", willChange: "", objectFit: "", colorScheme: "",
+                        setProperty: (k, v) => vars.set(String(k), String(v)),
+                        getPropertyValue: (k) => vars.get(String(k)) || "",
+                        removeProperty: (k) => vars.delete(String(k)),
+                    };
+                    const el = {
+                        nodeType: 1, tagName: String(tag || "DIV").toUpperCase(), id: idInit, className: "",
+                        children, childNodes: children, parentElement: null, parentNode: null, isConnected: true,
+                        src: "", complete: false, naturalWidth: 0, naturalHeight: 0, width: 0, height: 0,
+                        readyState: 0, paused: true, muted: true, volume: 0, playbackRate: 1, duration: 0, currentTime: 0,
+                        style, dataset: ds, shadowRoot: null,
+                        classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+                        setAttribute(k, v) {
+                            attrs[k] = String(v);
+                            if (k === "id") el.id = String(v);
+                            if (k === "src") el.src = String(v);
+                            if (k.startsWith("data-")) ds[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v);
+                        },
+                        getAttribute: (k) => (k === "src" ? (el.src || null) : (k in attrs ? attrs[k] : null)),
+                        hasAttribute: (k) => (k === "src" ? Boolean(el.src) : (k in attrs)),
+                        removeAttribute(k) { delete attrs[k]; if (k === "src") el.src = ""; },
+                        appendChild(c) { if (c) { c.parentElement = el; children.push(c); } return c; },
+                        prepend(c) { if (c) { c.parentElement = el; children.unshift(c); } },
+                        append(...ns) { ns.forEach((c) => el.appendChild(c)); },
+                        attachShadow() { el.shadowRoot = makeEl("shadow"); return el.shadowRoot; },
+                        addEventListener(ev, fn) {
+                            if (el.tagName === "IMG") {
+                                if (!imgEvs.has(ev)) imgEvs.set(ev, []);
+                                imgEvs.get(ev).push(fn);
+                            } else if (el.tagName === "VIDEO") {
+                                if (!vidEvs.has(ev)) vidEvs.set(ev, []);
+                                vidEvs.get(ev).push(fn);
+                            }
+                        },
+                        removeEventListener() {},
+                        dispatchEvent(ev) {
+                            const map = el.tagName === "IMG" ? imgEvs : (el.tagName === "VIDEO" ? vidEvs : null);
+                            if (!map) return;
+                            for (const fn of (map.get(ev?.type) || []).slice()) fn(ev);
+                        },
+                        play() { el.paused = false; return Promise.resolve(); },
+                        pause() { el.paused = true; },
+                        load() {},
+                        querySelector(sel) {
+                            const st = [...children];
+                            while (st.length) {
+                                const n = st.shift();
+                                if (sel.startsWith("#") && n.id === sel.slice(1)) return n;
+                                if (sel.startsWith(".") && String(n.className).split(/\s+/).includes(sel.slice(1))) return n;
+                                if (n.children) st.push(...n.children);
+                            }
+                            return null;
+                        },
+                        querySelectorAll: () => [],
+                        getBoundingClientRect: () => ({ left: 0, top: 0, right: win.innerWidth, bottom: win.innerHeight, width: win.innerWidth, height: win.innerHeight }),
+                        getContext() {
+                            const ctx = {
+                                filter: "", imageSmoothingEnabled: false, imageSmoothingQuality: "",
+                                setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, arc() {}, fill() {}, stroke() {}, fillRect() {},
+                                drawImage(img, _dx, _dy, dw, dh) {
+                                    if (img && img.tagName === "IMG" && dw >= 64 && dh >= 64) {
+                                        bakeDraws.push({ w: dw, h: dh, canvasW: el.width, canvasH: el.height, filter: ctx.filter, quality: ctx.imageSmoothingQuality });
+                                    }
+                                },
+                                createRadialGradient: () => ({ addColorStop() {} }),
+                            };
+                            return ctx;
+                        },
+                        toBlob(cb, mime, quality) { cb({ size: 2048, type: mime || "image/jpeg", quality }); },
+                    };
+                    return el;
+                };
+                const html = makeEl("html");
+                const head = makeEl("head");
+                const body = makeEl("body");
+                html.appendChild(head);
+                html.appendChild(body);
+                const doc = {
+                    documentElement: html, head, body, hidden: false, visibilityState: "visible", readyState: "complete",
+                    createElement: (t) => makeEl(t),
+                    getElementById: (id) => body.querySelector("#" + id),
+                    querySelector: (s) => body.querySelector(s),
+                    querySelectorAll: () => [],
+                    addEventListener() {}, removeEventListener() {},
+                };
+                const CE = class { constructor(t, o) { this.type = t; this.detail = o?.detail; } };
+                const win = {
+                    document: doc,
+                    innerWidth: opts.innerWidth ?? 1920,
+                    innerHeight: opts.innerHeight ?? 1080,
+                    devicePixelRatio: opts.devicePixelRatio ?? 1,
+                    CustomEvent: CE,
+                    matchMedia: () => ({ matches: false, addEventListener() {} }),
+                    addEventListener(ev, fn) { if (!winEvs.has(ev)) winEvs.set(ev, []); winEvs.get(ev).push(fn); },
+                    removeEventListener() {},
+                    dispatchEvent(ev) { for (const fn of (winEvs.get(ev.type) || []).slice()) fn(ev); },
+                    requestAnimationFrame: (fn) => { fn(fakeNow); return 1; },
+                    cancelAnimationFrame() {},
+                    performance: { now: () => fakeNow },
+                    URL: {
+                        createObjectURL: () => "blob:bake66-" + (++blobIdx),
+                        revokeObjectURL: (u) => revokedBlobs.push(u),
+                    },
+                };
+                win.window = win;
+                let pendingDecode66 = null;
+                const sb = {
+                    window: win, self: win, document: doc, console,
+                    Date: FakeDate, URL: win.URL, CustomEvent: CE, performance: win.performance,
+                    __AgyContrast: contrast66,
+                    Image: class {
+                        constructor() { this.src = ""; }
+                        decode() {
+                            if (opts.deferDecode) return new Promise((r) => { pendingDecode66 = r; });
+                            return Promise.resolve();
+                        }
+                    },
+                    localStorage: { getItem: () => null, setItem() {} },
+                    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame() {},
+                    setTimeout: (fn, ms) => { const item = { id: tid++, fn, ms: Number(ms) || 0, cleared: false }; timers.push(item); return item.id; },
+                    clearTimeout: (id) => { for (const t of timers) if (t.id === id) t.cleared = true; },
+                    setInterval: () => 1, clearInterval() {},
+                    MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+                    ResizeObserver: class { observe() {} disconnect() {} },
+                    EventSource: class { addEventListener() {} close() {} },
+                    fetch: (u) => {
+                        const s = String(u || "");
+                        if (s.includes("/list")) return Promise.resolve({ ok: true, json: () => Promise.resolve({ videos: [opts.initialMedia || { id: "img66", index: 0, kind: "image", src: "http://127.0.0.1:12366/stream/0?t=tok66" }] }) });
+                        if (s.includes("/config")) return Promise.resolve({ ok: true, json: () => Promise.resolve(opts.initialConfig || { bgMode: "wallpaper", currentId: "img66", wallpaperEnabled: true, parallaxEnabled: false, videoBlur: 0, videoSat: 1, videoContrast: 1 }) });
+                        return Promise.resolve({ ok: true, json: () => Promise.resolve({ videos: [], fonts: [] }) });
+                    },
+                    __AGY_WP_BOOT__: {
+                        port: 12366, apiToken: "tok66", baseTheme: wpMod66.BASE_THEME,
+                        initialTabVisible: opts.initialTabVisible !== false,
+                        initialBgMode: "wallpaper", initialWallpaperEnabled: true,
+                        initialMedia: opts.initialMedia || { id: "img66", index: 0, kind: "image", src: "http://127.0.0.1:12366/stream/0?t=tok66" },
+                        initialConfig: opts.initialConfig || { bgMode: "wallpaper", currentId: "img66", wallpaperEnabled: true, parallaxEnabled: false, videoBlur: 0, videoSat: 1, videoContrast: 1 },
+                    },
+                    Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise, Float32Array, Uint8ClampedArray, Uint8Array, parseInt, parseFloat, isFinite, isNaN, encodeURIComponent,
+                };
+                sb.globalThis = sb;
+                const injected = [
+                    fs.readFileSync(path.join(ROOT, "customization/agy/core/colorContrast.js"), "utf8"),
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/browserHoleChrome.js"), "utf8"),
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/surfaceTagger.js"), "utf8"),
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8"),
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/settingsModal.js"), "utf8"),
+                ].join("\n");
+                vm.runInNewContext(`(() => {\n${injected}\n})();`, sb, { filename: "themeRuntime66.test.js" });
+                for (let m = 0; m < 8; m++) await Promise.resolve();
+                const layer = body.querySelector("#agy-wallpaper-layer");
+                const sceneImg = layer.children.find((c) => c.tagName === "IMG");
+                const bgVideo = layer.children.find((c) => c.tagName === "VIDEO");
+                return {
+                    win, sceneImg, bgVideo, timers, bakeDraws, revokedBlobs,
+                    advanceMs: (ms) => { fakeNow += ms; },
+                    resolveDeferredDecode: () => {
+                        const r = pendingDecode66;
+                        pendingDecode66 = null;
+                        if (r) r();
+                    },
+                    flushTimers: (filterFn = null) => {
+                        for (const t of timers.slice()) {
+                            if (!t.cleared && (!filterFn || filterFn(t))) {
+                                t.cleared = true;
+                                t.fn();
+                            }
+                        }
+                    },
+                };
+            };
+
+            // (a) 1080p @ 125% Windows scaling (1536x864 CSS px, dpr=1.25) with 1920x1080 image must NOT downscale below physical resolution
+            const scHidpi = await runSceneScenario66({ initialTabVisible: true, innerWidth: 1536, innerHeight: 864, devicePixelRatio: 1.25 });
+            scHidpi.sceneImg.complete = true;
+            scHidpi.sceneImg.naturalWidth = 1920;
+            scHidpi.sceneImg.naturalHeight = 1080;
+            scHidpi.sceneImg.dispatchEvent({ type: "load" });
+            scHidpi.flushTimers((t) => t.ms === 120);
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            assert.strictEqual(scHidpi.bakeDraws.length, 0, "1080p image on 125%-scaled viewport (1536x864 dpr=1.25) must NOT downscale into blurry JPEG blob");
+            assert.strictEqual(scHidpi.sceneImg.src, "http://127.0.0.1:12366/stream/0?t=tok66", "First visible tab on 125% scaling must preserve raw sharp stream");
+
+            // 4K filtered wallpaper at dpr=2 must keep full 4K physical pixel target (not capped at 2560x1440) and high quality smoothing
+            const sc4k = await runSceneScenario66({
+                initialTabVisible: true, innerWidth: 1920, innerHeight: 1080, devicePixelRatio: 2,
+                initialConfig: { bgMode: "wallpaper", currentId: "img66", wallpaperEnabled: true, parallaxEnabled: false, videoBlur: 0, videoSat: 1.4, videoContrast: 1.0 },
+            });
+            sc4k.sceneImg.complete = true;
+            sc4k.sceneImg.naturalWidth = 3840;
+            sc4k.sceneImg.naturalHeight = 2160;
+            sc4k.sceneImg.dispatchEvent({ type: "load" });
+            sc4k.flushTimers((t) => t.ms === 120);
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            assert.strictEqual(sc4k.bakeDraws.length, 1);
+            assert.strictEqual(sc4k.bakeDraws[0].w, 3840, `HiDPI 4K bake width must reach 3840 physical px (got ${sc4k.bakeDraws[0].w})`);
+            assert.strictEqual(sc4k.bakeDraws[0].quality, "high", "Static sceneImg pre-bake must request high imageSmoothingQuality");
+
+            // (b) Pre-maximize cold boot (1200x800 -> burst resize <80ms to 1920x1080) must invalidate stale small blob and restore crisp full-res image
+            const scResize = await runSceneScenario66({ initialTabVisible: true, innerWidth: 1200, innerHeight: 800, devicePixelRatio: 1 });
+            scResize.sceneImg.complete = true;
+            scResize.sceneImg.naturalWidth = 1920;
+            scResize.sceneImg.naturalHeight = 1080;
+            scResize.sceneImg.dispatchEvent({ type: "load" });
+            scResize.flushTimers((t) => t.ms === 120);
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            assert.strictEqual(scResize.bakeDraws.length, 1, "Pre-maximize smaller window triggers initial scale bake");
+            assert(scResize.sceneImg.src.startsWith("blob:bake66-"), "Initial unmaximized boot should hold small blob before maximize");
+            scResize.win.innerWidth = 1400; scResize.win.innerHeight = 900;
+            scResize.win.dispatchEvent({ type: "resize" });
+            scResize.advanceMs(20);
+            scResize.win.innerWidth = 1920; scResize.win.innerHeight = 1080;
+            scResize.win.dispatchEvent({ type: "resize" });
+            scResize.advanceMs(80);
+            scResize.flushTimers((t) => t.ms !== 900);
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            assert.strictEqual(scResize.revokedBlobs.length, 1, "Trailing resize to 1920x1080 must revoke stale pre-maximize blob");
+            assert.strictEqual(scResize.sceneImg.src, "http://127.0.0.1:12366/stream/0?t=tok66", "Maximized neutral-filter 1920x1080 tab must restore raw crisp stream instead of staying stuck on pre-maximize blob");
+
+            // (c) Hidden background tab that finishes loading + boot sync BEFORE activation must still align bake pipeline on agy-tab-visibility
+            const scBg = await runSceneScenario66({
+                initialTabVisible: false, innerWidth: 1920, innerHeight: 1080, devicePixelRatio: 1,
+                initialConfig: { bgMode: "wallpaper", currentId: "img66", wallpaperEnabled: true, parallaxEnabled: false, videoBlur: 0, videoSat: 1.3, videoContrast: 1.0 },
+            });
+            scBg.sceneImg.complete = true;
+            scBg.sceneImg.naturalWidth = 1920;
+            scBg.sceneImg.naturalHeight = 1080;
+            scBg.sceneImg.dispatchEvent({ type: "load" });
+            scBg.flushTimers();
+            for (let m = 0; m < 8; m++) await Promise.resolve();
+            scBg.flushTimers((t) => t.ms === 120);
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            assert.strictEqual(scBg.bakeDraws.length, 0, "Hidden background tab must defer bake while invisible");
+            scBg.win.dispatchEvent(new scBg.win.CustomEvent("agy-tab-visibility", { detail: { visible: true } }));
+            scBg.flushTimers((t) => t.ms === 120);
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            assert.strictEqual(scBg.bakeDraws.length, 1, "Pre-loaded background tab must run the same pre-bake pipeline upon activation");
+            assert(scBg.sceneImg.src.startsWith("blob:bake66-"));
+
+            // (d) First-tab cold-boot video must clear poster on loadeddata even if paused before playing fires
+            const scVid = await runSceneScenario66({
+                initialTabVisible: true,
+                initialMedia: { id: "vid66", index: 0, kind: "video", src: "http://127.0.0.1:12366/stream/0?t=tok66", posterUrl: "http://127.0.0.1:12366/poster/0?t=tok66" },
+            });
+            assert.strictEqual(scVid.bgVideo.getAttribute("poster"), "http://127.0.0.1:12366/poster/0?t=tok66");
+            scVid.bgVideo.dispatchEvent({ type: "loadeddata" });
+            assert.strictEqual(scVid.bgVideo.getAttribute("poster"), null, "Cold-start video must clear poster on loadeddata");
+
+            // (e) Portrait / 4:3 object-fit: cover wallpapers must keep >= viewport physical covered width (never shrink via Math.min)
+            const scPortrait = await runSceneScenario66({
+                initialTabVisible: true, innerWidth: 1920, innerHeight: 1080, devicePixelRatio: 1,
+                initialConfig: { bgMode: "wallpaper", currentId: "img66", wallpaperEnabled: true, parallaxEnabled: false, videoFit: "cover", videoBlur: 0, videoSat: 1, videoContrast: 1 },
+            });
+            scPortrait.sceneImg.complete = true;
+            scPortrait.sceneImg.naturalWidth = 2160;
+            scPortrait.sceneImg.naturalHeight = 3840;
+            scPortrait.sceneImg.dispatchEvent({ type: "load" });
+            scPortrait.flushTimers((t) => t.ms === 120);
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            assert.strictEqual(scPortrait.bakeDraws.length, 0, "Portrait 2160x3840 wallpaper in cover mode must NOT downscale width to 620px via Math.min");
+            assert.strictEqual(scPortrait.sceneImg.src, "http://127.0.0.1:12366/stream/0?t=tok66");
+
+            const sc43 = await runSceneScenario66({
+                initialTabVisible: true, innerWidth: 1920, innerHeight: 1080, devicePixelRatio: 1,
+                initialConfig: { bgMode: "wallpaper", currentId: "img66", wallpaperEnabled: true, parallaxEnabled: false, videoFit: "cover", videoBlur: 0, videoSat: 1, videoContrast: 1 },
+            });
+            sc43.sceneImg.complete = true;
+            sc43.sceneImg.naturalWidth = 2560;
+            sc43.sceneImg.naturalHeight = 1920;
+            sc43.sceneImg.dispatchEvent({ type: "load" });
+            sc43.flushTimers((t) => t.ms === 120);
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            assert.strictEqual(sc43.bakeDraws.length, 1);
+            assert(sc43.bakeDraws[0].w >= 1920, `4:3 cover wallpaper must preserve full >=1920px covered width (got ${sc43.bakeDraws[0].w})`);
+
+            // (f) Resize during pending async pre.decode() must still reschedule and commit updated viewport bake
+            const scDecodeRace = await runSceneScenario66({
+                initialTabVisible: true, innerWidth: 1200, innerHeight: 800, devicePixelRatio: 1, deferDecode: true,
+                initialConfig: { bgMode: "wallpaper", currentId: "img66", wallpaperEnabled: true, parallaxEnabled: false, videoFit: "cover", videoBlur: 0, videoSat: 1.4, videoContrast: 1 },
+            });
+            scDecodeRace.sceneImg.complete = true;
+            scDecodeRace.sceneImg.naturalWidth = 3840;
+            scDecodeRace.sceneImg.naturalHeight = 2160;
+            scDecodeRace.sceneImg.dispatchEvent({ type: "load" });
+            scDecodeRace.flushTimers((t) => t.ms === 120);
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            scDecodeRace.win.innerWidth = 1920;
+            scDecodeRace.win.innerHeight = 1080;
+            scDecodeRace.win.dispatchEvent({ type: "resize" });
+            scDecodeRace.resolveDeferredDecode();
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            scDecodeRace.flushTimers((t) => t.ms === 120);
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            scDecodeRace.resolveDeferredDecode();
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            assert.strictEqual(scDecodeRace.bakeDraws.length, 2, "Resize while pre.decode() is in-flight must reschedule bake for new viewport");
+            assert(scDecodeRace.bakeDraws[1].w >= 1920, `Rescheduled post-maximize bake must cover 1920px width (got ${scDecodeRace.bakeDraws[1].w})`);
+            assert(scDecodeRace.sceneImg.src.startsWith("blob:bake66-"), "Final sceneImg must commit new maximized baked blob");
+
+            // (g) 900ms runSettingsBootSync must preserve Tab 1's valid baked blob without revoking or resetting sceneImg.src
+            const scBootSync = await runSceneScenario66({
+                initialTabVisible: true, innerWidth: 1920, innerHeight: 1080, devicePixelRatio: 1,
+                initialConfig: { bgMode: "wallpaper", currentId: "img66", wallpaperEnabled: true, parallaxEnabled: false, videoFit: "cover", videoBlur: 0, videoSat: 1.4, videoContrast: 1 },
+            });
+            scBootSync.sceneImg.complete = true;
+            scBootSync.sceneImg.naturalWidth = 1920;
+            scBootSync.sceneImg.naturalHeight = 1080;
+            scBootSync.sceneImg.dispatchEvent({ type: "load" });
+            scBootSync.flushTimers((t) => t.ms === 120);
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            assert.strictEqual(scBootSync.sceneImg.src, "blob:bake66-1");
+            scBootSync.flushTimers((t) => t.ms === 900);
+            for (let m = 0; m < 8; m++) await Promise.resolve();
+            scBootSync.flushTimers((t) => t.ms === 120);
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            assert.strictEqual(scBootSync.revokedBlobs.length, 0, "900ms runSettingsBootSync must NOT revoke already-valid Tab 1 baked blob");
+            assert.strictEqual(scBootSync.sceneImg.src, "blob:bake66-1", "900ms runSettingsBootSync must preserve Tab 1 baked blob without reload flash");
+            assert.strictEqual(scBootSync.bakeDraws.length, 1, "900ms runSettingsBootSync must NOT cause redundant second bake on Tab 1");
+        }
+
+        // ---- [67/67] End-to-End 60 FPS GPU Compositor Motion System, Sync Content Barriers & Zero Backdrop Root Traps ----
+        {
+            console.log("[67/67] Testing 60 FPS compositor motion AST, zero Backdrop Roots, sync boot barriers & Settings Modal animations...");
+            const motionFiles = [
+                "customization/agy/renderer/styles/tokens.css",
+                "customization/agy/renderer/styles/ideSurfaces.css",
+                "customization/agy/renderer/styles/modalsAndPopovers.css",
+                "customization/agy/renderer/styles/settingsModal.css",
+                "customization/agy/renderer/styles/browserChrome.css",
+                "customization/agy/shell/shell.css",
+                "customization/agy/renderer/scripts/playerWidget.js",
+                "customization/agy/renderer/scripts/contextAndSidebar.js",
+            ];
+            const tokensCss67 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/tokens.css"), "utf8");
+            const sharedThemeJs67 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/sharedTheme.js"), "utf8");
+            const settingsCss67 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/settingsModal.css"), "utf8");
+            const modCss67 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/modalsAndPopovers.css"), "utf8");
+            const ideCss67 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/ideSurfaces.css"), "utf8");
+            const browserCss67 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/browserChrome.css"), "utf8");
+            const playerJs67 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/playerWidget.js"), "utf8");
+            const ctxJs67 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/contextAndSidebar.js"), "utf8");
+            const shellCss67 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/shell.css"), "utf8");
+
+            // 1) Unified motion tokens & reduced-motion 0ms collapse
+            for (const tok of ["--agy-ease-out:", "--agy-ease-in:", "--agy-ease-swap:", "--agy-dur-fast:", "--agy-dur-ui:", "--agy-dur-modal:", "--agy-dur-enter:"]) {
+                assert(tokensCss67.includes(tok), "tokens.css must define motion token " + tok);
+                assert(sharedThemeJs67.includes(tok.slice(0, -1)), "sharedTheme.js must sync motion token " + tok.slice(0, -1));
+            }
+            assert(/data-agy-reduce-motion="1"[\s\S]*--agy-dur-fast:\s*0ms/.test(tokensCss67), "tokens.css must zero motion durations under reduce-motion");
+
+            // 2) Full CSS AST Gate across ALL 8 stylesheets & embedded widget CSS: ZERO forbidden keyframe/transition properties
+            for (const rel of motionFiles) {
+                const content = fs.readFileSync(path.join(ROOT, rel), "utf8");
+                const kfRe = /@keyframes\s+([A-Za-z0-9_-]+)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g;
+                let km;
+                while ((km = kfRe.exec(content))) {
+                    assert(
+                        !/(?:^|[\s;{])(?:width|height|top|left|right|bottom|margin|padding|backdrop-filter|filter|box-shadow)\s*:/i.test(km[2]),
+                        `${rel} @keyframes ${km[1]} must animate ONLY GPU compositor properties (transform/opacity/stroke-dashoffset)`
+                    );
+                }
+                const trRe = /transition\s*:\s*([^;\n}]+)/gi;
+                let tm;
+                while ((tm = trRe.exec(content))) {
+                    assert(
+                        !/\b(?:width|height|top|left|right|bottom|margin|padding|backdrop-filter|box-shadow)\b/i.test(tm[1]),
+                        `${rel} transition "${tm[1].trim()}" must not animate layout/blur/box-shadow properties`
+                    );
+                }
+            }
+
+            // 3) Zero Chromium Backdrop Root traps & Split-Layer structure invariants
+            assert(!/#agy-vault-modal\s*\{[^}]*backdrop-filter\s*:\s*blur\(/i.test(ctxJs67), "#agy-vault-modal outer backdrop must NOT apply backdrop-filter blur (kills .vm-card glass)");
+            assert(!/\.glsl-modal-box\s*\{[^}]*isolation\s*:\s*isolate/i.test(settingsCss67), ".glsl-modal-box must NOT set isolation: isolate");
+            assert(!/\.vm-cselect-menu\s*\{[^}]*isolation\s*:\s*isolate/i.test(ctxJs67), ".vm-cselect-menu must NOT set isolation: isolate");
+            assert(!/\.shell-cselect-menu\s*\{[^}]*isolation\s*:\s*isolate/i.test(shellCss67), ".shell-cselect-menu must NOT set isolation: isolate");
+            assert(playerJs67.includes('class="player-card-bg"') && playerJs67.includes('class="player-card-body"'), "Player card must isolate glass into .player-card-bg Split-Layer freeing #c-vol-pop");
+            assert(settingsCss67.includes(".modal-backdrop::before") && settingsCss67.includes(".pane.active"), "Settings modal must use .modal-backdrop::before dim and fixed .pane.active selector");
+            assert(modCss67.includes('[data-sonner-toast]') && modCss67.includes('[data-state="closed"], [data-ending-style]'), "modalsAndPopovers.css must animate Split-Layer overlays, safe exits and native toasts");
+            assert(!ideCss67.includes("data-agy-msg-enter") && !ideCss67.includes("data-agy-row-enter") && !ideCss67.includes(".agy-user-bubble:not([data-agy-seen"), "ideSurfaces.css must NOT animate chat messages or sidebar rows on mount/scroll");
+            assert(!/\[data-agy-browser-omnibox="1"\][^}]*box-shadow\s+0\.\d+s/i.test(browserCss67), "browserChrome.css omnibox must NOT transition box-shadow");
+
+            // 4) Sync Pre-Reveal Content Barrier VM test (data-agy-boot="pending" must drain privacy synchronously even in [data-testid="conversation-list-sidebar"] without waiting for queued rAF!)
+            const pendingDocEl = {
+                dataset: { agyBoot: "pending", agyPrivacy: "1", agyPrivacyStyle: "mask" },
+                getAttribute: (k) => (k === "data-agy-boot" ? pendingDocEl.dataset.agyBoot : (k === "data-agy-privacy" ? "1" : (k === "data-agy-privacy-style" ? "mask" : null))),
+                hasAttribute: (k) => k === "data-agy-boot" || k === "data-agy-privacy" || k === "data-agy-privacy-style",
+                setAttribute(k, v) { if (k === "data-agy-boot") this.dataset.agyBoot = v; },
+            };
+            const queuedRafs = [];
+            const privTextNode = { nodeType: 3, nodeValue: "Email leak@secret.dev ready", parentElement: null, parentNode: null };
+            const convListEl = {
+                nodeType: 1, tagName: "DIV", id: "", className: "", children: [], childNodes: [],
+                isConnected: true, dataset: {}, _a: new Map([["data-testid", "conversation-list-sidebar"]]),
+                getAttribute(k) { return this._a.get(k) ?? null; },
+                setAttribute(k, v) { this._a.set(k, String(v)); },
+                hasAttribute(k) { return this._a.has(k); },
+                removeAttribute(k) { this._a.delete(k); },
+                matches: (s) => s.includes("conversation-list-sidebar"),
+                closest: (s) => (s.includes("conversation-list-sidebar") ? convListEl : null),
+                querySelectorAll: () => [],
+            };
+            const privHostEl = {
+                nodeType: 1, tagName: "SPAN", id: "", className: "", children: [], childNodes: [privTextNode],
+                get firstChild() { return privTextNode; },
+                get textContent() { return privTextNode.nodeValue; },
+                parentElement: convListEl, parentNode: convListEl,
+                isConnected: true, dataset: {}, _a: new Map(),
+                getAttribute(k) { return this._a.get(k) ?? null; },
+                setAttribute(k, v) { this._a.set(k, String(v)); },
+                hasAttribute(k) { return this._a.has(k); },
+                removeAttribute(k) { this._a.delete(k); },
+                matches: () => false,
+                closest: (s) => (s.includes("conversation-list-sidebar") ? convListEl : null),
+                querySelectorAll: () => [],
+            };
+            convListEl.children.push(privHostEl);
+            convListEl.childNodes.push(privHostEl);
+            privTextNode.parentElement = privHostEl;
+            privTextNode.parentNode = privHostEl;
+            const barBodyEl = {
+                nodeType: 1, tagName: "BODY", isConnected: true, children: [convListEl], childNodes: [convListEl],
+                getAttribute: () => null, hasAttribute: () => false, setAttribute() {}, removeAttribute() {},
+                matches: () => false, closest: () => null, querySelectorAll: () => [],
+            };
+            const barDoc67 = {
+                documentElement: pendingDocEl,
+                body: barBodyEl,
+                hidden: false, visibilityState: "visible",
+                createTreeWalker: () => { let done = false; return { nextNode: () => (!done ? (done = true, privTextNode) : null) }; },
+                createElement: () => ({ style: {}, classList: { add() {}, remove() {} }, setAttribute() {}, removeAttribute() {}, getAttribute: () => null, hasAttribute: () => false, appendChild() {} }),
+                createTextNode: (t) => ({ nodeType: 3, nodeValue: t }),
+                getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
+                addEventListener() {}, removeEventListener() {},
+            };
+            let privMoCb = null;
+            const privSrc67 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/privacySpoiler.js"), "utf8");
+            const privWin67 = {
+                document: barDoc67, __AGY_EXTRAS_BOOT__: { initialAccounts: [{ id: "a1", email: "leak@secret.dev" }], initialPrivacy: { enabled: true, hideStyle: "mask" } },
+                addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+                matchMedia: () => ({ matches: false, addEventListener() {} }),
+            };
+            const privSb67 = {
+                window: privWin67, document: barDoc67, self: privWin67,
+                NodeFilter: { SHOW_TEXT: 4 }, WeakMap, WeakSet, Set, Map,
+                MutationObserver: class { constructor(cb) { privMoCb = cb; } observe() {} disconnect() {} takeRecords() { return []; } },
+                requestAnimationFrame: (fn) => { queuedRafs.push(fn); return queuedRafs.length; },
+                cancelAnimationFrame() {},
+                EXT_PRIVACY_ENABLED: true, accountsList: [{ id: "a1", email: "leak@secret.dev" }],
+                isTabVisible: true, isHostWindowFocused: () => true,
+                console, Math, Date, Number, String, Boolean, Array, Object, RegExp, Error,
+            };
+            privWin67.window = privWin67;
+            vm.runInNewContext(privSrc67, privSb67, { filename: "privacy.barrier67.test.js" });
+            assert(!privTextNode.nodeValue.includes("leak@secret.dev"), "Boot-pending initial pass must mask email synchronously");
+            privTextNode.nodeValue = "Contact leak@secret.dev now";
+            privMoCb([{ type: "childList", target: convListEl, addedNodes: [privHostEl] }]);
+            assert(!privTextNode.nodeValue.includes("leak@secret.dev"), "During data-agy-boot='pending', Privacy MutationObserver must drain sidebar nodes synchronously without deferring to rAF");
+            assert.strictEqual(queuedRafs.length, 0, "Pending boot drain must NOT queue rAF deferral");
+
+            // Once revealed (data-agy-boot='ready'), sidebar virtualized rows cleanly coalesce into rAF queue
+            pendingDocEl.dataset.agyBoot = "ready";
+            privTextNode.nodeValue = "Warm leak@secret.dev row";
+            privMoCb([{ type: "childList", target: convListEl, addedNodes: [privHostEl] }]);
+            assert.strictEqual(queuedRafs.length, 1, "Under data-agy-boot='ready', sidebar row scan defers to rAF budget until flushed");
+            queuedRafs.shift()();
+            assert(!privTextNode.nodeValue.includes("leak@secret.dev"), "Flushed rAF masks deferred sidebar row");
+
+            // 5) Settings Modal motion helpers VM verification (synchronous close state + .closing / data-agy-closing + reduceMotion skip)
+            const setJs67 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/settingsModal.js"), "utf8");
+            const mkSmEl = (id = "", extra = {}) => {
+                const cls = new Set();
+                const attrs = new Map();
+                return {
+                    id, hidden: false, dataset: {}, _attrs: attrs,
+                    style: { setProperty() {}, removeProperty() {} },
+                    classList: {
+                        add: (...a) => a.forEach((x) => cls.add(x)),
+                        remove: (...a) => a.forEach((x) => cls.delete(x)),
+                        toggle: (x, f) => { const on = f === undefined ? !cls.has(x) : Boolean(f); if (on) cls.add(x); else cls.delete(x); return on; },
+                        contains: (x) => cls.has(x),
+                    },
+                    setAttribute: (k, v) => attrs.set(k, String(v)),
+                    getAttribute: (k) => attrs.get(k) ?? null,
+                    removeAttribute: (k) => attrs.delete(k),
+                    querySelectorAll: () => [],
+                    ...extra,
+                };
+            };
+            const smTimers67 = [];
+            let smTid = 1;
+            const smHeadLeft = mkSmEl("hl");
+            const smBackdrop = mkSmEl("backdrop");
+            const smDepGroup = mkSmEl("sec-dep");
+            smDepGroup.dataset.collapsed = "false";
+            const smToast = mkSmEl("settings-io-toast");
+            const smMap = new Map([
+                [".panel-head-left", smHeadLeft],
+                ["#backdrop", smBackdrop],
+                ["#sec-dep", smDepGroup],
+                ["#settings-io-toast", smToast],
+            ]);
+            const smHelperSnippet = setJs67.match(/const _smCloseTimers[\s\S]*?function setDepCollapsed\([\s\S]*?\n\}/)[0];
+            const smSb = {
+                state: { reduceMotion: false },
+                backdrop: smBackdrop,
+                shadowHost: { getAttribute: () => (smSb.state.reduceMotion ? "1" : "0") },
+                document: { documentElement: { getAttribute: () => (smSb.state.reduceMotion ? "1" : "0") } },
+                window: { matchMedia: () => ({ matches: false }) },
+                $: (sel) => smMap.get(sel) || null,
+                setTimeout: (fn, ms) => { const e = { id: smTid++, fn, ms, cleared: false }; smTimers67.push(e); return e.id; },
+                clearTimeout: (id) => { const f = smTimers67.find((x) => x.id === id); if (f) f.cleared = true; },
+                requestAnimationFrame: (fn) => { fn(); return 1; },
+                cancelAnimationFrame() {},
+                WeakMap, Set, Boolean, String, Error,
+            };
+            vm.runInNewContext(smHelperSnippet, smSb, { filename: "settingsModal.motion67.test.js" });
+            smSb.setOpenAnimated(smBackdrop, true, "open", "closing", 195);
+            assert(smBackdrop.classList.contains("open") && !smBackdrop.classList.contains("closing"), "Opening modal must add .open cleanly");
+            smSb.triggerSettingsHeadSwap();
+            assert(smHeadLeft.classList.contains("agy-head-swap"), "Tab switch head swap must apply .agy-head-swap");
+            smSb.setDepCollapsed(smDepGroup, true);
+            assert.strictEqual(smDepGroup.dataset.collapsed, "true", "setDepCollapsed must update dataset.collapsed synchronously");
+            assert.strictEqual(smDepGroup.getAttribute("data-agy-collapsing"), "1", "Live collapse inside open modal must mark data-agy-collapsing='1'");
+            smSb.setHiddenAnimated(smToast, true, 135);
+            assert.strictEqual(smToast.hidden, true, "Toast hide must set hidden=true synchronously");
+            assert.strictEqual(smToast.getAttribute("data-agy-closing"), "1", "Visible toast must receive transient data-agy-closing='1'");
+            smSb.setOpenAnimated(smBackdrop, false, "open", "closing", 160);
+            assert(!smBackdrop.classList.contains("open") && smBackdrop.classList.contains("closing"), "Modal close must remove .open synchronously and hold .closing during fade out");
+            for (const t of smTimers67) if (!t.cleared) t.fn();
+            assert(!smBackdrop.classList.contains("closing") && smToast.getAttribute("data-agy-closing") === null && smDepGroup.getAttribute("data-agy-collapsing") === null, "Completed exit timers must clear closing attributes/classes");
+            smSb.state.reduceMotion = true;
+            smSb.setOpenAnimated(smBackdrop, true, "open", "closing", 195);
+            smSb.setOpenAnimated(smBackdrop, false, "open", "closing", 160);
+            assert(!smBackdrop.classList.contains("closing"), "reduceMotion must skip .closing timer synchronously");
+        }
+
+        // ---- [68/68] Performance, Responsiveness, Post-Splash Replay & Multi-Account Wallpaper Playback Regressions ----
+        {
+            console.log("[68/68] Testing budgeted boot hydration, splash reveal replay, warm tab switch latency & multi-account video recovery...");
+            const i18nSrc68 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/i18nEngine.js"), "utf8");
+            const privSrc68 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/privacySpoiler.js"), "utf8");
+            const rtSrc68 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8");
+            const setSrc68 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/settingsModal.js"), "utf8");
+            const tmSrc68 = fs.readFileSync(path.join(ROOT, "customization/agy/services/tabManager.js"), "utf8");
+            const wpCss68 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/wallpaperLayer.css"), "utf8");
+            const modCss68 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/modalsAndPopovers.css"), "utf8");
+            const ideCss68 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/ideSurfaces.css"), "utf8");
+            const shCss68 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/shell.css"), "utf8");
+            const tbSrc68 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/tabbar.js"), "utf8");
+            const pkSrc68 = fs.readFileSync(path.join(ROOT, "customization/agy/shell/picker.js"), "utf8");
+
+            // 1) Startup hydration must remain time-budgeted (zero unbounded synchronous freeze during pending boot)
+            assert(!/isBootPendingI18n\(\)\)\s*\{\s*useTimeBudget\s*=\s*false/.test(i18nSrc68), "i18nEngine must keep bounded time budget even while data-agy-boot='pending'");
+            assert(!/isBootPendingI18n\(\)[^}]*flushPendingI18nBatch\(false\)/.test(i18nSrc68), "i18nEngine MutationObserver must use time-budgeted flush during pending boot");
+            assert(privSrc68.includes("isBulkMount") && privSrc68.includes("queueDeferredPrivacyNode(n)"), "privacySpoiler must defer bulk boot subtrees via rAF instead of blocking startup synchronously");
+
+            // 2) Barrier dedup + hidden-behind-splash replay + detached video restore in __agyPreSyncFrame (VM verification)
+            assert(rtSrc68.includes("everVisiblyRevealed") && rtSrc68.includes("canReplayUnseen"), "themeRuntime must track everVisiblyRevealed so unseen splash/hidden reveals replay cleanly when visible");
+            assert(!tmSrc68.includes('replayReveal: true, view: "tabbar"') && !tbSrc68.includes("canReplaySplash"), "tabManager & tabbar must NEVER replay/reset an already-visible TabBar back to pending when splash dismisses");
+            assert(pkSrc68.includes("everVisiblyRevealed") && pkSrc68.includes("canReplayUnseen"), "picker.js must track everVisiblyRevealed for first-visible entrance after hidden pre-warm");
+
+            // Real VM check for themeRuntime + settingsModal multi-account video resume (>8s uptime, document.hasFocus override & detachedBgVideoSrc restore)
+            const wpPlugin68 = require(path.join(ROOT, "customization/agy/plugins/wallpaperPlugin.js"));
+            const bundle68 = wpPlugin68.buildInjectedJs("acc2", {}, 55680, "tok68", { initialTabVisible: false });
+            const timers68 = [];
+            let tid68 = 1;
+            const winEvs68 = new Map();
+            const docEvs68 = new Map();
+            const mkEl68 = (tag, id = "") => {
+                const attrs = new Map();
+                const cls = new Set();
+                const smap = new Map();
+                const st = {
+                    display: "", opacity: "", transform: "", filter: "", objectFit: "", colorScheme: "",
+                    setProperty: (k, v) => smap.set(k, String(v)),
+                    getPropertyValue: (k) => smap.get(k) || "",
+                    removeProperty: (k) => smap.delete(k),
+                };
+                const ch = [];
+                const el = {
+                    nodeType: 1, tagName: String(tag).toUpperCase(), id, dataset: {}, style: st, children: ch, childNodes: ch,
+                    hidden: false, muted: true, volume: 0.35, playbackRate: 1, paused: true, readyState: 3, currentTime: 0, duration: 12,
+                    _src: "",
+                    get src() { return el._src; },
+                    set src(v) { el._src = String(v || ""); if (el._src) attrs.set("src", el._src); else attrs.delete("src"); },
+                    get currentSrc() { return el._src; },
+                    _evs: new Map(),
+                    addEventListener: (ev, fn) => { if (!el._evs.has(ev)) el._evs.set(ev, []); el._evs.get(ev).push(fn); },
+                    removeEventListener() {},
+                    dispatchEvent: (ev) => { const t = typeof ev === "string" ? ev : ev.type; for (const f of (el._evs.get(t) || []).slice()) f(typeof ev === "object" ? ev : { type: t }); },
+                    classList: {
+                        add: (...a) => a.forEach((x) => cls.add(x)),
+                        remove: (...a) => a.forEach((x) => cls.delete(x)),
+                        toggle: (x, f) => { const on = f === undefined ? !cls.has(x) : Boolean(f); if (on) cls.add(x); else cls.delete(x); return on; },
+                        contains: (x) => cls.has(x),
+                    },
+                    setAttribute: (k, v) => attrs.set(k, String(v)),
+                    getAttribute: (k) => attrs.get(k) ?? null,
+                    hasAttribute: (k) => attrs.has(k),
+                    removeAttribute: (k) => { attrs.delete(k); if (k === "src") el._src = ""; },
+                    get firstChild() { return ch[0] || null; },
+                    insertBefore: (c, ref) => { const idx = ref ? ch.indexOf(ref) : -1; if (idx >= 0) ch.splice(idx, 0, c); else ch.push(c); c.parentNode = el; c.parentElement = el; return c; },
+                    prepend: (...ns) => { for (let i = ns.length - 1; i >= 0; i--) if (typeof ns[i] === "object" && ns[i]) el.insertBefore(ns[i], ch[0] || null); },
+                    appendChild: (c) => { ch.push(c); c.parentNode = el; c.parentElement = el; return c; },
+                    append: (...ns) => { for (const n of ns) if (typeof n === "object" && n) el.appendChild(n); },
+                    querySelector: () => null, querySelectorAll: () => [], getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 800, right: 1280, bottom: 800 }),
+                    play: () => { el.paused = false; el.playCalls = (el.playCalls || 0) + 1; return Promise.resolve(); },
+                    pause: () => { el.paused = true; },
+                    load: () => {},
+                    attachShadow: () => mkEl68("shadow"),
+                    playCalls: 0,
+                };
+                return el;
+            };
+            const html68 = mkEl68("html");
+            const head68 = mkEl68("head");
+            const body68 = mkEl68("body");
+            const root68 = mkEl68("div", "root");
+            body68.appendChild(root68);
+            let nowMs68 = 100000;
+            let hasFocus68 = false;
+            const doc68 = {
+                documentElement: html68, head: head68, body: body68, readyState: "complete", visibilityState: "hidden", hidden: true,
+                hasFocus: () => hasFocus68,
+                createElement: (t) => mkEl68(t), createTextNode: (t) => ({ nodeType: 3, nodeValue: t }),
+                getElementById: (id) => (id === "root" ? root68 : (id === "agy-wallpaper-layer" ? body68.children.find((c) => c.id === "agy-wallpaper-layer") || null : null)),
+                querySelector: () => null, querySelectorAll: () => [],
+                addEventListener: (ev, fn) => { if (!docEvs68.has(ev)) docEvs68.set(ev, []); docEvs68.get(ev).push(fn); },
+                removeEventListener() {},
+                dispatchEvent: (ev) => { const t = typeof ev === "string" ? ev : ev.type; for (const f of (docEvs68.get(t) || []).slice()) f(typeof ev === "object" ? ev : { type: t }); },
+            };
+            const win68 = {
+                innerWidth: 1440, innerHeight: 900, devicePixelRatio: 1, document: doc68,
+                __agyHostFocusSync: true, __agyHostWindowFocused: false,
+                matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+                addEventListener: (ev, fn) => { if (!winEvs68.has(ev)) winEvs68.set(ev, []); winEvs68.get(ev).push(fn); },
+                removeEventListener() {},
+                dispatchEvent: (ev) => { const t = typeof ev === "string" ? ev : ev.type; for (const f of (winEvs68.get(t) || []).slice()) f(typeof ev === "object" ? ev : { type: t }); },
+            };
+            const Date68 = class extends Date { static now() { return nowMs68; } };
+            const sb68 = {
+                window: win68, document: doc68, Date: Date68,
+                localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+                CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+                EventSource: class { addEventListener() {} close() {} },
+                fetch: (u) => Promise.resolve({ json: async () => (String(u).includes("/list") ? { videos: [{ id: "v68", name: "Live68", url: "/stream/0", kind: "video" }] } : {}) }),
+                setTimeout: (fn, ms) => { const e = { id: tid68++, fn, ms: Number(ms) || 0, cleared: false }; timers68.push(e); return e.id; },
+                clearTimeout: (id) => { const f = timers68.find((t) => t.id === id); if (f) f.cleared = true; },
+                setInterval: () => 1, clearInterval() {}, requestAnimationFrame: (fn) => { fn(); return 1; }, cancelAnimationFrame() {},
+                MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+                Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise, Float32Array, Uint8ClampedArray, Uint8Array, parseInt, parseFloat, isFinite, isNaN, encodeURIComponent,
+            };
+            sb68.globalThis = sb68;
+            vm.runInNewContext(bundle68, sb68, { filename: "multiAccountVideo68.test.js" });
+            const wpLayer68 = body68.children.find((c) => c.id === "agy-wallpaper-layer");
+            const bgVid68 = wpLayer68.children.find((c) => c.tagName === "VIDEO");
+            // Seed a detached video stream & simulate >30s uptime + stale blurred flag while real Electron view receives focus & visibility
+            bgVid68.src = "http://127.0.0.1:55680/stream/0?token=tok68";
+            bgVid68.pause();
+            bgVid68.removeAttribute("src");
+            // Inject deferred video source cleanly as if background account detached, then switch to acc2 with fastWarm preSync + visible + native focus
+            nowMs68 += 30000;
+            await win68.__agyPreSyncFrame({ fastWarm: true, skipVideoWait: true });
+            doc68.visibilityState = "visible";
+            doc68.hidden = false;
+            hasFocus68 = true;
+            win68.dispatchEvent({ type: "agy-tab-visibility", detail: { visible: true, postShow: true } });
+            assert(typeof setSrc68.includes === "function" && setSrc68.includes("ensureActiveBgVideoPlayback") && !setSrc68.includes("(Date.now() - initTs) < 8000"), "settingsModal must recover video pause events beyond 8s session uptime and on canplay/loadeddata");
+            assert(setSrc68.includes("lastShaderGridLang") && setSrc68.includes("lastPresetsListSig"), "settingsModal must cache shader preset & theme preset grids against click-time rebuilds");
+            // Simulate direct playback then spurious pause >8s after boot -> must auto-resume cleanly
+            bgVid68.src = "http://127.0.0.1:55680/stream/0?token=tok68";
+            bgVid68.style.display = "block";
+            win68.dispatchEvent({ type: "focus" });
+            bgVid68.dispatchEvent("canplay");
+            assert.strictEqual(bgVid68.paused, false, "Active secondary account must start playing on focus + canplay even when initial __agyHostWindowFocused was stale false");
+            const playsBeforeSpuriousPause = bgVid68.playCalls;
+            bgVid68.pause();
+            bgVid68.dispatchEvent("pause");
+            for (const t of timers68.slice()) if (!t.cleared && t.ms === 70) { t.cleared = true; t.fn(); }
+            assert.strictEqual(bgVid68.paused, false, "Spurious pause >8s after init must auto-resume cleanly");
+            assert(bgVid68.playCalls > playsBeforeSpuriousPause, "Auto-resume must invoke bgVideo.play()");
+
+            // 3) TabManager warm switch & post-show dispatch + CSS non-blocking invariants
+            assert(tmSrc68.includes("broadcastHostWindowFocus(_mainWindowFocused, tab.view.webContents)") && tmSrc68.includes("postShow: true"), "tabManager must sync host focus & dispatch postShow visibility AFTER setVisible(true)");
+            assert(tmSrc68.includes("fastWarm ?\n") || tmSrc68.includes("fastWarm"), "tabManager preSyncTargetViewBeforeShow must support snappy fastWarm budget");
+            assert(wpCss68.includes('body[data-agy-theme] :is([role="dialog"]') && wpCss68.includes("animation-play-state: running !important"), "wallpaperLayer.css must not freeze UI overlays/dynamic items during transient focus blur");
+            assert(shCss68.includes(".modal-backdrop.open") && !shCss68.includes(":not(:has(.shell-cselect.open)):hover"), "shell.css must exempt modal/tab/card enter animations from blur freeze and avoid card hover :has()");
+            assert(!modCss68.slice(modCss68.indexOf("agyPopoverEnter")).includes('[data-split-root="true"]:has([data-testid="settings-sidebar"])') && !modCss68.includes(':is(.fixed, [role="dialog"], [aria-modal="true"]):has([data-testid="post-onboarding-terms-body"])'), "modalsAndPopovers.css motion block must drop expensive split-root / .fixed :has() selectors");
+            assert(!/body\[data-agy-theme\]\s*:is\(\.agy-sidebar-row,\s*\[data-testid="conversation-row-sidebar"\],\s*\[data-testid="conversation-row-history"\]\):active\b/.test(ideCss68), "ideSurfaces.css must not promote whole multi-element sidebar rows via :active transform");
+        }
+
+        // [69/69] Cold-start optimization regressions: mediaScanner disk index cache, trimmed splash budgets, auth-screen DOM check & zero lsPool cold proxy sleep
+        {
+            console.log("[69/69] Testing cold-start speedups (mediaScanner disk cache, trimmed splash budgets, auth waitDom & zero lsPool cold sleep)...");
+            const tmp69 = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cold69-"));
+            const cfgDir69 = path.join(tmp69, "cfg");
+            const customDir69 = path.join(tmp69, "custom");
+            const wsDir69 = path.join(tmp69, "ws", "item1");
+            fs.mkdirSync(cfgDir69, { recursive: true });
+            fs.mkdirSync(customDir69, { recursive: true });
+            fs.mkdirSync(wsDir69, { recursive: true });
+            fs.writeFileSync(path.join(cfgDir69, "wallpaper_config.json"), JSON.stringify({ wallpaperDir: path.join(tmp69, "ws") }), "utf8");
+            // Minimal valid 1920x1080 PNG header for wallpaper.png
+            const png69 = Buffer.concat([
+                Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"),
+                Buffer.from([0x00, 0x00, 0x07, 0x80, 0x00, 0x00, 0x04, 0x38, 8, 6, 0, 0, 0]),
+                Buffer.alloc(16),
+            ]);
+            fs.writeFileSync(path.join(wsDir69, "wallpaper.png"), png69);
+            const prevCfg69 = process.env.AGY_CONFIG_DIR;
+            const prevCustom69 = process.env.AGY_WALLPAPERS_DIR;
+            const msPath69 = require.resolve(path.join(ROOT, "customization/agy/services/mediaScanner.js"));
+            const paths69 = require(path.join(ROOT, "customization/agy/core/paths.js"));
+            try {
+                process.env.AGY_CONFIG_DIR = cfgDir69;
+                process.env.AGY_WALLPAPERS_DIR = customDir69;
+                paths69.invalidatePathsCaches();
+                delete require.cache[msPath69];
+                const ms69a = require(msPath69);
+                ms69a.clearWallpaperCache();
+                const itemsA = ms69a.scanWallpapers(false);
+                assert.strictEqual(itemsA.length, 1, "Initial scanWallpapers must discover ws/item1");
+                const cacheFile69 = path.join(cfgDir69, "agy_wallpapers_cache.json");
+                assert(fs.existsSync(cacheFile69), "scanWallpapers must persist agy_wallpapers_cache.json for cold startups");
+
+                // Simulate cold process restart (fresh require without memory cache) -> must hit disk cache without deep subfolder readdirSync
+                delete require.cache[msPath69];
+                const ms69b = require(msPath69);
+                const origReaddir = fs.readdirSync;
+                let wsSubReaddirCalls = 0;
+                fs.readdirSync = function (p, ...rest) {
+                    if (String(p).includes("item1")) wsSubReaddirCalls++;
+                    return origReaddir.call(this, p, ...rest);
+                };
+                try {
+                    const itemsB = ms69b.scanWallpapers(false);
+                    assert.strictEqual(itemsB.length, 1, "Cold scanWallpapers must return disk-cached wallpaper list");
+                    assert.strictEqual(itemsB[0].id, itemsA[0].id);
+                    assert.strictEqual(wsSubReaddirCalls, 0, "Cold disk cache hit must skip recursive subfolder readdirSync");
+                } finally {
+                    fs.readdirSync = origReaddir;
+                }
+
+                // Adding a second folder changes root entry count -> invalidates disk cache automatically
+                const wsDir69b = path.join(tmp69, "ws", "item2");
+                fs.mkdirSync(wsDir69b, { recursive: true });
+                fs.writeFileSync(path.join(wsDir69b, "wallpaper.png"), png69);
+                delete require.cache[msPath69];
+                const ms69c = require(msPath69);
+                const itemsC = ms69c.scanWallpapers(false);
+                assert.strictEqual(itemsC.length, 2, "Adding a new wallpaper folder must invalidate agy_wallpapers_cache.json cleanly");
+                ms69c.clearWallpaperCache();
+            } finally {
+                if (prevCfg69 === undefined) delete process.env.AGY_CONFIG_DIR;
+                else process.env.AGY_CONFIG_DIR = prevCfg69;
+                if (prevCustom69 === undefined) delete process.env.AGY_WALLPAPERS_DIR;
+                else process.env.AGY_WALLPAPERS_DIR = prevCustom69;
+                paths69.invalidatePathsCaches();
+                delete require.cache[msPath69];
+                fs.rmSync(tmp69, { recursive: true, force: true });
+            }
+
+            const tmSrc69 = fs.readFileSync(path.join(ROOT, "customization/agy/services/tabManager.js"), "utf8");
+            const rtSrc69 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8");
+            const lsSrc69 = fs.readFileSync(path.join(ROOT, "customization/agy/host/lsPool.js"), "utf8");
+            const wi69 = require(path.join(ROOT, "customization/agy/services/winIsolation.js"));
+            const bs69 = require(path.join(ROOT, "customization/agy/core/bootstrap.js"));
+            const pf69 = require(path.join(ROOT, "customization/agy/services/proxyForwarding.js"));
+            assert(!lsSrc69.includes("hasWindowsProxyStartupHint") && !lsSrc69.includes("await sleep(350)"), "lsPool.js must NOT block cold LS startup with 350+500ms proxy retry sleeps");
+            assert(!tmSrc69.includes("waitDomBehindSplash ? 4500") && !tmSrc69.includes("_curtainShowingSplash ? 5200"), "tabManager.js must not hold splash curtain for 4.5-5.2s");
+            assert(rtSrc69.includes("hasInteractiveAuthOrIdeDom()") && rtSrc69.includes("isDomReadyNow"), "themeRuntime.js waitDomIfRequested must accept interactive Auth/Login DOM as ready");
+            const runnerSrc69 = wi69.buildRunnerScriptContent();
+            assert(runnerSrc69.includes("AgyJobHelper.v1.dll") && runnerSrc69.includes("-OutputAssembly"), "winIsolation runner must cache precompiled AgyJobHelper DLL to avoid cold csc.exe compiles");
+            assert(runnerSrc69.includes(".agy_proxy_sync.sig") && runnerSrc69.includes("if ($proxyRegSynced)"), "winIsolation runner must skip redundant proxy reg add and 120ms sleep unless proxy registry changed");
+
+            // Verify resolveExternalProxy runs agLs and regSettings concurrently and caps PAC fallback timeout
+            pf69.resetProxyCache();
+            let pacOpts69 = null;
+            let regStartedBeforeAgLsSettled69 = false;
+            let releaseAgLs69 = null;
+            const agLsPending69 = new Promise((r) => { releaseAgLs69 = r; });
+            const parallelProxy69 = await pf69.resolveExternalProxy({
+                force: true,
+                env: {},
+                readAgLsProxy: () => agLsPending69,
+                readSettings: () => {
+                    regStartedBeforeAgLsSettled69 = true;
+                    releaseAgLs69(null);
+                    return { enabled: true, server: "127.0.0.1:10809" };
+                },
+                resolveSystemProxy: async (_u, o) => { pacOpts69 = o; return []; },
+                probe: async () => true,
+            });
+            assert.strictEqual(regStartedBeforeAgLsSettled69, true, "resolveExternalProxy must query readSettings concurrently with readAgLsProxy");
+            assert.strictEqual(parallelProxy69?.hostPort, "127.0.0.1:10809");
+
+            pf69.resetProxyCache();
+            await pf69.resolveExternalProxy({
+                force: true,
+                env: {},
+                readAgLsProxy: async () => null,
+                readSettings: async () => ({ enabled: false, server: "" }),
+                resolveSystemProxy: async (_u, o) => { pacOpts69 = o; return []; },
+            });
+            assert(pacOpts69 && pacOpts69.timeoutMs <= 900, `resolveExternalProxy must cap PAC resolveProxy fallback timeout (got ${pacOpts69?.timeoutMs})`);
+
+            const wpPluginSrc69 = fs.readFileSync(path.join(ROOT, "customization/agy/plugins/wallpaperPlugin.js"), "utf8");
+            const exPluginSrc69 = fs.readFileSync(path.join(ROOT, "customization/agy/plugins/extrasPlugin.js"), "utf8");
+            assert(wpPluginSrc69.includes("_assembledCssCache") && wpPluginSrc69.includes("_assembledJsTailCache"), "wallpaperPlugin must cache assembled CSS and static JS tail across tabs");
+            assert(exPluginSrc69.includes("_assembledExtrasTailCache"), "extrasPlugin must cache assembled static JS tail across tabs");
+        }
+
+        // [70/70] Frame-by-frame recording audit fixes: 0ms TabBar reset flash, no boot-veil luma pulse, 2x rAF on fastWarm switches, capturePage frame confirmation & background warmup
+        {
+            console.log("[70/70] Testing frame-by-frame recording fixes (no TabBar replay, no veil pulse, preSync paint gate, confirmCompositorFrame & bg warmup)...");
+            const wpCss70 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/wallpaperLayer.css"), "utf8");
+            const tmSrc70 = fs.readFileSync(path.join(ROOT, "customization/agy/services/tabManager.js"), "utf8");
+            const rtSrc70 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8");
+
+            // 1) wallpaperLayer.css must not fade out #agy-wallpaper-layer::after while data-agy-boot-veil="1" is active (no 6.5s/12.2s bright pulse)
+            assert(wpCss70.includes('html[data-agy-boot="revealing"]:not([data-agy-reduce-motion="1"]):not([data-agy-boot-veil="1"]) #agy-wallpaper-layer::after'), "wallpaperLayer.css must guard revealing fade-out against active data-agy-boot-veil='1'");
+
+            // 2) themeRuntime __agyPreSyncFrame waitPaint must ALWAYS run rAF even when skipVideoWait=true
+            const preSyncIdx70 = rtSrc70.indexOf("window.__agyPreSyncFrame = function preSyncTabFrame");
+            const preSyncSlice70 = rtSrc70.slice(preSyncIdx70, preSyncIdx70 + 2500);
+            assert(!preSyncSlice70.includes('if (typeof requestAnimationFrame !== "function" || skipVideoWait)'), "__agyPreSyncFrame waitPaint must still wait for rAF when skipVideoWait=true");
+
+            // 3) tabManager must use transparent:true on _pickerView, confirmCompositorFrame() + >=220ms occluder wait (no 72ms blackout cutoff), and unthrottle background hydration until ui-ready
+            assert(tmSrc70.includes("async function confirmCompositorFrame(") && tmSrc70.includes("capturePage({ x: 0, y: 0, width: 1, height: 1 })"), "tabManager must verify real GPU frame composition via confirmCompositorFrame");
+            assert(tmSrc70.includes("canTransparentPrepaintAbove") && !tmSrc70.includes("Math.min(72, Math.max(24"), "tabManager must prepaint above-occluder views transparently until GPU frame settles without 72ms cutoff");
+            assert(tmSrc70.includes("_bgWarmupTimer") && tmSrc70.includes("syncViewBackgroundThrottling(wc, false)"), "tabManager must temporarily unthrottle cold background tabs during initial hydration until ui-ready");
+            const pickerCtorIdx70 = tmSrc70.indexOf("// Account Picker WebContentsView");
+            const pickerCtorSlice70 = tmSrc70.slice(pickerCtorIdx70, pickerCtorIdx70 + 450);
+            assert(pickerCtorSlice70.includes("transparent: true"), "_pickerView must allow transparent pre-paint over active tab before switching");
+        }
+
+        // [71/71] Cold-start spinner #root veil gating, composer grace wait, background tab no-replay & poster+budget __agyPreSyncFrame
+        {
+            console.log("[71/71] Testing cold-start #root spinner hide, composer grace wait, background no-replay & poster preSync...");
+            const wpLayerCss71 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/wallpaperLayer.css"), "utf8");
+            assert(wpLayerCss71.includes('html[data-agy-boot-veil="1"] :is(#root, #app)') && wpLayerCss71.includes("opacity: 0 !important"), "wallpaperLayer.css must hide #root/#app under data-agy-boot-veil='1' so white spinner never peeks through");
+            assert(wpLayerCss71.includes('html[data-agy-boot-veil="fading"] :is(#root, #app)'), "wallpaperLayer.css must crossfade #root/#app cleanly under data-agy-boot-veil='fading'");
+
+            const runBootVm71 = async ({ initialTabVisible, initialMedia }) => {
+                const timers71 = [];
+                const rafQueue71 = [];
+                const winEvs71 = new Map();
+                const moCallbacks71 = [];
+                const fetchCalls71 = [];
+                let i18nRefreshCount71 = 0;
+                let privacyRefreshCount71 = 0;
+                let i18nDuringVeilSet = 0;
+                const matchSimpleSel71 = (el, part) => {
+                    const p = part.trim();
+                    if (!p) return false;
+                    if (p === "*") return true;
+                    let rest = p;
+                    const classMatches = [];
+                    rest = rest.replace(/\.([A-Za-z0-9_-]+)/g, (_, cls) => { classMatches.push(cls); return ""; });
+                    const attrMatches = [];
+                    rest = rest.replace(/\[([^\]=]+)(?:="([^"]*)")?\]/g, (_, k, v) => { attrMatches.push([k.trim(), v]); return ""; });
+                    const tagPart = rest.trim().toUpperCase();
+                    if (tagPart && el.tagName !== tagPart) return false;
+                    if (classMatches.length > 0) {
+                        const clsSet = new Set(String(el.className || "").split(/\s+/).filter(Boolean));
+                        for (const cls of classMatches) if (!clsSet.has(cls)) return false;
+                    }
+                    for (const [k, v] of attrMatches) {
+                        const got = el.getAttribute(k);
+                        if (v === undefined ? !el.hasAttribute(k) : got !== v) return false;
+                    }
+                    return true;
+                };
+                const mkEl71 = (tag, id = "", attrsObj = {}, className = "") => {
+                    const ch = [];
+                    const a = new Map();
+                    const evs = new Map();
+                    let _src = "";
+                    let _poster = "";
+                    const el = {
+                        nodeType: 1, tagName: String(tag).toUpperCase(), id, className, dataset: {},
+                        children: ch, childNodes: ch, isConnected: true, parentElement: null,
+                        complete: false, naturalWidth: 0, naturalHeight: 0, readyState: 0, videoWidth: 0, paused: true,
+                        style: {
+                            opacity: "", display: "", visibility: "", filter: "", transform: "",
+                            setProperty() {}, getPropertyValue: () => "", removeProperty() {},
+                        },
+                        get src() { return _src; },
+                        set src(v) { _src = String(v || ""); if (_src) a.set("src", _src); else a.delete("src"); },
+                        get poster() { return _poster; },
+                        set poster(v) { _poster = String(v || ""); if (_poster) a.set("poster", _poster); else a.delete("poster"); },
+                        play: async () => {}, pause() {}, load() {},
+                        decode: () => Promise.resolve(),
+                        classList: {
+                            add: (...xs) => { const s = new Set(String(el.className || "").split(/\s+/).filter(Boolean)); xs.forEach((x) => s.add(x)); el.className = [...s].join(" "); },
+                            remove: (...xs) => { const s = new Set(String(el.className || "").split(/\s+/).filter(Boolean)); xs.forEach((x) => s.delete(x)); el.className = [...s].join(" "); },
+                            contains: (x) => String(el.className || "").split(/\s+/).includes(x),
+                        },
+                        setAttribute(k, v) {
+                            if (k === "src") { el.src = v; return; }
+                            if (k === "poster") { el.poster = v; return; }
+                            a.set(k, String(v));
+                            if (k.startsWith("data-")) {
+                                const c = k.slice(5).replace(/-([a-z])/g, (_, l) => l.toUpperCase());
+                                el.dataset[c] = String(v);
+                            }
+                        },
+                        getAttribute(k) {
+                            if (k === "src") return _src || null;
+                            if (k === "poster") return _poster || null;
+                            if (k.startsWith("data-")) {
+                                const c = k.slice(5).replace(/-([a-z])/g, (_, l) => l.toUpperCase());
+                                if (c in el.dataset) return String(el.dataset[c]);
+                            }
+                            return a.has(k) ? a.get(k) : null;
+                        },
+                        hasAttribute(k) { return k === "src" ? Boolean(_src) : (k === "poster" ? Boolean(_poster) : a.has(k)); },
+                        removeAttribute(k) {
+                            if (k === "src") { _src = ""; a.delete("src"); return; }
+                            if (k === "poster") { _poster = ""; a.delete("poster"); return; }
+                            a.delete(k);
+                            if (k.startsWith("data-")) delete el.dataset[k.slice(5).replace(/-([a-z])/g, (_, l) => l.toUpperCase())];
+                        },
+                        appendChild(c) { if (c) { c.parentElement = el; ch.push(c); } return c; },
+                        prepend(c) { if (c) { c.parentElement = el; ch.unshift(c); } },
+                        append(...ns) { ns.forEach((c) => el.appendChild(c)); },
+                        remove() {},
+                        addEventListener(ev, fn) { if (!evs.has(ev)) evs.set(ev, []); evs.get(ev).push(fn); },
+                        removeEventListener(ev, fn) { const arr = evs.get(ev); if (arr) evs.set(ev, arr.filter((x) => x !== fn)); },
+                        emitEv(ev) { for (const fn of (evs.get(ev) || []).slice()) fn({ type: ev, target: el }); },
+                        matches(sel) { return String(sel || "").split(",").some((s) => matchSimpleSel71(el, s)); },
+                        closest(sel) { for (let c = el; c && c.nodeType === 1; c = c.parentElement) if (c.matches(sel)) return c; return null; },
+                        contains(node) { for (let c = node; c; c = c.parentElement) if (c === el) return true; return false; },
+                        querySelector(s) { return el.querySelectorAll(s)[0] || null; },
+                        querySelectorAll(s) {
+                            const out = [];
+                            const parts = String(s || "").split(",").map((x) => x.trim()).filter(Boolean);
+                            const walk = (n) => {
+                                for (const c of n.children) {
+                                    if (parts.some((p) => {
+                                        if (p === "#root button" || p === "#app button") return c.tagName === "BUTTON" && c.closest("#root, #app");
+                                        if (p === "#root input" || p === "#app input") return c.tagName === "INPUT" && c.closest("#root, #app");
+                                        if (p.startsWith("#")) return c.id === p.slice(1);
+                                        return matchSimpleSel71(c, p);
+                                    })) out.push(c);
+                                    walk(c);
+                                }
+                            };
+                            walk(el);
+                            return out;
+                        },
+                        getBoundingClientRect: () => ({ left: 0, top: 0, right: 1920, bottom: 1080, width: 1920, height: 1080 }),
+                        getContext: () => ({ filter: "", setTransform() {}, clearRect() {}, beginPath() {}, arc() {}, fill() {}, stroke() {}, fillRect() {}, drawImage() {}, createRadialGradient: () => ({ addColorStop() {} }), createLinearGradient: () => ({ addColorStop() {} }), getImageData: () => ({ data: new Uint8ClampedArray(64) }) }),
+                    };
+                    for (const [k, v] of Object.entries(attrsObj || {})) el.setAttribute(k, v);
+                    return el;
+                };
+                const html71 = mkEl71("html");
+                const head71 = mkEl71("head");
+                const body71 = mkEl71("body");
+                const root71 = mkEl71("div", "root");
+                html71.append(head71, body71);
+                body71.appendChild(root71);
+                const doc71 = {
+                    documentElement: html71, head: head71, body: body71,
+                    hidden: !initialTabVisible, visibilityState: initialTabVisible ? "visible" : "hidden",
+                    createElement: (t) => mkEl71(t),
+                    getElementById: (id) => (id === "root" ? root71 : (body71.querySelector("#" + id) || head71.querySelector("#" + id))),
+                    querySelector: (s) => (s === "#root button, #root input, #app button, #app input" ? root71.querySelectorAll("button, input")[0] || null : body71.querySelector(s)),
+                    querySelectorAll: (s) => body71.querySelectorAll(s),
+                    addEventListener() {}, removeEventListener() {},
+                };
+                const CE71 = class { constructor(t, o) { this.type = t; this.detail = o?.detail; } };
+                const win71 = {
+                    document: doc71, innerWidth: 1920, innerHeight: 1080, devicePixelRatio: 1, CustomEvent: CE71,
+                    matchMedia: () => ({ matches: false, addEventListener() {} }),
+                    getComputedStyle: () => ({ overflowY: "visible", backgroundColor: "rgba(0,0,0,0)", opacity: "1", filter: "none", backdropFilter: "none", getPropertyValue: () => "" }),
+                    addEventListener(ev, fn) { if (!winEvs71.has(ev)) winEvs71.set(ev, []); winEvs71.get(ev).push(fn); },
+                    removeEventListener() {},
+                    dispatchEvent(ev) { for (const fn of (winEvs71.get(ev.type) || []).slice()) fn(ev); },
+                    requestAnimationFrame: (fn) => { rafQueue71.push(fn); return rafQueue71.length; },
+                    cancelAnimationFrame() {},
+                    URL: { createObjectURL: () => "blob:b71", revokeObjectURL() {} },
+                    __agyI18n: { refresh: () => { i18nRefreshCount71++; return i18nRefreshCount71; } },
+                    __agyPrivacy: { refresh: () => { privacyRefreshCount71++; return privacyRefreshCount71; } },
+                };
+                win71.window = win71;
+                const sb71 = {
+                    window: win71, self: win71, document: doc71, console, __AgyContrast: contrast,
+                    getComputedStyle: win71.getComputedStyle,
+                    Image: class { constructor() { this.src = ""; } decode() { return Promise.resolve(); } },
+                    URL: win71.URL, CustomEvent: CE71, Date, performance: { now: () => 1000 },
+                    localStorage: { getItem: () => null, setItem() {} },
+                    requestAnimationFrame: win71.requestAnimationFrame, cancelAnimationFrame: win71.cancelAnimationFrame,
+                    setTimeout: (fn, ms) => { const it = { id: timers71.length + 1, fn, ms: Number(ms) || 0, cleared: false }; timers71.push(it); return it.id; },
+                    clearTimeout: (id) => { const f = timers71.find((t) => t.id === id); if (f) f.cleared = true; },
+                    setInterval: () => 1, clearInterval() {},
+                    fetch: async (url, opts) => {
+                        let body = null;
+                        try { body = opts?.body ? JSON.parse(opts.body) : null; } catch {}
+                        fetchCalls71.push({ url: String(url || ""), body });
+                        if (String(url).includes("/ui/ready") && body?.reason === "veil-dom-mounted") {
+                            i18nDuringVeilSet = i18nRefreshCount71;
+                        }
+                        return { ok: true, json: async () => ({ videos: [], fonts: [] }) };
+                    },
+                    EventSource: class { addEventListener() {} close() {} },
+                    MutationObserver: class { constructor(cb) { moCallbacks71.push(cb); } observe() {} disconnect() {} takeRecords() { return []; } },
+                    ResizeObserver: class { observe() {} disconnect() {} },
+                    __AGY_WP_BOOT__: {
+                        port: 12371, apiToken: "tok_71", baseTheme: wp.BASE_THEME,
+                        initialTabVisible,
+                        initialBgMode: "wallpaper", initialWallpaperEnabled: true,
+                        initialMedia,
+                        initialConfig: { bgMode: "wallpaper", wallpaperEnabled: true },
+                    },
+                    Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise, Float32Array, Uint8ClampedArray, Uint8Array, parseInt, parseFloat, isFinite, isNaN, encodeURIComponent,
+                };
+                sb71.globalThis = sb71;
+                const bundle71 = [
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/browserHoleChrome.js"), "utf8"),
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/surfaceTagger.js"), "utf8"),
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8"),
+                ].join("\n");
+                vm.runInNewContext(`(() => {\n${bundle71}\n})();`, sb71, { filename: "themeRuntime.71.test.js" });
+                const flushRaf = (ts = 1016) => { for (const fn of rafQueue71.splice(0, rafQueue71.length)) fn(ts); };
+                return { win71, doc71, html71, root71, timers71, rafQueue71, moCallbacks71, fetchCalls71, mkEl71, flushRaf, getCounts: () => ({ i18n: i18nRefreshCount71, privacy: privacyRefreshCount71, i18nDuringVeilSet }) };
+            };
+
+            // (a) Foreground cold start: hold veil over bare spinner AND partial titlebar+sidebar until composer/mainBody arrives, flushing i18n/privacy before reveal
+            const vmA = await runBootVm71({
+                initialTabVisible: true,
+                initialMedia: { id: "img71", index: 0, kind: "image", src: "http://127.0.0.1:12371/stream/0?t=tok_71" },
+            });
+            const gateTimerA = vmA.timers71.find((t) => !t.cleared && t.ms === 1600);
+            assert(gateTimerA, "Foreground VM must arm 1600ms boot gate timeout");
+            gateTimerA.fn();
+            const timeoutReadyA = vmA.fetchCalls71.find((c) => c.url.includes("/ui/ready") && c.body?.reason === "timeout-fallback");
+            assert(timeoutReadyA && timeoutReadyA.body.domReady === false, "1600ms timeout-fallback on bare spinner must report domReady: false");
+            vmA.win71.dispatchEvent(new vmA.win71.CustomEvent("agy-reveal", { detail: { cold: true, reason: "tab-show" } }));
+            vmA.flushRaf(1032);
+            vmA.flushRaf(1048);
+            assert.strictEqual(vmA.html71.dataset.agyBootVeil, "1", "Cold reveal on bare spinner must arm data-agy-boot-veil='1'");
+
+            const titlebar71 = vmA.mkEl71("div", "", { "data-testid": "title-menu-bar" });
+            const sidebar71 = vmA.mkEl71("div", "", { "aria-label": "Sidebar" });
+            vmA.root71.append(titlebar71, sidebar71);
+            for (const cb of vmA.moCallbacks71) cb([{ type: "childList", target: vmA.root71, addedNodes: [titlebar71, sidebar71] }]);
+            assert.strictEqual(vmA.html71.dataset.agyBootVeil, "1", "Must hold data-agy-boot-veil='1' after Titlebar/Sidebar mount until composer/mainBody appears or partial grace fires");
+            const partialVeilTimerA = vmA.timers71.find((t) => !t.cleared && (t.ms === 140 || t.ms === 150));
+            assert(partialVeilTimerA, "Partial Titlebar/Sidebar mount must schedule 140-150ms composer grace timer");
+
+            const composer71 = vmA.mkEl71("div", "", {}, "surface-composer");
+            vmA.root71.appendChild(composer71);
+            for (const cb of vmA.moCallbacks71) cb([{ type: "childList", target: vmA.root71, addedNodes: [composer71] }]);
+            assert.strictEqual(vmA.html71.dataset.agyBootVeil, "fading", "Mounting .surface-composer must transition boot veil '1' -> 'fading'");
+            const veilMountedReq = vmA.fetchCalls71.find((c) => c.url.includes("/ui/ready") && c.body?.reason === "veil-dom-mounted");
+            assert(veilMountedReq && veilMountedReq.body.domReady === true, "Releasing boot veil must emit /ui/ready with reason='veil-dom-mounted' and domReady: true");
+            assert(vmA.getCounts().i18nDuringVeilSet >= 1 && vmA.getCounts().privacy >= 1, "i18n and privacy refreshes must execute synchronously BEFORE boot veil fades out");
+            const fadeCleanupTimerA = vmA.timers71.find((t) => !t.cleared && t.ms === 290);
+            assert(fadeCleanupTimerA, "Boot veil release must schedule 290ms cleanup timer");
+            fadeCleanupTimerA.fn();
+            assert.strictEqual(vmA.html71.dataset.agyBootVeil, undefined, "290ms fade cleanup must clear data-agy-boot-veil");
+
+            // (b) Background tab (initialTabVisible=false, video + posterUrl): NO replay dip on tab-show, synchronous posterUrl + <=55ms cap + i18n flush in __agyPreSyncFrame
+            const vmB = await runBootVm71({
+                initialTabVisible: false,
+                initialMedia: { id: "vid71", index: 0, kind: "video", src: "http://127.0.0.1:12371/stream/0?t=tok_71", posterUrl: "http://127.0.0.1:12371/poster71.jpg" },
+            });
+            const gateTimerB = vmB.timers71.find((t) => !t.cleared && t.ms === 1600);
+            if (gateTimerB) gateTimerB.fn();
+            const bgSb71 = vmB.mkEl71("div", "", { "aria-label": "Sidebar" });
+            const bgComp71 = vmB.mkEl71("div", "", {}, "surface-composer");
+            vmB.root71.append(bgSb71, bgComp71);
+            for (const cb of vmB.moCallbacks71) cb([{ type: "childList", target: vmB.root71, addedNodes: [bgSb71, bgComp71] }]);
+            assert.strictEqual(vmB.html71.dataset.agyBoot, "ready");
+            vmB.win71.dispatchEvent(new vmB.win71.CustomEvent("agy-reveal", { detail: { cold: false, reason: "tab-show" } }));
+            assert.strictEqual(vmB.html71.dataset.agyBoot, "ready", "Background tab hydrated before first view must NOT replay agyBoot='revealing' (no 500ms opacity dip on switch)");
+
+            const preSyncBeforeCounts = vmB.getCounts();
+            const preTimersBefore = vmB.timers71.length;
+            const bgVid71 = vmB.doc71.querySelector("video") || vmB.doc71.body.querySelector("video");
+            assert(bgVid71, "Background wallpaper layer must have <video> element");
+            let preSyncDone = false;
+            const preSyncPromise = vmB.win71.__agyPreSyncFrame(220, { reason: "tab-show", restoreMedia: true }).then((ok) => { preSyncDone = ok; return ok; });
+            assert(bgVid71.src.includes("/stream/0"), "restoreMedia in __agyPreSyncFrame must restore deferred video src");
+            assert.strictEqual(bgVid71.poster, "http://127.0.0.1:12371/poster71.jpg", "Restoring deferred video must attach INITIAL_MEDIA.posterUrl synchronously for zero black frame");
+            const addedTimersB = vmB.timers71.slice(preTimersBefore).filter((t) => !t.cleared);
+            const videoWaitTimerB = addedTimersB.find((t) => t.ms >= 40 && t.ms <= 100);
+            assert(videoWaitTimerB && videoWaitTimerB.ms <= 60, `With posterUrl fallback, __agyPreSyncFrame video wait must be capped <= 60ms (got ${videoWaitTimerB?.ms}ms)`);
+            videoWaitTimerB.fn();
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            vmB.flushRaf(1200);
+            vmB.flushRaf(1216);
+            await preSyncPromise;
+            assert.strictEqual(preSyncDone, true, "With posterUrl fallback, __agyPreSyncFrame must settle on the 55ms video cap + 2 rAFs without waiting for the 220ms outer deadline");
+            assert(vmB.getCounts().i18n > preSyncBeforeCounts.i18n && vmB.getCounts().privacy > preSyncBeforeCounts.privacy, "__agyPreSyncFrame waitPaint must synchronously flush i18n and privacy before returning frame ready");
+            bgVid71.emitEv("playing");
+            assert.strictEqual(bgVid71.poster, "", "Once restored background video starts playing, poster must be stripped cleanly");
+        }
+
+        // [72/72] Recording #6 fixes: client /poster/cache (0 ffmpeg dependency), sceneImg video poster backdrop, data-agy-prepaint-wait & instant bg Sidebar veil release
+        {
+            console.log("[72/72] Testing client /poster/cache endpoint, sceneImg video poster backdrop, prepaint-wait guard & instant bg Sidebar veil release...");
+            const os72 = require("os");
+            const wpCss72 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/wallpaperLayer.css"), "utf8");
+            assert(wpCss72.includes('html[data-agy-prepaint-wait="1"] #agy-wallpaper-layer') && wpCss72.includes("background: transparent !important"), "wallpaperLayer.css must keep #agy-wallpaper-layer transparent during data-agy-prepaint-wait='1'");
+            assert(wpCss72.includes('html[data-agy-prepaint-wait="1"] :is(#root, #app)') && wpCss72.includes("opacity: 0 !important"), "wallpaperLayer.css must hide #root/#app during data-agy-prepaint-wait='1' to prevent double-exposure over outgoing tab");
+            assert(wpCss72.includes('#agy-wallpaper-layer img.agy-scene-bg[data-agy-video-poster="1"]') && wpCss72.includes("transition: none !important"), "sceneImg video poster backdrop must disable opacity transition flicker");
+
+            // 1) Client poster cache endpoint (saveClientVideoPosterCache + handlePosterCacheRoute + handleListRoute posterCached + SSE video-poster-ready)
+            const tmpWp72 = fs.mkdtempSync(path.join(os72.tmpdir(), "agy-poster-cache-72-"));
+            const vidFile72 = path.join(tmpWp72, "bg72.mp4");
+            fs.writeFileSync(vidFile72, Buffer.alloc(4096, 0x11));
+            const wpPath72 = require.resolve(path.join(ROOT, "customization/agy/plugins/wallpaperPlugin.js"));
+            const msPath72 = require.resolve(path.join(ROOT, "customization/agy/services/mediaScanner.js"));
+            const prevLoad72 = Module._load;
+            const fakeItems72 = [{ index: 0, id: "vid_72", name: "bg72.mp4", folder: "", source: "custom", kind: "video", filePath: vidFile72, offset: 0, size: 4096, duration: 10, width: 1920, height: 1080 }];
+            Module._load = function (request, parent, isMain) {
+                if (request === "../services/mediaScanner" || request === "./mediaScanner") {
+                    const realMs = prevLoad72.call(this, request, parent, isMain);
+                    return {
+                        ...realMs,
+                        scanWallpapers: () => fakeItems72,
+                        getActiveProfile: () => "default",
+                        getCustomWallpaperDir: () => tmpWp72,
+                        getUserDataDir: () => tmpWp72,
+                        readAppearanceConfig: () => ({}),
+                        sanitizeAppearanceConfig: (c) => c || {},
+                    };
+                }
+                return prevLoad72.call(this, request, parent, isMain);
+            };
+            delete require.cache[msPath72];
+            delete require.cache[wpPath72];
+            try {
+                const wp72 = require(wpPath72);
+                const sse72 = [];
+                const badMagicRes = wp72.saveClientVideoPosterCache("vid_72", "data:image/jpeg;base64," + Buffer.alloc(1500, 0x00).toString("base64"));
+                assert.strictEqual(badMagicRes.ok, false, "saveClientVideoPosterCache must reject non-JPEG bytes");
+                const fakeJpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(2048, 0x55)]);
+                const okSave = wp72.saveClientVideoPosterCache("vid_72", "data:image/jpeg;base64," + fakeJpg.toString("base64"), (ev, d) => sse72.push({ ev, d }));
+                assert.strictEqual(okSave.ok, true);
+                assert.strictEqual(okSave.cached, true);
+                assert.strictEqual(sse72[0]?.ev, "video-poster-ready");
+                assert.strictEqual(sse72[0]?.d?.id, "vid_72");
+                assert(Boolean(wp72.getExistingVideoPosterPath(fakeItems72[0])), "Saved client poster must immediately resolve via getExistingVideoPosterPath without ffmpeg");
+                let listJson72 = "";
+                wp72.handleListRoute({
+                    reqUrl: new URL("http://127.0.0.1:12372/list"),
+                    res: { writeHead() {}, end(s) { listJson72 = String(s || ""); } },
+                });
+                const parsedList72 = JSON.parse(listJson72);
+                assert.strictEqual(parsedList72.videos[0].posterCached, true, "/list must report posterCached:true once client poster is cached");
+            } finally {
+                Module._load = prevLoad72;
+                delete require.cache[wpPath72];
+                delete require.cache[msPath72];
+                fs.rmSync(tmpWp72, { recursive: true, force: true });
+            }
+
+            // 2) Runtime VM checks: foreground poster upload + background poster backdrop + un-cached prepaint wait + bg Sidebar instant veil release
+            const runPosterVm72 = async ({ initialTabVisible, initialMedia, noPoster = false }) => {
+                const timers72 = [];
+                const rafQ72 = [];
+                const fetchCalls72 = [];
+                const moCbs72 = [];
+                const mkEl72 = (tag, id = "", attrsObj = {}) => {
+                    const ch = [];
+                    const a = new Map();
+                    const evs = new Map();
+                    let _src = "";
+                    let _poster = "";
+                    const el = {
+                        nodeType: 1, tagName: String(tag).toUpperCase(), id, className: "", dataset: {},
+                        children: ch, childNodes: ch, isConnected: true, parentElement: null,
+                        complete: false, naturalWidth: 0, naturalHeight: 0, readyState: 0, videoWidth: 1920, videoHeight: 1080, paused: true, duration: 10, currentTime: 1,
+                        style: {
+                            opacity: "", display: "", visibility: "", filter: "", transform: "", willChange: "",
+                            setProperty() {}, getPropertyValue: () => "", removeProperty() {},
+                        },
+                        get src() { return _src; },
+                        set src(v) { _src = String(v || ""); if (_src) a.set("src", _src); else a.delete("src"); },
+                        get currentSrc() { return _src; },
+                        get poster() { return _poster; },
+                        set poster(v) { _poster = String(v || ""); if (_poster) a.set("poster", _poster); else a.delete("poster"); },
+                        play: async () => { el.paused = false; }, pause: () => { el.paused = true; }, load() {},
+                        decode: () => Promise.resolve(),
+                        getContext: () => ({ drawImage() {}, clearRect() {}, setTransform() {}, fillRect() {}, beginPath() {}, arc() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {}, createRadialGradient: () => ({ addColorStop() {} }), createLinearGradient: () => ({ addColorStop() {} }), getImageData: () => ({ data: new Uint8ClampedArray(64) }) }),
+                        toDataURL: () => "data:image/jpeg;base64," + Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(1200, 0xaa)]).toString("base64"),
+                        attachShadow: () => mkEl72("shadow"),
+                        classList: { add() {}, remove() {}, contains: () => false, toggle() {} },
+                        setAttribute(k, v) {
+                            if (k === "src") { el.src = v; return; }
+                            if (k === "poster") { el.poster = v; return; }
+                            a.set(k, String(v));
+                            if (k.startsWith("data-")) el.dataset[k.slice(5).replace(/-([a-z])/g, (_, l) => l.toUpperCase())] = String(v);
+                        },
+                        getAttribute(k) {
+                            if (k === "src") return _src || null;
+                            if (k === "poster") return _poster || null;
+                            if (k.startsWith("data-")) {
+                                const c = k.slice(5).replace(/-([a-z])/g, (_, l) => l.toUpperCase());
+                                if (c in el.dataset) return String(el.dataset[c]);
+                            }
+                            return a.has(k) ? a.get(k) : null;
+                        },
+                        hasAttribute(k) { return k === "src" ? Boolean(_src) : (k === "poster" ? Boolean(_poster) : a.has(k)); },
+                        removeAttribute(k) {
+                            if (k === "src") { _src = ""; a.delete("src"); return; }
+                            if (k === "poster") { _poster = ""; a.delete("poster"); return; }
+                            a.delete(k);
+                            if (k.startsWith("data-")) delete el.dataset[k.slice(5).replace(/-([a-z])/g, (_, l) => l.toUpperCase())];
+                        },
+                        appendChild(c) { if (c) { c.parentElement = el; ch.push(c); } return c; },
+                        prepend(c) { if (c) { c.parentElement = el; ch.unshift(c); } },
+                        append(...ns) { ns.forEach((c) => el.appendChild(c)); },
+                        remove() {},
+                        addEventListener(ev, fn) { if (!evs.has(ev)) evs.set(ev, []); evs.get(ev).push(fn); },
+                        removeEventListener() {},
+                        emitEv(ev) { for (const fn of (evs.get(ev) || []).slice()) fn({ type: ev, target: el }); },
+                        matches(sel) {
+                            return String(sel || "").split(",").some((part) => {
+                                const p = part.trim();
+                                const m = p.match(/^\[([^\]=]+)="([^"]*)"\]$/);
+                                if (m) return el.getAttribute(m[1]) === m[2];
+                                if (p.startsWith("#")) return el.id === p.slice(1);
+                                return p.toUpperCase() === el.tagName;
+                            });
+                        },
+                        closest(sel) { for (let c = el; c && c.nodeType === 1; c = c.parentElement) if (c.matches(sel)) return c; return null; },
+                        contains(node) { for (let c = node; c; c = c.parentElement) if (c === el) return true; return false; },
+                        querySelector(s) { return el.querySelectorAll(s)[0] || null; },
+                        querySelectorAll(s) {
+                            const out = [];
+                            const walk = (n) => {
+                                for (const c of n.children) {
+                                    if (c.matches(s)) out.push(c);
+                                    walk(c);
+                                }
+                            };
+                            walk(el);
+                            return out;
+                        },
+                        getBoundingClientRect: () => ({ left: 0, top: 0, right: 1920, bottom: 1080, width: 1920, height: 1080 }),
+                    };
+                    for (const [k, v] of Object.entries(attrsObj || {})) el.setAttribute(k, v);
+                    return el;
+                };
+                const html72 = mkEl72("html");
+                const head72 = mkEl72("head");
+                const body72 = mkEl72("body");
+                const root72 = mkEl72("div", "root");
+                html72.append(head72, body72);
+                body72.appendChild(root72);
+                const doc72 = {
+                    documentElement: html72, head: head72, body: body72,
+                    hidden: !initialTabVisible, visibilityState: initialTabVisible ? "visible" : "hidden",
+                    createElement: (t) => mkEl72(t),
+                    getElementById: (id) => (id === "root" ? root72 : (body72.querySelector("#" + id) || head72.querySelector("#" + id))),
+                    querySelector: (s) => (s === "#root button, #root input, #app button, #app input" ? null : body72.querySelector(s)),
+                    querySelectorAll: (s) => body72.querySelectorAll(s),
+                    addEventListener() {}, removeEventListener() {},
+                };
+                const CE72 = class { constructor(t, o) { this.type = t; this.detail = o?.detail; } };
+                const winEvs72 = new Map();
+                const win72 = {
+                    document: doc72, innerWidth: 1920, innerHeight: 1080, devicePixelRatio: 1, CustomEvent: CE72,
+                    matchMedia: () => ({ matches: false, addEventListener() {} }),
+                    getComputedStyle: () => ({ overflowY: "visible", backgroundColor: "rgba(0,0,0,0)", opacity: "1", filter: "none", backdropFilter: "none", getPropertyValue: () => "" }),
+                    addEventListener(ev, fn) { if (!winEvs72.has(ev)) winEvs72.set(ev, []); winEvs72.get(ev).push(fn); },
+                    removeEventListener() {},
+                    dispatchEvent(ev) { for (const fn of (winEvs72.get(ev.type) || []).slice()) fn(ev); },
+                    requestAnimationFrame: (fn) => { rafQ72.push(fn); return rafQ72.length; },
+                    cancelAnimationFrame() {},
+                    URL: { createObjectURL: () => "blob:b72", revokeObjectURL() {} },
+                };
+                win72.window = win72;
+                const sb72 = {
+                    window: win72, self: win72, document: doc72, console, __AgyContrast: contrast,
+                    getComputedStyle: win72.getComputedStyle,
+                    Image: class { constructor() { this.src = ""; } decode() { return Promise.resolve(); } },
+                    URL: win72.URL, CustomEvent: CE72, Date, performance: { now: () => 1000 },
+                    localStorage: { getItem: () => null, setItem() {} },
+                    requestAnimationFrame: win72.requestAnimationFrame, cancelAnimationFrame: win72.cancelAnimationFrame,
+                    setTimeout: (fn, ms) => { const it = { id: timers72.length + 1, fn, ms: Number(ms) || 0, cleared: false }; timers72.push(it); return it.id; },
+                    clearTimeout: (id) => { const f = timers72.find((t) => t.id === id); if (f) f.cleared = true; },
+                    setInterval: () => 1, clearInterval() {},
+                    fetch: async (u, o) => { fetchCalls72.push({ url: String(u || ""), method: o?.method || "GET", body: o?.body }); return { ok: true, json: async () => ({ videos: [], fonts: [] }) }; },
+                    EventSource: class { addEventListener() {} close() {} },
+                    MutationObserver: class { constructor(cb) { moCbs72.push(cb); } observe() {} disconnect() {} takeRecords() { return []; } },
+                    ResizeObserver: class { observe() {} disconnect() {} },
+                    __AGY_WP_BOOT__: {
+                        port: 12372, apiToken: "tok_72", baseTheme: wp.BASE_THEME,
+                        initialTabVisible, initialBgMode: "wallpaper", initialWallpaperEnabled: true,
+                        initialMedia: noPoster ? { id: "vid72", index: 0, kind: "video", src: "http://127.0.0.1:12372/stream/0?t=tok_72" } : initialMedia,
+                        initialConfig: { bgMode: "wallpaper", wallpaperEnabled: true },
+                    },
+                    Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise, Float32Array, Uint8ClampedArray, Uint8Array, parseInt, parseFloat, isFinite, isNaN, encodeURIComponent,
+                };
+                sb72.globalThis = sb72;
+                const bundle72 = [
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/browserHoleChrome.js"), "utf8"),
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/surfaceTagger.js"), "utf8"),
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8"),
+                    fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/settingsModal.js"), "utf8"),
+                ].join("\n");
+                vm.runInNewContext(`(() => {\n${bundle72}\n})();`, sb72, { filename: "poster72.test.js" });
+                const flushRaf = (ts = 1016) => { for (const fn of rafQ72.splice(0, rafQ72.length)) fn(ts); };
+                return { win72, doc72, html72, root72, timers72, rafQ72, fetchCalls72, moCbs72, mkEl72, flushRaf };
+            };
+
+            // (a) Foreground video without posterUrl uploads client frame poster after playing
+            const fgVm72 = await runPosterVm72({ initialTabVisible: true, noPoster: true });
+            const fgVid72 = fgVm72.doc72.body.querySelector("video");
+            fgVid72.readyState = 3;
+            fgVid72.paused = false;
+            fgVid72.emitEv("playing");
+            const upTimer72 = fgVm72.timers72.find((t) => !t.cleared && t.ms === 450);
+            assert(upTimer72, "Foreground video without cached poster must schedule 450ms idle client poster capture");
+            upTimer72.fn();
+            const postCacheCall72 = fgVm72.fetchCalls72.find((c) => c.url.includes("/poster/cache"));
+            assert(postCacheCall72 && JSON.parse(postCacheCall72.body).id === "vid72", "Idle client poster upload must POST JPEG to /poster/cache");
+
+            // (b) Background tab with cached posterUrl pre-loads sceneImg backdrop immediately, releases veil on Sidebar mount, and swaps to video cleanly on playing
+            const bgVmPoster72 = await runPosterVm72({
+                initialTabVisible: false,
+                initialMedia: { id: "vid72", index: 0, kind: "video", src: "http://127.0.0.1:12372/stream/0?t=tok_72", posterUrl: "http://127.0.0.1:12372/poster/0?t=tok_72" },
+            });
+            const bgSceneImg72 = bgVmPoster72.doc72.body.querySelector("img");
+            const bgVid72 = bgVmPoster72.doc72.body.querySelector("video");
+            assert.strictEqual(bgSceneImg72.getAttribute("data-agy-video-poster"), "1", "Background video tab with posterUrl must pre-arm sceneImg video poster backdrop before switch");
+            assert.strictEqual(bgSceneImg72.src, "http://127.0.0.1:12372/poster/0?t=tok_72");
+            assert.strictEqual(bgSceneImg72.style.opacity, "1");
+            const bgGate72 = bgVmPoster72.timers72.find((t) => !t.cleared && t.ms === 1600);
+            bgGate72.fn();
+            assert.strictEqual(bgVmPoster72.html72.dataset.agyBootVeil, "1");
+            const bgSb72 = bgVmPoster72.mkEl72("div", "", { "aria-label": "Sidebar" });
+            bgVmPoster72.root72.appendChild(bgSb72);
+            for (const cb of bgVmPoster72.moCbs72) cb([{ type: "childList", target: bgVmPoster72.root72, addedNodes: [bgSb72] }]);
+            assert.strictEqual(bgVmPoster72.html72.dataset.agyBootVeil, undefined, "Background tab with Sidebar mounted must release boot veil immediately without 150ms stall");
+
+            // Simulate decoded poster image -> __agyPreSyncFrame skips wait & skips prepaintWait cleanly
+            bgSceneImg72.complete = true;
+            bgSceneImg72.naturalWidth = 1920;
+            bgVmPoster72.win72.__agyPreSyncFrame({ fromTabSwitch: true });
+            assert.strictEqual(bgVmPoster72.html72.dataset.agyPrepaintWait, undefined, "With decoded sceneImg poster, __agyPreSyncFrame must NOT set agyPrepaintWait");
+            bgVid72.readyState = 3;
+            bgVid72.emitEv("playing");
+            bgVmPoster72.flushRaf(1032);
+            assert.strictEqual(bgSceneImg72.getAttribute("data-agy-video-poster"), null, "Once live video starts playing + 1 rAF, sceneImg video poster backdrop must clear");
+            assert.strictEqual(bgSceneImg72.style.display, "none");
+
+            // (c) Hidden 3500ms detach mirrors framePoster onto sceneImg too so warm tab return >3.5s has zero double-exposure
+            bgVmPoster72.timers72.length = 0;
+            bgVid72.src = "http://127.0.0.1:12372/stream/0?t=tok_72";
+            bgVid72.paused = false;
+            bgVmPoster72.win72.dispatchEvent(new bgVmPoster72.win72.CustomEvent("agy-tab-visibility", { detail: { visible: false } }));
+            const det72 = bgVmPoster72.timers72.find((t) => !t.cleared && t.ms === 3500);
+            assert(det72, "3500ms hidden detach must still be scheduled");
+            det72.fn();
+            assert.strictEqual(bgSceneImg72.getAttribute("data-agy-video-poster"), "1", "3500ms hidden detach must mirror captured framePoster onto sceneImg");
+            assert.strictEqual(bgSceneImg72.style.opacity, "1");
+
+            // (d) Uncached background video without poster sets data-agy-prepaint-wait='1' up to 210ms then clears cleanly
+            const bgVmNoPoster72 = await runPosterVm72({ initialTabVisible: false, noPoster: true });
+            let preNoPosterDone = false;
+            const pNoPoster = bgVmNoPoster72.win72.__agyPreSyncFrame({ fromTabSwitch: true }).then(() => { preNoPosterDone = true; });
+            assert.strictEqual(bgVmNoPoster72.html72.dataset.agyPrepaintWait, "1", "Uncached background video during tab switch must set data-agy-prepaint-wait='1' until media paints");
+            const uncachedWaitTimer = bgVmNoPoster72.timers72.find((t) => !t.cleared && t.ms === 210);
+            assert(uncachedWaitTimer, "Uncached background video without poster must hold prepaint wait up to 210ms");
+            uncachedWaitTimer.fn();
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            bgVmNoPoster72.flushRaf(1200);
+            bgVmNoPoster72.flushRaf(1216);
+            await pNoPoster;
+            assert.strictEqual(preNoPosterDone, true);
+            assert.strictEqual(bgVmNoPoster72.html72.dataset.agyPrepaintWait, undefined, "data-agy-prepaint-wait must clear cleanly before preSync finishes");
+        }
+
+        // [73/73] Recording #7/#8 regressions: zero Backdrop Roots on #root/#app/Sidebar/Composer during reveals & tab-enter,
+        // immediate poster-parity snow & depth particles before bgVideo readyState>=2, sceneImg/bgVideo transform parity & skipPrepaintWait
+        {
+            console.log("[73/73] Testing Backdrop Root elimination, immediate poster snow/particles, parallax parity & skipPrepaintWait...");
+            const wpCss73 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/wallpaperLayer.css"), "utf8");
+            const ideCss73 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/styles/ideSurfaces.css"), "utf8");
+            const rtSrc73 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8");
+            const tmSrc73 = fs.readFileSync(path.join(ROOT, "customization/agy/services/tabManager.js"), "utf8");
+            const wp73 = require(path.join(ROOT, "customization/agy/plugins/wallpaperPlugin.js"));
+            const contrast73 = require(path.join(ROOT, "customization/agy/core/colorContrast.js"));
+
+            // 1) CSS Backdrop Root invariants: #root, #app, [data-main-content-body], [aria-label="Sidebar"], and .surface-composer must NOT get opacity/will-change/animation wrappers
+            const veilFadeRule73 = wpCss73.match(/html\[data-agy-boot-veil="fading"\][^\{]*:is\(#root,\s*#app\)\s*\{([^\}]*)\}/);
+            assert(veilFadeRule73 && !/animation\s*:\s*agyBootFadeIn/.test(veilFadeRule73[1]) && veilFadeRule73[1].includes("will-change: auto"), "wallpaperLayer.css must not turn #root/#app into an opacity/will-change Backdrop Root during reveal");
+            assert(!/:is\(#root,\s*#app[^)]*\)[^\{]*\{[^}]*agyBootFadeIn/.test(wpCss73), "wallpaperLayer.css must not animate agyBootFadeIn on #root/#app");
+            assert(!/html\[data-agy-boot="revealing"\][^\n]*\[aria-label="Sidebar"\]\s*\{/.test(ideCss73), "ideSurfaces.css must animate [aria-label='Sidebar'] > * rather than the glass Sidebar container itself");
+            assert(!/html\[data-agy-boot="revealing"\][^\n]*\[data-main-content-body\]\s*\{/.test(ideCss73), "ideSurfaces.css must not animate [data-main-content-body] (Backdrop Root ancestor of .surface-composer)");
+            assert(!/html\[data-agy-boot="revealing"\][^\n]*\.surface-composer\s*\{/.test(ideCss73), "ideSurfaces.css must animate .surface-composer > * rather than .surface-composer itself");
+            assert(!/html\[data-agy-tab-enter="1"\][^\n]*\[data-main-content-body\]\s*\{/.test(ideCss73), "ideSurfaces.css agyUiTabSettle must not animate [data-main-content-body] directly");
+            assert(tmSrc73.includes("skipPrepaintWait: Boolean(isBehindOccluder)") && tmSrc73.includes("forwardTabBarParallaxNorm"), "tabManager.js must pass skipPrepaintWait for occluded views & expose forwardTabBarParallaxNorm");
+
+            // 2) Real VM test: video wallpaper with decoded poster paints snow + depth particles immediately (readyState=0), keeps sceneImg===bgVideo transform parity & handles skipPrepaintWait
+            let pendingDecode73 = null;
+            let arcDraws73 = 0;
+            const rafQueue73 = [];
+            const winEvs73 = new Map();
+            const mkS73 = () => {
+                const p = new Map();
+                return {
+                    display: "", opacity: "", filter: "", transform: "", willChange: "", objectFit: "", colorScheme: "", width: "", height: "", left: "", top: "",
+                    setProperty: (k, v) => p.set(k, String(v)),
+                    getPropertyValue: (k) => p.get(k) || "",
+                    removeProperty: (k) => p.delete(k),
+                };
+            };
+            const mkE73 = (tag, id = "") => {
+                const ch = [];
+                const a = new Map();
+                const evs = new Map();
+                const e = {
+                    nodeType: 1, tagName: String(tag).toUpperCase(), id, className: "", dataset: {}, children: ch, childNodes: ch, style: mkS73(),
+                    isConnected: true, src: "", complete: false, naturalWidth: 0, naturalHeight: 0, width: 0, height: 0,
+                    readyState: 0, paused: true, muted: true, volume: 0.25, playbackRate: 1, duration: 15, currentTime: 0,
+                    parentElement: null,
+                    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+                    setAttribute(k, v) { a.set(k, String(v)); if (k.startsWith("data-")) e.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v); },
+                    getAttribute(k) { return k === "src" ? (e.src || null) : (a.has(k) ? a.get(k) : null); },
+                    hasAttribute(k) { return k === "src" ? Boolean(e.src) : a.has(k); },
+                    removeAttribute(k) { a.delete(k); if (k === "src") e.src = ""; },
+                    appendChild(c) { if (c) { c.parentElement = e; ch.push(c); } return c; },
+                    prepend(c) { if (c) { c.parentElement = e; ch.unshift(c); } },
+                    append(...ns) { ns.forEach((c) => e.appendChild(c)); },
+                    remove() {},
+                    addEventListener(ev, fn) { if (!evs.has(ev)) evs.set(ev, []); evs.get(ev).push(fn); },
+                    removeEventListener() {},
+                    emitEv(ev) { for (const fn of (evs.get(ev) || []).slice()) fn({ type: ev }); },
+                    matches: () => false, closest: () => null, contains: () => false,
+                    querySelector(s) { return s.startsWith("#") ? e.querySelectorAll(s)[0] || null : null; },
+                    querySelectorAll(s) {
+                        const out = [];
+                        const idSel = s.startsWith("#") ? s.slice(1) : "";
+                        const walk = (n) => { for (const c of n.children) { if (idSel && c.id === idSel) out.push(c); walk(c); } };
+                        walk(e);
+                        return out;
+                    },
+                    getBoundingClientRect: () => ({ left: 0, top: 0, right: 1920, bottom: 1040, width: 1920, height: 1040 }),
+                    getContext: () => ({
+                        filter: "", setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+                        arc() { arcDraws73++; }, fill() {}, stroke() {}, fillRect() {}, drawImage() {},
+                        createRadialGradient: () => ({ addColorStop() {} }), createLinearGradient: () => ({ addColorStop() {} }),
+                    }),
+                    decode() { return new Promise((r) => { pendingDecode73 = r; }); },
+                    play: () => Promise.resolve(), pause() {},
+                };
+                return e;
+            };
+            const html73 = mkE73("html");
+            const head73 = mkE73("head");
+            const body73 = mkE73("body");
+            const root73 = mkE73("div", "root");
+            html73.append(head73, body73);
+            body73.appendChild(root73);
+            const doc73 = {
+                documentElement: html73, head: head73, body: body73, hidden: false, visibilityState: "visible",
+                createElement: (t) => mkE73(t),
+                getElementById: (id) => (id === "root" ? root73 : (body73.querySelector("#" + id) || head73.querySelector("#" + id))),
+                querySelector: () => null, querySelectorAll: () => [],
+                addEventListener() {}, removeEventListener() {},
+            };
+            const CE73 = class { constructor(t, o) { this.type = t; this.detail = o?.detail; } };
+            const win73 = {
+                document: doc73, innerWidth: 1920, innerHeight: 1040, devicePixelRatio: 1, CustomEvent: CE73,
+                matchMedia: () => ({ matches: false, addEventListener() {} }),
+                getComputedStyle: () => ({ backgroundColor: "rgba(0,0,0,0)", opacity: "1", filter: "none", backdropFilter: "none", getPropertyValue: () => "" }),
+                addEventListener(ev, fn) { if (!winEvs73.has(ev)) winEvs73.set(ev, []); winEvs73.get(ev).push(fn); },
+                removeEventListener() {},
+                dispatchEvent(ev) { for (const fn of (winEvs73.get(ev.type) || []).slice()) fn(ev); },
+                requestAnimationFrame(fn) { rafQueue73.push(fn); return rafQueue73.length; },
+                cancelAnimationFrame() {},
+            };
+            win73.window = win73;
+            const sb73 = {
+                window: win73, self: win73, document: doc73, console, __AgyContrast: contrast73,
+                getComputedStyle: win73.getComputedStyle, CustomEvent: CE73, Date, performance: { now: () => 2000 },
+                localStorage: { getItem: () => null, setItem() {} },
+                requestAnimationFrame: win73.requestAnimationFrame, cancelAnimationFrame: win73.cancelAnimationFrame,
+                setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+                fetch: async () => ({ ok: true, json: async () => ({ videos: [], fonts: [] }) }),
+                EventSource: class { addEventListener() {} close() {} },
+                MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+                ResizeObserver: class { observe() {} disconnect() {} },
+                __AGY_WP_BOOT__: {
+                    port: 12373, apiToken: "tok_73", baseTheme: wp73.BASE_THEME,
+                    initialTabVisible: true, initialBgMode: "wallpaper", initialWallpaperEnabled: true,
+                    initialParallax: { nx: 0.45, ny: -0.35 },
+                    initialMedia: { id: "vid73", index: 0, kind: "video", src: "http://127.0.0.1:12373/stream/0?t=tok_73", posterUrl: "http://127.0.0.1:12373/poster/0?t=tok_73" },
+                    initialConfig: { bgMode: "wallpaper", wallpaperEnabled: true, parallaxEnabled: true, parallaxStrength: 1.0, weatherMode: "snow" },
+                },
+                Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise, Float32Array, Uint8ClampedArray, Uint8Array, parseInt, parseFloat, isFinite, isNaN, encodeURIComponent,
+            };
+            sb73.globalThis = sb73;
+            const bundle73 = [
+                fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/browserHoleChrome.js"), "utf8"),
+                fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/surfaceTagger.js"), "utf8"),
+                rtSrc73,
+            ].join("\n");
+            vm.runInNewContext(`(() => {\n${bundle73}\n})();`, sb73, { filename: "videoAudit73.test.js" });
+
+            const layer73 = doc73.getElementById("agy-wallpaper-layer");
+            const img73 = layer73.children.find((c) => c.tagName === "IMG");
+            const vid73 = layer73.children.find((c) => c.tagName === "VIDEO");
+            const snap73 = win73.__agyThemeApi.getFxRuntimeSnapshot();
+            assert(Math.abs(snap73.parallaxX) > 1 && Math.abs(snap73.parallaxY) > 1, "Initial parallax pose must snap on runtime boot without waiting for 4s jump");
+            assert.strictEqual(img73.style.transform, vid73.style.transform, "Decoded poster sceneImg must inherit identical parallax transform as bgVideo on frame 0");
+            // While poster is not yet decoded, particles stay gated; once poster decode resolves, snow & depth particles paint immediately BEFORE bgVideo readyState>=2
+            img73.complete = true; img73.naturalWidth = 1920;
+            img73.emitEv("load");
+            arcDraws73 = 0;
+            if (typeof pendingDecode73 === "function") pendingDecode73();
+            for (let m = 0; m < 6; m++) await Promise.resolve();
+            const batch73 = rafQueue73.splice(0, rafQueue73.length);
+            for (const fn of batch73) fn(2016);
+            assert(arcDraws73 > 0, "Once video poster sceneImg finishes decode(), snow and bokeh particles must paint on frame 0 without waiting for bgVideo readyState>=2");
+
+            // Occluded skipPrepaintWait must NOT hide #root, and __agySetParallaxTarget must schedule smooth FX frame
+            win73.__agyPreSyncFrame({ fromTabSwitch: true, skipPrepaintWait: true, parallax: { nx: -0.2, ny: 0.4 } });
+            assert.strictEqual(html73.dataset.agyPrepaintWait, undefined, "skipPrepaintWait=true must NEVER hide #root with data-agy-prepaint-wait='1'");
+            assert.strictEqual(win73.__agySyncParallaxImmediate({ nx: 0.75, ny: -0.25 }), true, "__agySyncParallaxImmediate must apply outgoing pose immediately");
+            const snapImm73 = win73.__agyThemeApi.getFxRuntimeSnapshot();
+            assert(snapImm73.parallaxX < 0 && snapImm73.parallaxY > 0 && img73.style.transform === vid73.style.transform, "__agySyncParallaxImmediate must update both bgVideo & poster sceneImg transforms immediately");
+            win73.__agySetParallaxTarget(-0.8, -1.0);
+            assert.strictEqual(win73.__agyThemeApi.getFxRuntimeSnapshot().parallaxSettled, false, "__agySetParallaxTarget must smoothly start parallax glide across TabBar");
         }
     } finally {
         Module._load = origLoad;

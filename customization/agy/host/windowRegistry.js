@@ -7,6 +7,7 @@ const tabBarHeightByWindow = new WeakMap();
 const accountTabWebContentsByWindow = new WeakMap();
 const accountTabWebContentsSet = new WeakSet();
 const hubSurfaceTransparentByView = new WeakMap();
+const curtainSetVisibleByWindow = new WeakMap();
 const singleWindowHubContentsSet = new Set();
 const singleWindowUserZoomFactorMap = new WeakMap();
 const singleWindowRestoringZoom = new WeakSet();
@@ -156,6 +157,7 @@ function registerTabHostWindow(win, opts = {}) {
     accountTabWebContentsByWindow.set(win, new Set());
     if (opts.initialView) st?.hubViewByWindow?.set(win, opts.initialView);
     if (opts.curtainView) st?.hubCurtainViewByWindow?.set(win, opts.curtainView);
+    if (typeof opts.setCurtainVisible === "function") curtainSetVisibleByWindow.set(win, opts.setCurtainVisible);
     if (opts.curtainColor) st?.hubCurtainColorByWindow?.set(win, opts.curtainColor);
     if (typeof opts.tabBarHeight === "number") {
         tabBarHeightByWindow.set(win, Math.round(opts.tabBarHeight));
@@ -167,9 +169,12 @@ function registerTabHostWindow(win, opts = {}) {
         win.on?.("focus", st.notifyHubFocusChange);
         win.on?.("blur", st.notifyHubFocusChange);
     }
-    const unbindHostFocus = bindHostFocusEvents(win, () => getAllHubWebContents(win));
+    const unbindHostFocus = opts.skipHostFocusBroadcast === true
+        ? () => {}
+        : bindHostFocusEvents(win, () => getAllHubWebContents(win));
     win.once?.("closed", () => {
         unbindHostFocus();
+        curtainSetVisibleByWindow.delete(win);
         try { st?.notifyHubFocusChange?.(); } catch {}
         st?.hubViewByWindow?.delete(win);
         st?.hubCurtainViewByWindow?.delete(win);
@@ -198,6 +203,15 @@ function setActiveHubViewForWindow(win, view, tabBarHeight) {
     st?.hubSurfaceTransparentByWindow?.set(win, isTransparent);
     if (!view.webContents?.isDestroyed?.() && st?.getHubCurtainColor) {
         view.setBackgroundColor?.(isTransparent ? "#00000000" : st.getHubCurtainColor(win));
+    }
+    const setCurtainVis = curtainSetVisibleByWindow.get(win);
+    if (typeof setCurtainVis === "function") {
+        try { setCurtainVis(isTransparent); } catch {}
+    } else {
+        const curtainView = st?.hubCurtainViewByWindow?.get(win);
+        if (curtainView && !curtainView.webContents?.isDestroyed?.()) {
+            try { curtainView.setVisible?.(isTransparent); } catch {}
+        }
     }
 }
 
@@ -278,21 +292,45 @@ function setHubSurfaceTransparentForWindow(win, transparent, { hubViewByWindow, 
     if (!win || typeof win !== "object" || win.isDestroyed?.()) return;
     const hubView = hubViewByWindow?.get(win);
     const next = Boolean(transparent);
+    const curtainView = _utilsState?.hubCurtainViewByWindow?.get(win);
+    const setCurtainVis = curtainSetVisibleByWindow.get(win);
+    const syncCurtainVisibility = (vis) => {
+        if (typeof setCurtainVis === "function") {
+            try { setCurtainVis(vis); } catch {}
+            return;
+        }
+        if (!curtainView || curtainView.webContents?.isDestroyed?.()) return;
+        try {
+            if (vis && typeof win.getContentSize === "function" && typeof curtainView.setBounds === "function") {
+                const [cw, ch] = win.getContentSize();
+                const barH = getTabBarHeightForWindow(win);
+                if (cw > 0 && ch > 0) {
+                    curtainView.setBounds({ x: 0, y: barH, width: Math.round(cw), height: Math.max(0, Math.round(ch) - barH) });
+                }
+            }
+            curtainView.setVisible?.(vis);
+        } catch {}
+    };
     if (
         !hubView ||
         hubView.webContents?.isDestroyed?.() ||
         (Boolean(hubSurfaceTransparentByView.get(hubView)) === next && hubSurfaceTransparentByWindow?.get(win) === next)
     ) {
+        syncCurtainVisibility(next);
         return;
     }
     hubSurfaceTransparentByView.set(hubView, next);
     hubSurfaceTransparentByWindow?.set(win, next);
     hubView.setBackgroundColor?.(next ? "#00000000" : getHubCurtainColor(win));
+    syncCurtainVisibility(next);
 }
 
 function windowHasHubOrAccountTabWebContents(win, contents, getHubWebContentsFn) {
     return getHubWebContentsFn(win) === contents || Boolean(accountTabWebContentsByWindow.get(win)?.has(contents));
 }
+
+const SINGLE_WINDOW_REVEAL_FALLBACK_MS = 950;
+const SINGLE_WINDOW_POST_INJECT_GRACE_MS = 380;
 
 function attachSingleWindowInjector(win, hubContents) {
     if (!win || !hubContents) return;
@@ -310,10 +348,66 @@ function attachSingleWindowInjector(win, hubContents) {
     };
     hubContents.on?.("zoom-changed", onHubZoomChanged);
     const unbindHostFocus = bindHostFocusEvents(win, () => [hubContents]);
+
+    // First-frame paint gate for single-window mode (keeps raw unstyled HTML hidden until theme/widgets paint)
+    let singleViewHiddenForBoot = false;
+    let singleRevealTimer = null;
+    let singleGraceTimer = null;
+    let singleUiReady = false;
+    let singleInjectDone = false;
+    const clearSingleRevealTimers = () => {
+        if (singleRevealTimer) { clearTimeout(singleRevealTimer); singleRevealTimer = null; }
+        if (singleGraceTimer) { clearTimeout(singleGraceTimer); singleGraceTimer = null; }
+    };
+    const getSingleHubView = () => _utilsState?.hubViewByWindow?.get(win) || null;
+    const revealSingleView = (reason = "ready") => {
+        clearSingleRevealTimers();
+        if (win.isDestroyed?.() || hubContents.isDestroyed?.()) return false;
+        const hv = getSingleHubView();
+        if (singleViewHiddenForBoot && hv && typeof hv.setVisible === "function") {
+            singleViewHiddenForBoot = false;
+            try { hv.setVisible(true); } catch {}
+        }
+        try {
+            const payload = JSON.stringify({ cold: true, view: "tab", reason });
+            const res = hubContents.executeJavaScript?.(
+                `try{window.dispatchEvent(new CustomEvent("agy-reveal",{detail:${payload}}));}catch{}`,
+                true
+            );
+            if (res && typeof res.catch === "function") res.catch(() => {});
+        } catch {}
+        return true;
+    };
+    const armSingleBootGate = () => {
+        clearSingleRevealTimers();
+        singleUiReady = false;
+        singleInjectDone = false;
+        const hasInjectors = (bootstrap.getRegisteredInjectors?.() || []).length > 0;
+        const hv = getSingleHubView();
+        if (hasInjectors && hv && typeof hv.setVisible === "function") {
+            singleViewHiddenForBoot = true;
+            try { hv.setVisible(false); } catch {}
+            singleRevealTimer = setTimeout(() => {
+                singleRevealTimer = null;
+                revealSingleView("fallback-timeout");
+            }, SINGLE_WINDOW_REVEAL_FALLBACK_MS);
+            singleRevealTimer.unref?.();
+        }
+    };
+    const unsubSingleUiReady = bootstrap.on("ui-ready", (ev) => {
+        if (!ev || ev.view !== "tab") return;
+        singleUiReady = true;
+        if (singleViewHiddenForBoot && singleInjectDone) {
+            revealSingleView("ui-ready");
+        }
+    });
+    armSingleBootGate();
+
     const handleDidStartNav = (e) => {
         if (e && e.isMainFrame && !e.isSameDocument) {
             lastInjectedUrl = "";
             bootstrap.invalidateInjectedCssForWebContents?.(hubContents);
+            armSingleBootGate();
         }
     };
     const handleInject = () => {
@@ -326,15 +420,32 @@ function attachSingleWindowInjector(win, hubContents) {
         lastInjectedUrl = curUrl;
         void Promise.resolve(bootstrap.injectRendererIntoHub(hubContents))
             .then(() => {
+                if (win.isDestroyed?.() || hubContents.isDestroyed?.()) return;
+                singleInjectDone = true;
                 const f = hostWindowFocusMap.has(win) ? hostWindowFocusMap.get(win) : true;
                 broadcastHostFocusToWebContents([hubContents], f);
+                if (singleViewHiddenForBoot) {
+                    if (singleUiReady) {
+                        revealSingleView("inject-and-ready");
+                    } else if (!singleGraceTimer) {
+                        singleGraceTimer = setTimeout(() => {
+                            singleGraceTimer = null;
+                            revealSingleView("post-inject-grace");
+                        }, SINGLE_WINDOW_POST_INJECT_GRACE_MS);
+                        singleGraceTimer.unref?.();
+                    }
+                }
             })
-            .catch(() => {});
+            .catch(() => {
+                if (singleViewHiddenForBoot) revealSingleView("inject-error");
+            });
     };
     hubContents.on?.("did-start-navigation", handleDidStartNav);
     hubContents.on?.("dom-ready", handleInject);
     hubContents.on?.("did-finish-load", handleInject);
     win.on?.("closed", () => {
+        clearSingleRevealTimers();
+        try { unsubSingleUiReady(); } catch {}
         singleWindowHubContentsSet.delete(hubContents);
         unbindHostFocus();
         hubContents.off?.("zoom-changed", onHubZoomChanged);

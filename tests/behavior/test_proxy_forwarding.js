@@ -460,6 +460,372 @@ async function run() {
             try { bootstrap.registerService?.("tabManager", null); } catch {}
         }
     }
+
+    console.log("[6/6] Testing single-process Windows ACL check, ETIMEDOUT non-caching & short 2s null-proxy negative TTL...");
+    {
+        const Module = require("module");
+        const cp = require("child_process");
+        const pfPath = path.join(ROOT, "customization/agy/services/proxyForwarding.js");
+        const origLoad = Module._load;
+        const origPlatformDesc = Object.getOwnPropertyDescriptor(process, "platform");
+        let spawnMode = "timeout";
+        let psCalls = 0;
+        let lastAclEnv = "";
+        Module._load = function (request, parent, isMain) {
+            if (request === "child_process") {
+                return {
+                    ...cp,
+                    execFile(file, args, opts, cb) {
+                        const callback = typeof opts === "function" ? opts : cb;
+                        if (String(file).toLowerCase().includes("powershell")) {
+                            psCalls += 1;
+                            lastAclEnv = String(opts?.env?.AGY_ACL_CHECK_PATHS || "");
+                            if (spawnMode === "timeout") {
+                                const err = Object.assign(new Error("timed out"), { killed: true, code: "ETIMEDOUT" });
+                                process.nextTick(() => callback(err, ""));
+                                return {};
+                            }
+                            const out = JSON.stringify([
+                                { owner: "NT AUTHORITY\\SYSTEM", currentUser: "PC\\User", writeIdentities: ["S-1-5-18"] },
+                                { owner: "NT AUTHORITY\\SYSTEM", currentUser: "PC\\User", writeIdentities: ["S-1-5-18"] },
+                            ]);
+                            process.nextTick(() => callback(null, out));
+                            return {};
+                        }
+                        return cp.execFile.apply(this, arguments);
+                    },
+                };
+            }
+            return origLoad.apply(this, arguments);
+        };
+        if (process.platform !== "win32") {
+            Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+        }
+        delete require.cache[pfPath];
+        let pfFresh = null;
+        const origDateNow = Date.now;
+        try {
+            pfFresh = require(pfPath);
+            pfFresh._clearWinAclCacheForTest();
+            const testPaths = ["C:\\ProgramData\\AGUnlocker", "C:\\ProgramData\\AGUnlocker\\proxy_port"];
+
+            // 1) Timeout must fail safe WITHOUT caching failure for 15s
+            const r1 = await pfFresh.checkWindowsPathsTrustedAsync(testPaths);
+            assert.strictEqual(r1, false, "Timed-out ACL check must fail closed (false)");
+            assert.strictEqual(psCalls, 1, "checkWindowsPathsTrustedAsync must spawn PowerShell once");
+            assert(lastAclEnv.includes("AGUnlocker") && lastAclEnv.includes("proxy_port"), "Batched PowerShell ACL check must validate both dir & file in 1 spawn");
+
+            // 2) Immediate retry succeeds in ONE spawn and populates positive cache
+            spawnMode = "ok";
+            const r2 = await pfFresh.checkWindowsPathsTrustedAsync(testPaths);
+            assert.strictEqual(r2, true, "Retry right after ETIMEDOUT must NOT read a negative cached failure");
+            assert.strictEqual(psCalls, 2, "Batched check must execute exactly 1 PowerShell spawn for both paths");
+
+            // 3) Third call hits ACL cache -> 0 new PowerShell spawns
+            const r3 = await pfFresh.checkWindowsPathsTrustedAsync(testPaths);
+            assert.strictEqual(r3, true);
+            assert.strictEqual(psCalls, 2, "Warm ACL cache must skip extra PowerShell spawns for both dir & file");
+
+            // 4) Negative proxy lookup cache TTL is short (2000ms), allowing fast recovery if proxy starts right after boot
+            assert.strictEqual(pfFresh.PROXY_NULL_CACHE_TTL_MS, 2000, "PROXY_NULL_CACHE_TTL_MS must be 2000ms (never 15s negative lockout)");
+            pfFresh.resetProxyCache();
+            let simNow = 1_000_000;
+            const prevProxyEnvVars7 = {};
+        for (const k of ["AG_LS_PROXY", "ag_ls_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]) {
+            prevProxyEnvVars7[k] = process.env[k];
+            delete process.env[k];
+        }
+
+        Date.now = () => simNow;
+            let regReadCount = 0;
+            let regHasProxy = false;
+            const probeDeps = {
+                env: {},
+                readSettings: async () => {
+                    regReadCount++;
+                    return regHasProxy ? { enabled: true, server: "127.0.0.1:10809" } : { enabled: false, server: "" };
+                },
+                readAgLsProxy: async () => null,
+                resolveSystemProxy: async () => [],
+                probe: async () => false,
+            };
+            const firstNull = await pfFresh.resolveExternalProxy(probeDeps);
+            assert.strictEqual(firstNull, null);
+            regHasProxy = true;
+            simNow += 2100; // > PROXY_NULL_CACHE_TTL_MS (2000ms), well below PROXY_CACHE_TTL_MS (15000ms)
+            const recovered = await pfFresh.resolveExternalProxy({ ...probeDeps, env: { HTTPS_PROXY: "http://127.0.0.1:10809" }, probe: async () => true });
+            assert.strictEqual(recovered && recovered.url, "http://127.0.0.1:10809", "Expired 2s null-proxy cache must re-discover proxy without waiting 15s");
+        } finally {
+            Date.now = origDateNow;
+            try { pfFresh?._clearWinAclCacheForTest(); pfFresh?.resetProxyCache(); } catch {}
+            delete require.cache[pfPath];
+            Module._load = origLoad;
+            if (origPlatformDesc) Object.defineProperty(process, "platform", origPlatformDesc);
+        }
+    }
+
+    console.log("[7/7] Testing reg/HKCU 2s null-proxy expiry & lsPool cold-start proxy recovery...");
+    {
+        const EventEmitter = require("events");
+        const Module = require("module");
+        const cp = require("child_process");
+        const bootstrap = require(path.join(ROOT, "customization/agy/core/bootstrap.js"));
+        const pfPath = path.join(ROOT, "customization/agy/services/proxyForwarding.js");
+        const lsPath = path.join(ROOT, "customization/agy/host/lsPool.js");
+        const accPath = path.join(ROOT, "customization/agy/services/accountsStore.js");
+        const origLoad = Module._load;
+        const origDateNow = Date.now;
+        const origPlatformDesc = Object.getOwnPropertyDescriptor(process, "platform");
+        const prevLsSvc = bootstrap.getService("lsPool");
+
+        let simNow = 2_000_000;
+        let regEnabled = false;
+        let hkcuVal = "";
+        let spawnCount = 0;
+        const spawnEnvs = [];
+        const portChangedEvents = [];
+        const accState = { id: "default", activeAgentCount: 0, isLiveQuota: false };
+
+        const prevProxyEnvVars7 = {};
+        for (const k of ["AG_LS_PROXY", "ag_ls_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]) {
+            prevProxyEnvVars7[k] = process.env[k];
+            delete process.env[k];
+        }
+
+        Date.now = () => simNow;
+        if (process.platform !== "win32") {
+            Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+        }
+
+        Module._load = function (request, parent, isMain) {
+            if (request === "child_process") {
+                return {
+                    ...cp,
+                    execFile(file, args, opts, cb) {
+                        const callback = typeof opts === "function" ? opts : cb;
+                        const fn = String(file).toLowerCase();
+                        if (fn.includes("reg")) {
+                            const joined = Array.isArray(args) ? args.join(" ") : "";
+                            if (joined.includes("AG_LS_PROXY")) {
+                                const out = hkcuVal ? `    AG_LS_PROXY    REG_SZ    ${hkcuVal}\r\n` : "";
+                                process.nextTick(() => callback(null, out));
+                                return {};
+                            }
+                            const out = regEnabled
+                                ? "    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    127.0.0.1:20809\r\n"
+                                : "    ProxyEnable    REG_DWORD    0x0\r\n";
+                            process.nextTick(() => callback(null, out));
+                            return {};
+                        }
+                        if (fn.includes("powershell")) {
+                            process.nextTick(() => callback(new Error("no unlocker"), ""));
+                            return {};
+                        }
+                        return cp.execFile.apply(this, arguments);
+                    },
+                    spawn(_cmd, _args, opts) {
+                        spawnCount += 1;
+                        spawnEnvs.push({ ...(opts?.env || {}) });
+                        const port = 56100 + spawnCount;
+                        const proc = new EventEmitter();
+                        proc.pid = 70000 + spawnCount;
+                        proc.exitCode = null;
+                        proc.signalCode = null;
+                        proc.killed = false;
+                        proc.stdin = Object.assign(new EventEmitter(), { write() {}, end() {} });
+                        const { PassThrough } = require("stream");
+                        proc.stdout = new PassThrough();
+                        proc.stderr = new PassThrough();
+                        proc.kill = () => {
+                            proc.killed = true;
+                            proc.exitCode = 0;
+                            proc.emit("exit", 0, null);
+                        };
+                        setImmediate(() => {
+                            proc.stderr.write(`Listening on random port at ${port} for HTTPS\n`);
+                        });
+                        return proc;
+                    },
+                };
+            }
+            if (request === "electron") {
+                return {
+                    app: { getPath: () => os.tmpdir(), getVersion: () => "2.38.0", getName: () => "Antigravity", commandLine: { hasSwitch: () => false } },
+                    session: { defaultSession: { resolveProxy: async () => "DIRECT", setCertificateVerifyProc() {} } },
+                };
+            }
+            if (request.endsWith("accountsStore") || request.endsWith("accountsStore.js")) {
+                return {
+                    getAccountById: () => ({ ...accState }),
+                    getRawAccountById: () => ({ ...accState }),
+                };
+            }
+            return origLoad.apply(this, arguments);
+        };
+
+        delete require.cache[pfPath];
+        delete require.cache[lsPath];
+        let pf7 = null;
+        let ls7 = null;
+        try {
+            pf7 = require(pfPath);
+            pf7.resetProxyCache();
+
+            // 1) Null reg + HKCU caches must expire after 2000ms (not stay locked 15000ms)
+            const firstMiss = await pf7.resolveExternalProxy({
+                env: {},
+                resolveSystemProxy: async () => [],
+                probe: async () => false,
+            });
+            assert.strictEqual(firstMiss, null, "Initial unproxied probe must resolve null");
+
+            regEnabled = true;
+            simNow += 2100; // > PROXY_NULL_CACHE_TTL_MS (2000), < PROXY_CACHE_TTL_MS (15000)
+            const recoveredReg = await pf7.resolveExternalProxy({
+                env: {},
+                resolveSystemProxy: async () => [],
+                probe: async () => false,
+            });
+            assert.strictEqual(
+                recoveredReg && recoveredReg.url,
+                "http://127.0.0.1:20809",
+                "readPrimaryProxySettings disabled cache must expire after 2000ms"
+            );
+
+            // 2) lsPool.syncProfileProxyIfNeeded safely restarts only idle unauthenticated proxyless LS
+            regEnabled = false;
+            pf7.resetProxyCache();
+            ls7 = require(lsPath);
+            ls7.bindLsHostDeps({
+                lsBinary: __filename,
+                lsDefaults: { baseLsArgs: () => ["--standalone"] },
+                paths: {
+                    getActiveProfileName: () => "",
+                    getAppDataDirName: () => "antigravity",
+                    getOverrideIdeName: () => "antigravity",
+                    getLsLogPath: () => path.join(os.tmpdir(), "agy_test_ls7.log"),
+                    isDefaultProfileIsolated: () => false,
+                },
+                authBootstrap: { setActiveLanguageServerAuth() {}, redactSensitiveArgsForLog: (a) => a },
+            });
+            ls7.configureLanguageServerPool({
+                onInstancePortChanged: (k, p) => portChangedEvents.push({ k, p }),
+            });
+
+            const firstInfo = await ls7.ensureProfileServer("default", { skipColdProxyRetry: true, resolvedProxy: null });
+            assert.strictEqual(spawnCount, 1);
+            assert.strictEqual(spawnEnvs[0].HTTPS_PROXY, undefined, "Initial launch without proxy has no HTTPS_PROXY");
+
+            const activeProxy = { protocol: "http", host: "127.0.0.1", port: 20809, hostPort: "127.0.0.1:20809", url: "http://127.0.0.1:20809", isLoopback: true };
+
+            accState.activeAgentCount = 1;
+            const busyRes = await ls7.syncProfileProxyIfNeeded("default", activeProxy);
+            assert.strictEqual(busyRes.reason, "agent_busy", "Must never restart LS while an agent is active");
+            assert.strictEqual(spawnCount, 1);
+
+            accState.activeAgentCount = 0;
+            accState.isLiveQuota = true;
+            const liveRes = await ls7.syncProfileProxyIfNeeded("default", activeProxy);
+            assert.strictEqual(liveRes.reason, "already_live", "Must never restart an already-authenticated live LS by default");
+            assert.strictEqual(spawnCount, 1);
+
+            accState.isLiveQuota = false;
+            const recRes = await ls7.syncProfileProxyIfNeeded("default", activeProxy);
+            assert.strictEqual(recRes.ok, true);
+            assert.strictEqual(recRes.restarted, true, "Proxyless unauthenticated idle LS must restart once proxy recovers");
+            assert.strictEqual(spawnCount, 2);
+            assert.strictEqual(spawnEnvs[1].HTTPS_PROXY, "http://127.0.0.1:20809");
+            assert(portChangedEvents.some((e) => e.k === "default" && e.p === 56102 && e.p !== firstInfo.port), "Recovery must emit new LS port to reload tab");
+
+            const repeatRes = await ls7.syncProfileProxyIfNeeded("default", activeProxy);
+            assert.strictEqual(repeatRes.unchanged, true, "Matching launchProxySig must be idempotent");
+            assert.strictEqual(spawnCount, 2);
+
+            // Advance clock beyond 180s and upgrade proxy again while still unauthenticated (isLiveQuota=false)
+            simNow += 240_000;
+            const secondProxy = { protocol: "http", host: "127.0.0.1", port: 20810, hostPort: "127.0.0.1:20810", url: "http://127.0.0.1:20810", isLoopback: true };
+            const lateUpgradeRes = await ls7.syncProfileProxyIfNeeded("default", secondProxy, { forceOnChange: true });
+            assert.strictEqual(lateUpgradeRes.ok, true);
+            assert.strictEqual(lateUpgradeRes.restarted, true, "Unauthenticated session must allow proxy recovery/port upgrade even after >180s & prior recovery");
+            assert.strictEqual(spawnCount, 3);
+            assert.strictEqual(spawnEnvs[2].HTTPS_PROXY, "http://127.0.0.1:20810");
+
+            accState.isLiveQuota = true;
+            const thirdProxy = { protocol: "http", host: "127.0.0.1", port: 20811, hostPort: "127.0.0.1:20811", url: "http://127.0.0.1:20811", isLoopback: true };
+            const blockedLiveUpgrade = await ls7.syncProfileProxyIfNeeded("default", thirdProxy, { forceOnChange: true });
+            assert.strictEqual(blockedLiveUpgrade.reason, "already_live", "Once live quota succeeds, proxy change must NOT kill active authenticated session");
+            assert.strictEqual(spawnCount, 3);
+
+            await ls7.killLanguageServer();
+        } finally {
+            Date.now = origDateNow;
+            for (const [k, v] of Object.entries(prevProxyEnvVars7)) {
+                if (v === undefined) delete process.env[k];
+                else process.env[k] = v;
+            }
+            try { pf7?.resetProxyCache(); } catch {}
+            delete require.cache[pfPath];
+            delete require.cache[lsPath];
+            delete require.cache[accPath];
+            Module._load = origLoad;
+            if (origPlatformDesc) Object.defineProperty(process, "platform", origPlatformDesc);
+            try { bootstrap.registerService?.("lsPool", prevLsSvc || null); } catch {}
+        }
+    }
+
+    // ---- [8/8] Recording audit #4: ACL in-flight coalescing & winIsolation runner flush grace ----
+    {
+        console.log("[8/8] Testing concurrent Windows ACL coalescing, proxy probe timeout & winIsolation runner flush grace...");
+        const Module = require("module");
+        const origLoad8 = Module._load;
+        const prevPlatform8 = Object.getOwnPropertyDescriptor(process, "platform");
+        Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+        let psAclExecCount8 = 0;
+        Module._load = function (request, parent, isMain) {
+            if (request === "electron") {
+                return { app: { isPackaged: false, getPath: () => os.tmpdir() }, session: { defaultSession: { resolveProxy: async () => "DIRECT" } } };
+            }
+            if (request === "child_process") {
+                return {
+                    execFile(_bin, _args, _opts, cb) {
+                        psAclExecCount8++;
+                        setTimeout(() => {
+                            cb(null, JSON.stringify([
+                                { path: "C:\\ProgramData\\AGUnlocker", owner: "NT AUTHORITY\\SYSTEM", currentUser: "PC\\User", writeIdentities: ["S-1-5-18"] },
+                                { path: "C:\\ProgramData\\AGUnlocker\\proxy_port", owner: "NT AUTHORITY\\SYSTEM", currentUser: "PC\\User", writeIdentities: ["S-1-5-18"] },
+                            ]));
+                        }, 15);
+                    },
+                    execFileSync() { return ""; },
+                };
+            }
+            return origLoad8.call(this, request, parent, isMain);
+        };
+        const pfPath8 = path.join(ROOT, "customization/agy/services/proxyForwarding.js");
+        const wiPath8 = path.join(ROOT, "customization/agy/services/winIsolation.js");
+        delete require.cache[pfPath8];
+        try {
+            const pf8 = require(pfPath8);
+            const pA = "C:\\ProgramData\\AGUnlocker";
+            const pB = "C:\\ProgramData\\AGUnlocker\\proxy_port";
+            const [r1, r2] = await Promise.all([
+                pf8.checkWindowsPathsTrustedAsync([pA, pB]),
+                pf8.checkWindowsPathsTrustedAsync([pB, pA]),
+            ]);
+            assert.strictEqual(r1, true);
+            assert.strictEqual(r2, true);
+            assert.strictEqual(psAclExecCount8, 1, "Concurrent Windows ACL checks for identical paths must coalesce into 1 powershell.exe call");
+
+            const wiSrc8 = fs.readFileSync(wiPath8, "utf8");
+            assert(/if \(\$null -ne \$spec\.proxyRegistry\)\s*\{\s*Start-Sleep -Milliseconds 120\s*\}/.test(wiSrc8), "winIsolation agy-ls-runner.ps1 must wait 120ms for HKCU hive flush when proxyRegistry is synced");
+            const pfSrc8 = fs.readFileSync(pfPath8, "utf8");
+            assert(/const PROXY_PROBE_TIMEOUT_MS = 1200;/.test(pfSrc8), "proxyForwarding must allow 1200ms loopback proxy probe timeout under cold CPU contention");
+        } finally {
+            delete require.cache[pfPath8];
+            Module._load = origLoad8;
+            if (prevPlatform8) Object.defineProperty(process, "platform", prevPlatform8);
+        }
+    }
 }
 
 module.exports = { run };

@@ -21,6 +21,7 @@ const RENDERER_SCRIPTS_DIR = path.join(__dirname, "../renderer/scripts");
 const COLOR_CONTRAST_UMD_PATH = path.join(__dirname, "../core/colorContrast.js");
 const VALID_EXTRAS_PROFILE_ID_RE = /^[a-z0-9_-]{1,64}$/i;
 const _extrasAssetCache = new Map();
+const _assembledExtrasTailCache = new Map();
 
 let _pathsProvider = null;
 let _extrasConfigCache = {
@@ -443,6 +444,35 @@ function buildExtrasClientJs(profile, port, token = "", opts = {}) {
         const readApp = bootstrap.getService("readAppearanceConfig");
         if (typeof readApp === "function") appCfg = readApp() || null;
     } catch {}
+    let initialAccounts = null;
+    if (includeAccounts) {
+        try {
+            const accSvc = bootstrap.getService("accountsStore");
+            const snap = accSvc && typeof accSvc.getAccountsSnapshot === "function" ? accSvc.getAccountsSnapshot() : null;
+            if (snap && Array.isArray(snap.accounts) && snap.accounts.length > 0) {
+                initialAccounts = snap.accounts.map((a) => ({
+                    id: a.id,
+                    customLabel: a.customLabel || "",
+                    displayName: a.displayName || "",
+                    email: a.email || "",
+                    avatar: a.avatar || "",
+                    avatarKey: a.avatarKey || "",
+                    isolated: Boolean(a.isolated),
+                    running: Boolean(a.running),
+                    tabOpen: Boolean(a.tabOpen),
+                    status: a.status || "stopped",
+                }));
+            }
+        } catch {}
+    }
+    let initialMedia = null;
+    if (includeMedia) {
+        try {
+            const mp = bootstrap.getService("mediaPlugin");
+            const st = mp?.getLastStatus?.() || mp?.mediaDaemon?.lastStatus || null;
+            if (st && typeof st === "object") initialMedia = st;
+        } catch {}
+    }
     const bootJson = JSON.stringify({
         profile,
         port: Number(port),
@@ -450,6 +480,8 @@ function buildExtrasClientJs(profile, port, token = "", opts = {}) {
         apiToken: String(token || ""),
         initialTabVisible: opts.initialTabVisible !== false,
         initialDiskConfig,
+        ...(initialAccounts ? { initialAccounts } : {}),
+        ...(initialMedia ? { initialMedia } : {}),
         wallpaperEnabled: includeWallpaper,
         mediaEnabled: includeMedia,
         contextEnabled: includeContext,
@@ -465,25 +497,30 @@ function buildExtrasClientJs(profile, port, token = "", opts = {}) {
             },
         } : {}),
     });
-    const contrastJs = readCachedAsset(COLOR_CONTRAST_UMD_PATH);
-    const ctxJs = readCachedAsset(path.join(RENDERER_SCRIPTS_DIR, "contextAndSidebar.js"));
-    const playerJs = includeMedia ? readCachedAsset(path.join(RENDERER_SCRIPTS_DIR, "playerWidget.js")) : "";
-    const privacyJs = includePrivacy ? readCachedAsset(path.join(RENDERER_SCRIPTS_DIR, "privacySpoiler.js")) : "";
+    const tailKey = `${includeMedia ? 1 : 0}|${includePrivacy ? 1 : 0}`;
+    let tailJs = _assembledExtrasTailCache.get(tailKey);
+    if (!tailJs) {
+        const contrastJs = readCachedAsset(COLOR_CONTRAST_UMD_PATH);
+        const ctxJs = readCachedAsset(path.join(RENDERER_SCRIPTS_DIR, "contextAndSidebar.js"));
+        const playerJs = includeMedia ? readCachedAsset(path.join(RENDERER_SCRIPTS_DIR, "playerWidget.js")) : "";
+        const privacyJs = includePrivacy ? readCachedAsset(path.join(RENDERER_SCRIPTS_DIR, "privacySpoiler.js")) : "";
+        const tailParts = [contrastJs, ctxJs];
+        if (playerJs) tailParts.push(playerJs);
+        if (privacyJs) tailParts.push(privacyJs);
+        tailParts.push("    if (typeof bootExtrasRuntime === \"function\") bootExtrasRuntime();", "})();");
+        tailJs = tailParts.join("\n");
+        _assembledExtrasTailCache.set(tailKey, tailJs);
+    }
 
-    const parts = [
+    return [
         "(() => {",
         "    if (window.__agyExtrasInitialized) return;",
         "    window.__agyExtrasInitialized = true;",
         `    const __boot = ${bootJson};`,
         "    window.__AGY_EXTRAS_BOOT__ = __boot;",
         "    globalThis.__AGY_EXTRAS_BOOT__ = __boot;",
-        contrastJs,
-        ctxJs,
-    ];
-    if (playerJs) parts.push(playerJs);
-    if (privacyJs) parts.push(privacyJs);
-    parts.push("    if (typeof bootExtrasRuntime === \"function\") bootExtrasRuntime();", "})();");
-    return parts.join("\n");
+        tailJs,
+    ].join("\n");
 }
 
 async function injectSharedExtrasRuntime(injCtx) {
@@ -591,6 +628,7 @@ const extrasPlugin = {
     },
     dispose() {
         _extrasAssetCache.clear();
+        _assembledExtrasTailCache.clear();
     },
 };
 

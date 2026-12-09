@@ -438,6 +438,8 @@ function syncPanelSurfaces(docRef = document, roots = null) {
     const nextNestedHost = new Set();
     const nextNestedZ = new Set();
     const nextSettingsHost = new Set();
+    const nextAuthCards = new Set();
+    const nextAuthScreens = new Set();
     const vw = typeof window !== "undefined" && Number(window.innerWidth) > 0 ? Number(window.innerWidth) : 1280;
     const vh = typeof window !== "undefined" && Number(window.innerHeight) > 0 ? Number(window.innerHeight) : 800;
 
@@ -446,7 +448,7 @@ function syncPanelSurfaces(docRef = document, roots = null) {
     const POSITIONER_WRAPPER_SEL = '[data-radix-popper-content-wrapper], [data-radix-portal], [data-base-ui-portal], [data-floating-ui-portal], [data-headlessui-portal], [role="presentation"]';
     const POPUP_CHILD_SEL = '[role="menu"], [role="listbox"], [role="tooltip"], [data-radix-menu-content], [data-radix-popper-content-wrapper] > *, [data-slot="popover-content"], [data-slot="hover-card-content"], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="select-content"], [data-slot="tooltip-content"], [data-slot="combobox-content"], [data-radix-popover-content], [data-radix-hover-card-content], [data-radix-select-content], [data-base-ui-focusable]';
     const FLOATING_HOST_SEL = MODAL_HOST_SEL + ', ' + POPUP_CHILD_SEL + ', [data-browser-occluder="true"], .bg-popover, .surface-glass, .surface-opaque, .agy-overlay, [cmdk-dialog], [cmdk-root], [data-slot="command"], .quick-input-widget, [data-agy-surface-panel]';
-    const PREV_SURFACE_ATTR_SEL = '[data-agy-surface-panel], [data-agy-modal-backdrop="1"], [data-agy-sticky-header="1"], [data-agy-clear-bd-root="1"], [data-agy-pos-rel="1"], [data-agy-panel-inner-clear="1"], [data-agy-panel-card-clear="1"], [data-agy-nested-popup-host="1"], [data-agy-nested-z="1"], [data-agy-settings-host="1"]';
+    const PREV_SURFACE_ATTR_SEL = '[data-agy-surface-panel], [data-agy-modal-backdrop="1"], [data-agy-sticky-header="1"], [data-agy-clear-bd-root="1"], [data-agy-pos-rel="1"], [data-agy-panel-inner-clear="1"], [data-agy-panel-card-clear="1"], [data-agy-nested-popup-host="1"], [data-agy-nested-z="1"], [data-agy-settings-host="1"], [data-agy-auth-card="1"], [data-agy-auth-screen="1"]';
     const rawScopes = normalizeSurfaceScopeRoots(docRef, roots);
     let scopeRoots = null;
     if (rawScopes) {
@@ -842,6 +844,37 @@ function syncPanelSurfaces(docRef = document, roots = null) {
         }
     } catch {}
 
+    try {
+        if (!scoped && !docRef.querySelector('[aria-label="Sidebar"], [data-testid="sidebar"]')) {
+            const authButtons = docRef.querySelectorAll('button');
+            let googleBtn = null;
+            let bizBtn = null;
+            for (let i = 0; i < authButtons.length; i++) {
+                const b = authButtons[i];
+                if (!b || (typeof b.closest === "function" && b.closest('#agy-wp-shadow-host, #agy-extras-shadow-host'))) continue;
+                const txt = String(b.textContent || "").trim();
+                if (/continue with google|sign in with google|войти через google/i.test(txt)) googleBtn = b;
+                else if (/business account|корпоративный аккаунт/i.test(txt)) bizBtn = b;
+            }
+            const anchorBtn = googleBtn || bizBtn;
+            if (anchorBtn) {
+                let cardEl = anchorBtn.parentElement;
+                for (let d = 0; d < 4 && cardEl && cardEl.nodeType === 1; d++) {
+                    if (cardEl === docRef.body || cardEl === docRef.documentElement || cardEl.id === "root" || cardEl.id === "app") break;
+                    const btnsInside = typeof cardEl.querySelectorAll === "function" ? cardEl.querySelectorAll("button") : [];
+                    if (btnsInside.length >= 2) {
+                        nextAuthCards.add(cardEl);
+                        if (cardEl.parentElement && cardEl.parentElement.nodeType === 1 && cardEl.parentElement !== docRef.body && cardEl.parentElement !== docRef.documentElement) {
+                            nextAuthScreens.add(cardEl.parentElement);
+                        }
+                        break;
+                    }
+                    cardEl = cardEl.parentElement;
+                }
+            }
+        }
+    } catch {}
+
     // === PHASE 2: ALL DOM WRITES BATCHED & DIFF-CHECKED (SINGLE CLEANUP SWEEP!) ===
     const setAttrIfDiff = (el, attr, val) => {
         if (el.getAttribute(attr) !== val) el.setAttribute(attr, val);
@@ -866,6 +899,8 @@ function syncPanelSurfaces(docRef = document, roots = null) {
         if (el.getAttribute("data-agy-nested-popup-host") === "1" && !nextNestedHost.has(el)) el.removeAttribute("data-agy-nested-popup-host");
         if (el.getAttribute("data-agy-nested-z") === "1" && !nextNestedZ.has(el)) el.removeAttribute("data-agy-nested-z");
         if (el.getAttribute("data-agy-settings-host") === "1" && !nextSettingsHost.has(el)) el.removeAttribute("data-agy-settings-host");
+        if (el.getAttribute("data-agy-auth-card") === "1" && !nextAuthCards.has(el)) el.removeAttribute("data-agy-auth-card");
+        if (el.getAttribute("data-agy-auth-screen") === "1" && !nextAuthScreens.has(el)) el.removeAttribute("data-agy-auth-screen");
     }
 
     for (const el of nextModal) { setAttrIfDiff(el, "data-agy-surface-panel", "modal"); tagged++; }
@@ -880,6 +915,8 @@ function syncPanelSurfaces(docRef = document, roots = null) {
     for (const el of nextNestedHost) { setAttrIfDiff(el, "data-agy-nested-popup-host", "1"); tagged++; }
     for (const el of nextNestedZ) { setAttrIfDiff(el, "data-agy-nested-z", "1"); tagged++; }
     for (const el of nextSettingsHost) { setAttrIfDiff(el, "data-agy-settings-host", "1"); tagged++; }
+    for (const el of nextAuthCards) { setAttrIfDiff(el, "data-agy-auth-card", "1"); tagged++; }
+    for (const el of nextAuthScreens) { setAttrIfDiff(el, "data-agy-auth-screen", "1"); tagged++; }
     return tagged;
 }
 

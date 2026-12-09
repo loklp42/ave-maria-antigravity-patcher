@@ -291,6 +291,11 @@ const EXACT_RU = {
     "Applies to /btw and messages sent after this turn": "Применяется к /btw и сообщениям, отправленным после этого шага",
     "Best of N Models": "Модели Best-of-N",
     "Orchestrator": "Оркестратор",
+    "Agent Orchestrator": "Оркестратор агентов",
+    "Orchestrator (Neon)": "Оркестратор (Неон)",
+    "Orchestrator (Hydrogen)": "Оркестратор (Hydrogen)",
+    "Orchestrator (Argon)": "Оркестратор (Argon)",
+    "Orchestrator (Carbon)": "Оркестратор (Carbon)",
     "The Orchestrator's own planner": "Собственный планировщик оркестратора",
     "Thinking effort": "Глубина размышлений",
     "Reasoning effort": "Глубина размышлений",
@@ -814,6 +819,12 @@ const EXACT_RU = {
     "What should we work on?": "Над чем поработаем?",
     "What would you like to build?": "Что будем создавать?",
     "What would you like to build today?": "Что будем создавать сегодня?",
+    "What should we build?": "Что будем создавать?",
+    "What should we build today?": "Что будем создавать сегодня?",
+    "What's next?": "Что дальше?",
+    "See all": "Показать все",
+    "Ready to build": "Готов к работе",
+    "Ready to build?": "Готовы к работе?",
     "What can I help you with?": "Чем я могу помочь?",
     "What can I help you with today?": "Чем я могу помочь сегодня?",
     "How can I help you today?": "Чем я могу помочь сегодня?",
@@ -1321,6 +1332,19 @@ const EXACT_RU = {
     "Owner": "Владелец",
     "Author": "Автор",
     "Branch": "Ветка",
+    "Select branch": "Выбрать ветку",
+    "Select Branch": "Выбрать ветку",
+    "Select a branch": "Выберите ветку",
+    "Switch branch": "Переключить ветку",
+    "Create branch": "Создать ветку",
+    "Create new branch": "Создать новую ветку",
+    "Hey": "Привет",
+    "Hey,": "Привет,",
+    "Hey!": "Привет!",
+    "Hello": "Привет",
+    "Hello!": "Привет!",
+    "Hi": "Привет",
+    "Hi!": "Привет!",
     "Sent": "Отправлено",
     "Agent": "Агент",
     "Main Agent": "Основной агент",
@@ -1588,6 +1612,46 @@ const EXACT_RU = {
     "Skip Question": "Пропустить вопрос",
     "Next Question": "Следующий вопрос",
     "Previous Question": "Предыдущий вопрос",
+    "Welcome to Antigravity!": "Добро пожаловать в Antigravity!",
+    "Welcome to Antigravity": "Добро пожаловать в Antigravity",
+    "Continue with Google": "Войти через Google",
+    "Sign in with Google": "Войти через Google",
+    "Use Business Account": "Корпоративный аккаунт",
+    "Use business account": "Корпоративный аккаунт",
+    "Having trouble signing in?": "Проблемы со входом?",
+
+    // Antigravity 2.39.0: Sidebar Customize/Filters, API Keys, Conversation Forking & Browser
+    "Sort By": "Сортировка",
+    "Manual Order": "Вручную",
+    "All": "Все",
+    "Filters": "Фильтры",
+    "Last Activity": "Последняя активность",
+    "Any time": "За всё время",
+    "7 days": "7 дней",
+    "14 days": "14 дней",
+    "21 days": "21 день",
+    "Show Automations": "Показывать автоматизации",
+    "Show Plugins": "Показывать плагины",
+    "Subtitle": "Подзаголовок",
+    "Decorations": "Значки",
+    "Automatically pin conversations when you send a message. Unpin as needed to keep your Pinned list focused.": "Автоматически закреплять диалоги при отправке сообщения. Открепляйте ненужные, чтобы список закреплённых оставался компактным.",
+    "Customize Sidebar": "Настроить боковую панель",
+    "API Keys": "API-ключи",
+    "Gemini API Key": "API-ключ Gemini",
+    "Add your Google AI Studio key to use Gemini models at API pricing for chats on this computer.": "Добавьте свой ключ Google AI Studio, чтобы использовать модели Gemini по тарифам API в чатах на этом компьютере.",
+    "your Google AI Studio key": "свой ключ Google AI Studio",
+    "to use Gemini models at API pricing for chats on this computer.": "— чтобы использовать модели Gemini по тарифам API в чатах на этом компьютере.",
+    "Relaunch": "Перезапустить",
+    "Relaunch App": "Перезапустить приложение",
+    "Relaunch to apply": "Перезапустить для применения",
+    "Fork Conversation": "Создать ветку диалога",
+    "Fork conversation": "Создать ветку диалога",
+    "Fork in Current Folder": "Ветка в текущей папке",
+    "Fork in New Git Worktree": "Ветка в новом Git Worktree",
+    "Forked from": "Ответвлено от",
+    "Save Image": "Сохранить изображение",
+    "Save Image As...": "Сохранить изображение как...",
+    "Stage Mode": "Режим Stage",
 };
 
 const EXACT_LOWER_RU = Object.create(null);
@@ -1652,6 +1716,7 @@ const PLACEHOLDER_RU = [
     [/^Target text in PDF/i, "Искомый текст в PDF..."],
     [/^Write your answer/i, "Напишите свой ответ..."],
     [/^Other \(write your answer\)/i, "Другое (напишите свой ответ)"],
+    [/^Enter API key/i, "Введите API-ключ"],
 ];
 
 function pluralRu(n, one, few, many) {
@@ -1676,14 +1741,30 @@ function formatAttachmentCountRu(countStr, kindStr) {
     return n + " " + pluralRu(n, "вложение", "вложения", "вложений");
 }
 
-function translateGreetingTail(tail) {
+function translateGreetingTail(tail, lowercaseLead = false) {
     if (!tail) return "";
     const t = tail.trim();
     if (!t) return "";
-    if (EXACT_RU[t]) return " " + EXACT_RU[t];
-    const low = t.toLowerCase();
-    if (EXACT_LOWER_RU[low]) return " " + EXACT_LOWER_RU[low];
-    return " " + t;
+    let tr = EXACT_RU[t] || EXACT_LOWER_RU[t.toLowerCase()] || "";
+    if (!tr) {
+        const clean = t.replace(/^[.,!?;:\u2014\u2013—\s]+/, "").trim();
+        if (clean) {
+            tr = EXACT_RU[clean] || EXACT_LOWER_RU[clean.toLowerCase()] || "";
+            if (!tr) {
+                for (let i = 0; i < REGEX_RU.length; i++) {
+                    if (REGEX_RU[i][0].test(clean)) {
+                        tr = clean.replace(REGEX_RU[i][0], REGEX_RU[i][1]);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (!tr) return " " + t;
+    if (lowercaseLead && /^[a-z]/.test(t)) {
+        tr = tr.charAt(0).toLowerCase() + tr.slice(1);
+    }
+    return " " + tr;
 }
 
 const REGEX_RU = [
@@ -1693,13 +1774,15 @@ const REGEX_RU = [
     }],
     [/^Are you sure you want to delete the\s+(.+)\?$/i, "Вы уверены, что хотите удалить $1?"],
     [/^This will permanently delete (\d+) active conversations? within it\.$/i, "Это безвозвратно удалит $1 активных диалогов внутри."],
-    // Home Screen & Onboarding Greetings (comma optional, preserving user's name + optional trailing question)
-    [/^(Good morning|Good afternoon|Good evening|Good night|Welcome back|Welcome|Hello|Hi|Hey|Ready to work),?\s+([^.!?]+)([.!?])\s+(.+)$/i, (_, greet, name, punct, tail) => {
+    [/^Forked from\s+(.+)$/i, "Ответвлено от $1"],
+    // Home Screen & Onboarding Greetings (comma/period optional, preserving user's name + optional trailing question)
+    [/^(Good morning|Good afternoon|Good evening|Good night|Good to see you|Welcome back|Welcome|Hello|Hi|Hey|Ready to work),?\s+([^.!?,]+)([.!?,])\s+(.+)$/i, (_, greet, name, punct, tail) => {
         const gMap = {
             "good morning": "Доброе утро",
             "good afternoon": "Добрый день",
             "good evening": "Добрый вечер",
             "good night": "Доброй ночи",
+            "good to see you": "Рады видеть вас",
             "welcome back": "С возвращением",
             "welcome": "Добро пожаловать",
             "hello": "Привет",
@@ -1708,7 +1791,7 @@ const REGEX_RU = [
             "ready to work": "Готов к работе",
         };
         const ruGreet = gMap[greet.toLowerCase()] || greet;
-        return ruGreet + ", " + name.trim() + punct + translateGreetingTail(tail);
+        return ruGreet + ", " + name.trim() + punct + translateGreetingTail(tail, punct === ",");
     }],
     [/^Good morning,?\s+(.+?)([!.]?)$/i, (_, n, p) => "Доброе утро, " + n + p],
     [/^Good morning([!.,]?)$/i, (_, p) => "Доброе утро" + p],
@@ -1720,11 +1803,17 @@ const REGEX_RU = [
     [/^Good night([!.,]?)$/i, (_, p) => "Доброй ночи" + p],
     [/^Welcome back,?\s+(.+?)([!.]?)$/i, (_, n, p) => "С возвращением, " + n + p],
     [/^Welcome back([!.,]?)$/i, (_, p) => "С возвращением" + p],
-    [/^Welcome,?\s+(.+?)([!.]?)$/i, (_, n, p) => "Добро пожаловать, " + n + p],
+    [/^Good to see you,?\s+(.+?)([!.]?)$/i, (_, n, p) => "Рады видеть вас, " + n + p],
+    [/^Good to see you([!.,]?)$/i, (_, p) => "Рады видеть вас" + p],
+    [/^Welcome to\s+(.+?)([!.]?)$/i, (_, n, p) => "Добро пожаловать в " + n + p],
+    [/^Welcome,?\s+(?!to\b)(.+?)([!.]?)$/i, (_, n, p) => "Добро пожаловать, " + n + p],
     [/^Hello,?\s+(.+?)([!.]?)$/i, (_, n, p) => "Привет, " + n + p],
     [/^Hi,?\s+(.+?)([!.]?)$/i, (_, n, p) => "Привет, " + n + p],
     [/^Hey,?\s+(.+?)([!.]?)$/i, (_, n, p) => "Привет, " + n + p],
     [/^Ready to work,?\s+(.+?)([!?.]?)$/i, (_, n, p) => "Готов к работе, " + n + p],
+    [/^Ready to work([!.,]?)$/i, (_, p) => "Готов к работе" + p],
+    [/^(?:Hello|Hi|Hey)([!.,]?)$/i, (_, p) => "Привет" + p],
+    [/^Orchestrator\s*\(([^)]+)\)$/i, (_, m) => "Оркестратор (" + (/^neon$/i.test(m.trim()) ? "Неон" : m.trim()) + ")"],
 
     // SSH Host Modal dynamic strings
     [/^SSH config:\s*(.+?)\s*\(default\)$/i, (_, p) => "Конфиг SSH: " + p + " (по умолчанию)"],
@@ -1891,6 +1980,8 @@ const REGEX_RU = [
     [/^Searching\s+(.+)$/, (_, rest) => "Поиск: " + rest],
     [/^Error while\s+(.+)$/i, (_, rest) => "Ошибка: " + rest],
     [/^Show (\d+) more$/i, (_, n) => "Показать ещё " + n],
+    [/^See all\s*\((\d+)\)$/i, (_, n) => "Показать все (" + n + ")"],
+    [/^See all (\d+)$/i, (_, n) => "Показать все " + n],
 
     // Slash-command descriptions in / menu
     [/^Ask a quick question without interrupting.+$/i, "Задать быстрый вопрос, не прерывая основной диалог."],

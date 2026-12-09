@@ -485,10 +485,9 @@ if (-not (Test-Path $credPath)) {
 $encrypted = (Get-Content -Path $credPath -Raw -Encoding UTF8).Trim()
 $securePwd = ConvertTo-SecureString -String $encrypted
 
-# Compile tiny native Job Object helper so child LS is ALWAYS terminated when runner exits
+# Load precompiled native Job Object helper if cached on disk (avoids ~1-2s csc.exe compile per launch)
 $jobHelperReady = $false
-try {
-Add-Type -TypeDefinition @"
+$jobHelperSource = @"
 using System;
 using System.Runtime.InteropServices;
 
@@ -566,8 +565,41 @@ public static class AgyJobHelper {
         }
     }
 }
-"@ -ErrorAction Stop
-$jobHelperReady = $true
+"@
+try {
+    $runnerDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    $jobDllPath = if ($runnerDir) { Join-Path $runnerDir "AgyJobHelper.v1.dll" } else { "" }
+    if ($jobDllPath -and (Test-Path -LiteralPath $jobDllPath)) {
+        try {
+            Add-Type -Path $jobDllPath -ErrorAction Stop
+            $jobHelperReady = $true
+        } catch {
+            $jobHelperReady = $false
+        }
+    }
+    if (-not $jobHelperReady) {
+        if ($jobDllPath) {
+            try {
+                $tmpDllPath = Join-Path $runnerDir ("AgyJobHelper.v1." + $PID + ".tmp.dll")
+                Add-Type -TypeDefinition $jobHelperSource -OutputAssembly $tmpDllPath -ErrorAction Stop
+                if (Test-Path -LiteralPath $tmpDllPath) {
+                    if (-not (Test-Path -LiteralPath $jobDllPath)) {
+                        Move-Item -LiteralPath $tmpDllPath -Destination $jobDllPath -Force -ErrorAction SilentlyContinue
+                    } else {
+                        Remove-Item -LiteralPath $tmpDllPath -Force -ErrorAction SilentlyContinue
+                    }
+                }
+                if (Test-Path -LiteralPath $jobDllPath) {
+                    Add-Type -Path $jobDllPath -ErrorAction Stop
+                    $jobHelperReady = $true
+                }
+            } catch {}
+        }
+        if (-not $jobHelperReady) {
+            Add-Type -TypeDefinition $jobHelperSource -ErrorAction Stop
+            $jobHelperReady = $true
+        }
+    }
 } catch {
     [Console]::Error.WriteLine("[AgyRunner] Warning: AgyJobHelper compilation failed, relying on parent watchdog: " + $_.Exception.Message)
 }
@@ -596,20 +628,33 @@ function Escape-WinArg([string]$a) {
     return '"' + $escaped + '"'
 }
 
-# Sync WinINET proxy (Antigravity Unlocker 2) into the isolated user's own HKCU hive.
+# Sync WinINET proxy (Antigravity Unlocker 2) into the isolated user's own HKCU hive ONLY when state changes.
 # Runs reg.exe AS the isolated user (LOGON_WITH_PROFILE loads its hive), so no admin rights are needed.
 function Sync-IsolatedProxyRegistry($regSpec) {
-    if ($null -eq $regSpec) { return }
+    if ($null -eq $regSpec) { return $false }
+    $sigText = if ($regSpec.enable) {
+        "1|" + [string]$regSpec.server + "|" + [string]$regSpec.override
+    } else {
+        "0||"
+    }
+    $sigPath = if ($tempDir) { Join-Path $tempDir ".agy_proxy_sync.sig" } else { "" }
+    if ($sigPath -and (Test-Path -LiteralPath $sigPath)) {
+        try {
+            $prevSig = [System.IO.File]::ReadAllText($sigPath, [System.Text.Encoding]::UTF8).Trim()
+            if ($prevSig -eq $sigText) { return $false }
+        } catch {}
+    }
     $key = "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
     if ($regSpec.enable) {
         $server = [string]$regSpec.server
         $override = [string]$regSpec.override
-        if ($server -notmatch '^(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+):\d{1,5}$') { return }
-        if ($override -notmatch '^[A-Za-z0-9.;:<>\[\]*-]+$') { return }
+        if ($server -notmatch '^(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+):\d{1,5}$') { return $false }
+        if ($override -notmatch '^[A-Za-z0-9.;:<>\[\]*-]+$') { return $false }
         $cmd = 'reg add "' + $key + '" /v ProxyEnable /t REG_DWORD /d 1 /f >nul && reg add "' + $key + '" /v ProxyServer /t REG_SZ /d "' + $server + '" /f >nul && reg add "' + $key + '" /v ProxyOverride /t REG_SZ /d "' + $override + '" /f >nul'
     } else {
         $cmd = 'reg add "' + $key + '" /v ProxyEnable /t REG_DWORD /d 0 /f >nul'
     }
+    $wrote = $false
     try {
         $rp = New-Object System.Diagnostics.ProcessStartInfo
         $rp.FileName = Join-Path $env:SystemRoot "System32\cmd.exe"
@@ -624,14 +669,22 @@ function Sync-IsolatedProxyRegistry($regSpec) {
         $rProc = [System.Diagnostics.Process]::Start($rp)
         if ($rProc) {
             if (-not $rProc.WaitForExit(15000)) { try { $rProc.Kill() } catch {} }
+            elseif ($rProc.ExitCode -eq 0) {
+                $wrote = $true
+                if ($sigPath) {
+                    try { [System.IO.File]::WriteAllText($sigPath, $sigText, [System.Text.Encoding]::UTF8) } catch {}
+                }
+            }
             $rProc.Dispose()
         }
     } catch {
         [Console]::Error.WriteLine("[AgyRunner] Proxy registry sync failed: " + $_.Exception.Message)
     }
+    return $wrote
 }
 
-Sync-IsolatedProxyRegistry $spec.proxyRegistry
+$proxyRegSynced = Sync-IsolatedProxyRegistry $spec.proxyRegistry
+if ($proxyRegSynced) { if ($null -ne $spec.proxyRegistry) { Start-Sleep -Milliseconds 120 } }
 
 $argLine = (@($spec.args) | ForEach-Object { Escape-WinArg ([string]$_) }) -join ' '
 

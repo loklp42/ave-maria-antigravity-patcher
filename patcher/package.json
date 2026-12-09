@@ -1,7 +1,7 @@
 {
   "name": "ave-maria-patcher",
   "private": true,
-  "version": "2.38.0",
+  "version": "2.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

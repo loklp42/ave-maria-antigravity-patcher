@@ -220,7 +220,7 @@ class TestPatchAnchors(unittest.TestCase):
         spec.loader.exec_module(mod)
 
         changelog = open(os.path.join(ROOT, "CHANGELOG.md"), "r", encoding="utf-8").read()
-        for tag in ("v2.38.0", "v2.37.0", "v2.35.0", "v2.34.0"):
+        for tag in ("v2.2.0", "v2.1.0", "v2.0.0", "v1.1.0", "v1.0.0"):
             parsed = mod.parse_changelog_entry(changelog, tag)
             self.assertIsNotNone(parsed, f"CHANGELOG.md missing uniform entry for {tag}")
             title, body = parsed

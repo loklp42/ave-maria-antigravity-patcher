@@ -21,6 +21,21 @@ html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar]:not([data-
     color: var(--agy-fg) !important;
     box-shadow: none !important;
 }
+html[data-agy-theme-mode][data-agy-fx-budget="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) body[data-agy-theme] [data-agy-browser-chrome="1"][data-agy-browser-chrome="1"],
+html[data-agy-theme-mode][data-agy-fx-budget="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) body[data-agy-theme] [data-agy-browser-bar]:not([data-agy-browser-chrome="1"] [data-agy-browser-bar]) {
+    backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 8px)) !important;
+    -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 8px)) !important;
+}
+html[data-agy-theme-mode][data-agy-live-video="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) body[data-agy-theme] [data-agy-browser-chrome="1"][data-agy-browser-chrome="1"],
+html[data-agy-theme-mode][data-agy-live-video="1"]:not([data-agy-no-blur="1"]):not([data-agy-blur-skip="1"]) body[data-agy-theme] [data-agy-browser-bar]:not([data-agy-browser-chrome="1"] [data-agy-browser-bar]) {
+    backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 5px)) !important;
+    -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 20px), 5px)) !important;
+}
+html[data-agy-theme-mode]:is([data-agy-no-blur="1"], [data-agy-blur-skip="1"]) body[data-agy-theme] [data-agy-browser-chrome="1"][data-agy-browser-chrome="1"],
+html[data-agy-theme-mode]:is([data-agy-no-blur="1"], [data-agy-blur-skip="1"]) body[data-agy-theme] [data-agy-browser-bar]:not([data-agy-browser-chrome="1"] [data-agy-browser-bar]) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
 html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-chrome="1"] [data-agy-browser-bar] {
     background-color: transparent !important;
     background-image: none !important;
@@ -45,7 +60,7 @@ html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] [data-agy-
     border-radius: var(--agy-radius-sm) !important;
     color: var(--agy-fg-muted) !important;
     box-shadow: none !important;
-    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease !important;
+    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1)) !important;
 }
 html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] [data-agy-browser-tab="inactive"]:hover {
     background-color: var(--agy-hover-bg) !important;
@@ -58,6 +73,7 @@ html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] [data-agy-
     border-radius: var(--agy-radius-sm) !important;
     color: var(--agy-on-tinted-accent, var(--agy-fg)) !important;
     box-shadow: none !important;
+    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1)) !important;
 }
 html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] [data-agy-browser-tab] :is(span, div, p) {
     color: inherit !important;
@@ -71,7 +87,7 @@ html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] [data-agy-
     border-radius: var(--agy-radius-sm) !important;
     color: var(--agy-fg) !important;
     box-shadow: none !important;
-    transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease !important;
+    transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.12s var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1)) !important;
 }
 html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] [data-agy-browser-omnibox="1"][data-agy-browser-omnibox="1"]:hover {
     background-color: var(--agy-hover-bg) !important;
@@ -99,7 +115,20 @@ html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] :is(button
     border-radius: calc(var(--agy-radius-sm) * 0.85) !important;
     color: var(--agy-fg-muted) !important;
     box-shadow: none !important;
-    transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease !important;
+    transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease, transform 0.12s var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1)) !important;
+}
+html[data-agy-theme-mode]:not([data-agy-reduce-motion="1"]) body[data-agy-theme] [data-agy-browser-bar] [data-agy-browser-tab]:active {
+    transform: scale3d(0.97, 0.97, 1) !important;
+}
+html[data-agy-theme-mode]:not([data-agy-reduce-motion="1"]) body[data-agy-theme] [data-agy-browser-bar] :is(button, a, [role="button"]):not([data-agy-browser-tab]):not([data-agy-browser-omnibox="1"]):not([data-agy-browser-omnibox="1"] *):not(:disabled):not([aria-disabled="true"]):active {
+    transform: scale3d(0.94, 0.94, 1) !important;
+}
+@keyframes agyBrowserTabEnter {
+    from { opacity: 0; transform: translate3d(0, 4px, 0) scale3d(0.96, 0.96, 1); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale3d(1, 1, 1); }
+}
+html[data-agy-theme-mode]:not([data-agy-reduce-motion="1"]):not([data-agy-tab-hidden="1"]) body[data-agy-theme] [data-agy-browser-bar] [data-agy-btab-enter="1"] {
+    animation: agyBrowserTabEnter var(--agy-dur-ui, 155ms) var(--agy-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
 }
 html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] :is(button, a, [role="button"]):not([data-agy-browser-tab]):not([data-agy-browser-omnibox="1"]):not([data-agy-browser-omnibox="1"] *):not(:disabled):not([aria-disabled="true"]):hover {
     background-color: var(--agy-hover-bg) !important;
@@ -115,4 +144,14 @@ html[data-agy-theme-mode] body[data-agy-theme] [data-agy-browser-bar] :is(button
 }
 html[data-agy-contrast="high"] body[data-agy-theme] [data-agy-browser-bar] [data-agy-browser-omnibox="1"][data-agy-browser-omnibox="1"] {
     border-color: var(--agy-border-strong) !important;
+}
+html[data-agy-reduce-motion="1"] body[data-agy-theme] :is([data-agy-browser-chrome="1"], [data-agy-browser-bar], [data-agy-browser-tab], [data-agy-browser-omnibox="1"], [data-agy-browser-bar] *) {
+    animation: none !important;
+    transition: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+    body[data-agy-theme] :is([data-agy-browser-chrome="1"], [data-agy-browser-bar], [data-agy-browser-tab], [data-agy-browser-omnibox="1"], [data-agy-browser-bar] *) {
+        animation: none !important;
+        transition: none !important;
+    }
 }

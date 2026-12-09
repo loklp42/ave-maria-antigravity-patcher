@@ -32,7 +32,7 @@ body:
     id: version
     attributes:
       label: "Версия патчера и Antigravity"
-      value: "v2.35.0"
+      placeholder: "Например: патчер v2.2.0 / Antigravity 2.39.0"
     validations:
       required: true
 

@@ -3216,7 +3216,7 @@ async function run() {
                     const u = String(url);
                     if (u.includes("/vault/tree")) return Promise.resolve({ json: () => Promise.resolve({ ok: true, shared: { skills: [], plugins: [], hooks: [], rules: [] }, profiles: {}, accounts: [{ id: "default" }] }) });
                     if (u.includes("/vault/projects")) return Promise.resolve({ json: () => Promise.resolve({ projects: [] }) });
-                    if (u.includes("/media/lyrics")) return Promise.resolve({ json: () => Promise.resolve({ ok: true, mode: "synced", lrc: "[00:05.00] Hello\n[00:10.00] World" }) });
+                    if (u.includes("/media/lyrics")) return Promise.resolve({ json: () => Promise.resolve({ ok: true, synced: "[00:05.00] Hello\n[00:10.00] World" }) });
                     return Promise.resolve({ json: () => Promise.resolve({}) });
                 },
                 MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
@@ -3563,6 +3563,1602 @@ async function run() {
             const lsPoolSrc27 = fs.readFileSync(path.join(ROOT, "customization/agy/host/lsPool.js"), "utf8");
             assert(lsPoolSrc27.includes("resolveWslServerEnvironment") && lsPoolSrc27.includes("WSL_ENV_EXPORTS_VAR"), "lsPool.js must mirror Antigravity 2.38.0 WSL environment forwarding");
         }
+
+        // [28/28] Host window blur pauses player progress rAF, audio reactive loop, agentPulse polling & fallback pulse animations
+        {
+            console.log("[28/28] Testing host-focus blur pause for player progress rAF, audio reactive capture & agentPulse animations...");
+            const ctxSrc28 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/contextAndSidebar.js"), "utf8");
+            assert(ctxSrc28.includes('html[data-agy-window-blurred="1"] .surface-composer[data-agy-agent-pulse="1"]') && ctxSrc28.includes("animation-play-state:paused !important"), "contextAndSidebar fallback CSS must pause Agent Pulse keyframes when window loses focus");
+
+            const winEvs28 = new Map();
+            const sse28 = new Map();
+            const rafs28 = [];
+            let nextRaf28 = 1;
+            let intervalFn28 = null;
+            let pollCalls28 = 0;
+            const mkEl28 = (tag, opts = {}) => {
+                const attrs = new Map(Object.entries(opts.attrs || {}));
+                const ch = [];
+                const cls = new Set(opts.classes || []);
+                const smap = new Map();
+                const el = {
+                    nodeType: 1, tagName: String(tag || "div").toUpperCase(),
+                    id: opts.id || attrs.get("id") || "",
+                    parentElement: null, children: ch, childNodes: ch, dataset: {}, isConnected: true,
+                    textContent: opts.text || "", innerHTML: "",
+                    style: { setProperty(k, v) { smap.set(k, String(v)); }, getPropertyValue(k) { return smap.get(k) || ""; } },
+                    classList: {
+                        add(...c) { c.forEach((x) => cls.add(x)); },
+                        remove(...c) { c.forEach((x) => cls.delete(x)); },
+                        toggle(c, f) { const on = f !== undefined ? !!f : !cls.has(c); if (on) cls.add(c); else cls.delete(c); return on; },
+                        contains: (c) => cls.has(c),
+                    },
+                    setAttribute(k, v) { attrs.set(k, String(v)); },
+                    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+                    hasAttribute(k) { return attrs.has(k); },
+                    removeAttribute(k) { attrs.delete(k); },
+                    appendChild(c) { if (c && typeof c === "object") { c.parentElement = el; ch.push(c); } return c; },
+                    insertBefore(c, ref) {
+                        if (c && typeof c === "object") {
+                            c.parentElement = el;
+                            const idx = ref ? ch.indexOf(ref) : -1;
+                            if (idx >= 0) ch.splice(idx, 0, c);
+                            else ch.push(c);
+                        }
+                        return c;
+                    },
+                    prepend(c) { if (c && typeof c === "object") { c.parentElement = el; ch.unshift(c); } return c; },
+                    append(...ns) { ns.forEach((c) => el.appendChild(c)); },
+                    contains: (other) => { let c = other; while (c) { if (c === el) return true; c = c.parentElement; } return false; },
+                    matches: (sel) => String(sel).split(",").some((s) => s.trim() === `#${el.id}` || (el.classList.contains("surface-composer") && s.trim() === ".surface-composer")),
+                    closest: () => null,
+                    querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+                    querySelectorAll(sel) {
+                        const out = [];
+                        const walk = (n) => {
+                            for (const c of n.children || []) {
+                                if (c.matches?.(sel)) out.push(c);
+                                walk(c);
+                            }
+                        };
+                        walk(el);
+                        return out;
+                    },
+                    addEventListener() {}, removeEventListener() {},
+                    getBoundingClientRect: () => ({ left: 10, top: 10, width: 100, height: 24, right: 110, bottom: 34 }),
+                    attachShadow() {
+                        const sr = {
+                            children: [], childNodes: [],
+                            appendChild(c) { this.children.push(c); return c; },
+                            append(...ns) { ns.forEach((c) => this.appendChild(c)); },
+                            getElementById(id) { return mkEl28("div", { id }); },
+                            querySelector(s) { return mkEl28("div", { id: String(s).replace(/^#/, "") }); },
+                            querySelectorAll: () => [], addEventListener() {}, removeEventListener() {},
+                        };
+                        this.shadowRoot = sr;
+                        return sr;
+                    },
+                };
+                return el;
+            };
+            const html28 = mkEl28("html");
+            const head28 = mkEl28("head");
+            const body28 = mkEl28("body");
+            const comp28 = mkEl28("div", { id: "comp-28", classes: ["surface-composer"] });
+            const origSetAttr28 = comp28.setAttribute.bind(comp28);
+            comp28.setAttribute = (k, v) => { if (k === "data-agy-agent-pulse") pollCalls28++; origSetAttr28(k, v); };
+            body28.appendChild(comp28);
+            html28.append(head28, body28);
+            const doc28 = {
+                documentElement: html28, head: head28, body: body28, hidden: false, visibilityState: "visible",
+                createElement: (t) => mkEl28(t),
+                createTextNode: (t) => ({ nodeType: 3, textContent: String(t || ""), nodeValue: String(t || "") }),
+                createTreeWalker: () => ({ nextNode: () => null }),
+                getElementById: (id) => { const w = (n) => { if (n.id === id) return n; for (const c of n.children) { const r = w(c); if (r) return r; } return null; }; return w(html28); },
+                querySelector: (s) => html28.querySelector(s),
+                querySelectorAll: (s) => html28.querySelectorAll(s),
+                addEventListener() {}, removeEventListener() {},
+            };
+            const timers28 = [];
+            const intervals28 = [];
+            const sb28 = {
+                window: {
+                    document: doc28, innerWidth: 1280, innerHeight: 800, __agyShowTopTabBar: true,
+                    addEventListener(ev, fn) { if (!winEvs28.has(ev)) winEvs28.set(ev, []); winEvs28.get(ev).push(fn); },
+                    removeEventListener() {}, dispatchEvent(ev) { for (const fn of [...(winEvs28.get(ev.type) || [])]) fn(ev); },
+                    CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+                },
+                CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+                NodeFilter: { SHOW_TEXT: 4 }, Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+                performance: { now: () => 0 }, document: doc28,
+                localStorage: { getItem: () => null, setItem() {} },
+                EventSource: class { addEventListener(ev, fn) { sse28.set(ev, fn); } close() {} },
+                fetch: (url) => {
+                    const u = String(url);
+                    if (u.includes("/extras/config")) return Promise.resolve({ json: () => Promise.resolve({ showPlayer: true, audioSpectrumEnabled: true, audioBorderPulseEnabled: true, agentPulse: true, lyricsBarMode: "composer" }) });
+                    if (u.includes("/media/lyrics")) return Promise.resolve({ json: () => Promise.resolve({ ok: true, synced: "[00:05.00] Hello\n[00:10.00] World" }) });
+                    return Promise.resolve({ json: () => Promise.resolve({}) });
+                },
+                MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+                ResizeObserver: class { observe() {} disconnect() {} },
+                getComputedStyle: () => ({ getPropertyValue: () => "", display: "flex", visibility: "visible", opacity: "1", columnGap: "6px", marginLeft: "4px", marginRight: "0px" }),
+                requestAnimationFrame: (fn) => { const id = nextRaf28++; rafs28.push({ id, fn, cancelled: false }); return id; },
+                cancelAnimationFrame: (id) => { for (const r of rafs28) if (r.id === id) r.cancelled = true; },
+                setTimeout: (fn, ms) => { const h = setTimeout(fn, ms); timers28.push(h); return h; }, clearTimeout,
+                setInterval: (fn, ms) => {
+                    if (ms === 800) intervalFn28 = fn;
+                    const h = setInterval(fn, ms); intervals28.push(h); return h;
+                },
+                clearInterval,
+                Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, Promise, RegExp, encodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+            };
+            sb28.window.window = sb28.window;
+            sb28.globalThis = sb28.window;
+            vm.runInNewContext(buildExtrasClientJs("default", 12345, "tok28"), sb28, { filename: "extras.blur28.test.js" });
+            await new Promise((r) => setTimeout(r, 25));
+
+            sse28.get("media")?.({ data: JSON.stringify({ title: "Track", artist: "Art", status: "Playing", pos: 6, dur: 60 }) });
+            await new Promise((r) => setTimeout(r, 25));
+            assert.strictEqual(sb28.window.__agyPlayerApi.getState().rafActive, true, "Playing synced media while focused must run progress rAF");
+
+            // Host window blur must stop player progress rAF, move audioReactive to paused_hidden & skip 800ms agentPulse polling
+            sb28.window.dispatchEvent(new sb28.window.CustomEvent("agy-host-focus", { detail: { focused: false, source: "host" } }));
+            assert.strictEqual(sb28.window.__agyPlayerApi.getState().rafActive, false, "Host window blur must pause player progress rAF");
+            assert.strictEqual(sb28.window.__agyExtrasApi.getAudioStatus().status, "paused_hidden", "Host window blur must pause audioReactive loop");
+            pollCalls28 = 0;
+            if (intervalFn28) intervalFn28();
+            assert.strictEqual(pollCalls28, 0, "800ms agentPulse poll must skip DOM scan while host window is blurred");
+
+            // Refocusing resumes player rAF
+            sb28.window.dispatchEvent(new sb28.window.CustomEvent("agy-host-focus", { detail: { focused: true, source: "host" } }));
+            assert.strictEqual(sb28.window.__agyPlayerApi.getState().rafActive, true, "Refocusing host window must resume player progress rAF");
+
+            timers28.forEach((h) => clearTimeout(h));
+            intervals28.forEach((h) => clearInterval(h));
+        }
+        // [29/29] Eliminate composer EQ per-span GPU layer explosion & fft-live CSS transition storm + blurred sidebar interval gating
+        {
+            console.log("[29/29] Testing composer EQ zero per-span will-change, zero fft-live CSS transition storm & blurred sidebar poll skip...");
+            const ctxSrc29 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/contextAndSidebar.js"), "utf8");
+            const plSrc29 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/playerWidget.js"), "utf8");
+            assert(/#agy-composer-eq\s*\{[\s\S]*?contain:\s*layout style paint;/.test(ctxSrc29), "#agy-composer-eq container must isolate repaints via contain: layout style paint");
+            assert(!/#agy-composer-eq\s+span\s*\{[^}]*will-change:\s*transform/.test(ctxSrc29), "#agy-composer-eq span must NOT set per-bar will-change: transform (avoids 150-260 VRAM layers)");
+            assert(/#agy-composer-eq\.active\.fft-live\s+span\s*\{[^}]*transition:\s*none\s*!important/.test(ctxSrc29), "#agy-composer-eq.active.fft-live span must disable CSS transition so JS FFT loop does not spawn thousands of transitions/sec");
+            assert(!/#agy-side-pl-eq\s+span\s*\{[^}]*will-change:\s*transform/.test(plSrc29), "#agy-side-pl-eq span must NOT lock permanent will-change: transform");
+            assert(/sidebarSyncIntervalTimer\s*=\s*setInterval\(\(\)\s*=>\s*\{\s*if\s*\(!isTabVisible\s*\|\|\s*!isHostWindowFocused\(\)/.test(ctxSrc29), "sidebarSyncIntervalTimer must skip DOM checks while host window is blurred");
+        }
+        // [30/30] Runtime main-thread optimization: layout-free isNodeVisibleQuick fast-reject, idle agentPulse poll gating, DOM text estimate cache & i18n batch dedup
+        {
+            console.log("[30/30] Testing layout-free isNodeVisibleQuick, idle agentPulse dirty-gating, context text cache & i18n dedup...");
+            const ctxSrc30 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/contextAndSidebar.js"), "utf8");
+            const i18nSrc30 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/i18nEngine.js"), "utf8");
+            assert(
+                ctxSrc30.includes("cachedCascadeAnchorEl") &&
+                ctxSrc30.includes("agentPulseDomDirty") &&
+                ctxSrc30.includes("cachedDomTextEstimate"),
+                "contextAndSidebar.js must cache cascade Fiber anchor, dirty-gate idle agentPulse polls, and cache chat text estimates"
+            );
+            assert(
+                i18nSrc30.includes("root.children && root.children.length > 0 && root.querySelectorAll") &&
+                i18nSrc30.includes("const pendingI18nAddedNodes = new Set();") &&
+                i18nSrc30.includes("I18N_FRAME_BUDGET_MS"),
+                "i18nEngine.js must skip querySelectorAll on leaf markdown nodes and deduplicate/batch mutations via rAF frame budget"
+            );
+
+            // Real VM verification of isNodeVisibleQuick zero-reflow fast-reject & getLiveContextInfo textContent caching
+            const extrasMod30 = require(path.join(ROOT, "customization/agy/plugins/extrasPlugin.js"));
+            let bcrCallsHidden = 0;
+            let textContentReads = 0;
+            let qsaCalls = 0;
+            const intervalCallbacks30 = [];
+            const makeMockEl30 = (opts = {}) => ({
+                nodeType: 1,
+                tagName: opts.tagName || "DIV",
+                id: opts.id || "",
+                hidden: Boolean(opts.hidden),
+                isConnected: true,
+                parentElement: opts.parentElement || null,
+                style: { display: opts.display || "", visibility: "", opacity: "", setProperty() {}, getPropertyValue: () => "" },
+                dataset: {},
+                children: [],
+                childNodes: [],
+                childElementCount: 2,
+                lastElementChild: { id: "last-msg" },
+                classList: { contains: () => false, add() {}, remove() {}, toggle() {} },
+                hasAttribute: (k) => k === "hidden" && Boolean(opts.hidden),
+                getAttribute: (k) => (k === "aria-hidden" && opts.ariaHidden ? "true" : null),
+                setAttribute() {},
+                removeAttribute() {},
+                addEventListener() {},
+                removeEventListener() {},
+                appendChild() {},
+                querySelector: () => null,
+                querySelectorAll: () => { qsaCalls++; return []; },
+                closest: () => null,
+                matches: () => false,
+                getBoundingClientRect: () => {
+                    if (opts.trackBcr) bcrCallsHidden++;
+                    return { width: 100, height: 30, left: 0, top: 0, right: 100, bottom: 30 };
+                },
+            });
+            const mainBody30 = makeMockEl30({ id: "main-chat" });
+            Object.defineProperty(mainBody30, "textContent", {
+                get() {
+                    textContentReads++;
+                    return "Hello world test conversation message";
+                },
+            });
+            const docEl30 = makeMockEl30({ tagName: "HTML" });
+            const bodyEl30 = makeMockEl30({ tagName: "BODY" });
+            const doc30 = {
+                documentElement: docEl30,
+                body: bodyEl30,
+                head: makeMockEl30({ tagName: "HEAD" }),
+                hidden: false,
+                visibilityState: "visible",
+                readyState: "complete",
+                createElement: (t) => makeMockEl30({ tagName: String(t || "DIV").toUpperCase() }),
+                getElementById: (id) => (id === "root" ? bodyEl30 : null),
+                querySelector: (sel) => (sel === "[data-main-content-body]" ? mainBody30 : null),
+                querySelectorAll: () => { qsaCalls++; return []; },
+                addEventListener() {},
+                removeEventListener() {},
+            };
+            const win30 = {
+                document: doc30,
+                __agyHostWindowFocused: true,
+                addEventListener() {},
+                removeEventListener() {},
+                dispatchEvent() {},
+                getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+                CustomEvent: function CustomEvent(t, o) { this.type = t; this.detail = o?.detail; },
+            };
+            const sb30 = {
+                window: win30,
+                document: doc30,
+                console,
+                Date,
+                Math,
+                Number,
+                String,
+                Boolean,
+                Array,
+                Object,
+                Set,
+                Map,
+                WeakMap,
+                WeakSet,
+                RegExp,
+                JSON,
+                Promise,
+                CustomEvent: win30.CustomEvent,
+                getComputedStyle: win30.getComputedStyle,
+                MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
+                ResizeObserver: class { observe() {} disconnect() {} },
+                setTimeout: () => 1,
+                clearTimeout() {},
+                setInterval: (fn, ms) => { intervalCallbacks30.push({ fn, ms }); return intervalCallbacks30.length; },
+                clearInterval() {},
+                requestAnimationFrame: () => 1,
+                cancelAnimationFrame() {},
+                fetch: async () => ({ ok: false, json: async () => ({}) }),
+            };
+            sb30.globalThis = sb30;
+            const exJs30 = extrasMod30.buildExtrasClientJs("default", 0, "", {
+                includeWallpaper: false,
+                includeMedia: false,
+                includeContext: true,
+                includeAccounts: false,
+                includePrivacy: false,
+            });
+            vm.runInNewContext(exJs30, sb30);
+            const api30 = win30.__agyExtrasApi;
+            assert(api30 && typeof api30.isNodeVisibleQuick === "function", "__agyExtrasApi.isNodeVisibleQuick must be available");
+
+            // 1) Hidden / aria-hidden / display:none elements must fast-reject BEFORE calling getBoundingClientRect()
+            const hiddenParent = makeMockEl30({ ariaHidden: true });
+            const hiddenChild = makeMockEl30({ parentElement: hiddenParent, trackBcr: true });
+            const inlineNoneChild = makeMockEl30({ display: "none", trackBcr: true });
+            assert.strictEqual(api30.isNodeVisibleQuick(hiddenChild), false);
+            assert.strictEqual(api30.isNodeVisibleQuick(inlineNoneChild), false);
+            assert.strictEqual(bcrCallsHidden, 0, "isNodeVisibleQuick must reject aria-hidden / display:none elements BEFORE forcing layout via getBoundingClientRect()");
+
+            // 2) getLiveContextInfo must reuse cached DOM text estimate on consecutive calls when chat did not mutate
+            if (typeof api30.getLiveContextInfo === "function") {
+                textContentReads = 0;
+                const c1 = api30.getLiveContextInfo();
+                const c2 = api30.getLiveContextInfo();
+                assert.strictEqual(c1.chars, c2.chars);
+                assert.strictEqual(textContentReads, 1, "getLiveContextInfo must cache main.textContent estimate while chat DOM is unchanged");
+            }
+
+            // 3) Idle 800ms agentPulsePollTimer must skip redundant querySelectorAll sweeps when nothing mutated
+            const pulsePoll = intervalCallbacks30.find((x) => x.ms === 800);
+            assert(pulsePoll, "800ms agentPulsePollTimer must be registered");
+            pulsePoll.fn(); // initial dirty tick clears agentPulseDomDirty
+            const qsaBeforeIdleTick = qsaCalls;
+            pulsePoll.fn(); // second tick while idle & clean must skip heavy DOM querySelectorAll
+            assert.strictEqual(qsaCalls, qsaBeforeIdleTick, "Idle agentPulsePollTimer tick without DOM mutations must skip full-DOM querySelectorAll scans");
+        }
+
+        // [31/31] i18nEngine.js rAF time-budget batching (~4ms/frame) prevents synchronous MO main-thread stalls
+        {
+            console.log("[31/31] Testing i18nEngine.js rAF time-budget batching across frames...");
+            const i18nPlugin31 = require(path.join(ROOT, "customization/agy/plugins/i18nPlugin.js"));
+            const i18nJs31 = i18nPlugin31.buildI18nClientJs("ru");
+            let moCb31 = null;
+            const rafQueue31 = [];
+            let nowMs31 = 100;
+            const mkNode31 = (tag, txt = "") => {
+                const el = {
+                    nodeType: 1, tagName: tag.toUpperCase(), id: "", className: "", isConnected: true,
+                    childNodes: [], children: [], parentElement: null,
+                    getAttribute: () => null, setAttribute() {}, hasAttribute: () => false,
+                    matches: () => false, closest: () => null,
+                    querySelectorAll: () => [],
+                };
+                if (txt) {
+                    const tn = { nodeType: 3, nodeValue: txt, isConnected: true, parentElement: el };
+                    el.childNodes.push(tn);
+                }
+                return el;
+            };
+            const root31 = mkNode31("html");
+            const body31 = mkNode31("body");
+            const sb31 = {
+                document: {
+                    documentElement: root31, body: body31, hidden: false,
+                    addEventListener() {}, removeEventListener() {},
+                    createTreeWalker(root) {
+                        const list = [];
+                        const walk = (n) => {
+                            if (!n || !n.childNodes) return;
+                            for (const c of n.childNodes) {
+                                if (c.nodeType === 3) list.push(c);
+                                else if (c.nodeType === 1) walk(c);
+                            }
+                        };
+                        walk(root);
+                        let i = 0;
+                        return { nextNode: () => { nowMs31 += 3; return i < list.length ? list[i++] : null; } };
+                    },
+                },
+                NodeFilter: { SHOW_TEXT: 4 },
+                CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+                localStorage: { getItem: () => null, setItem() {} },
+                performance: { now: () => nowMs31 },
+                requestAnimationFrame: (fn) => { rafQueue31.push(fn); return rafQueue31.length; },
+                cancelAnimationFrame() {},
+                MutationObserver: function (cb) {
+                    moCb31 = cb;
+                    return { observe() {}, disconnect() {}, takeRecords: () => [] };
+                },
+                addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+                console, Math, Date, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise,
+            };
+            sb31.window = sb31;
+            sb31.globalThis = sb31;
+            vm.runInNewContext(i18nJs31, sb31, { filename: "i18nEngine.rafBudget.test.js" });
+            assert(typeof moCb31 === "function", "i18nEngine must register MutationObserver in RU mode");
+
+            const batchNodes31 = [];
+            for (let i = 0; i < 6; i++) {
+                const wrap = mkNode31("div");
+                const btn = mkNode31("button", "Copy code");
+                btn.parentElement = wrap;
+                wrap.childNodes.push(btn);
+                wrap.children.push(btn);
+                batchNodes31.push(wrap);
+            }
+            rafQueue31.length = 0;
+            moCb31([{ type: "childList", target: body31, addedNodes: batchNodes31 }]);
+            assert.strictEqual(batchNodes31[0].children[0].childNodes[0].nodeValue, "Copy code", "MO callback must defer translation to rAF instead of walking synchronously");
+            assert.strictEqual(rafQueue31.length, 1, "MO batch must schedule exactly 1 rAF flush");
+
+            // Frame 1 exceeds 4ms budget (3ms/walker.nextNode -> stops before finishing all 6 containers) and yields remainder to Frame 2!
+            const frame1 = rafQueue31.shift();
+            frame1();
+            const translatedAfterF1 = batchNodes31.filter((w) => w.children[0].childNodes[0].nodeValue === "Копировать код").length;
+            assert(translatedAfterF1 >= 1 && translatedAfterF1 < batchNodes31.length, `Frame 1 must yield after ~4ms budget (translated ${translatedAfterF1}/${batchNodes31.length})`);
+            assert.strictEqual(rafQueue31.length, 1, "Remaining nodes must be scheduled into next rAF frame");
+
+            // Drain remaining frames until all nodes are translated
+            let safety31 = 0;
+            while (rafQueue31.length > 0 && safety31++ < 20) {
+                rafQueue31.shift()();
+            }
+            const translatedAll = batchNodes31.filter((w) => w.children[0].childNodes[0].nodeValue === "Копировать код").length;
+            assert.strictEqual(translatedAll, batchNodes31.length, "All queued nodes must finish translating across yielded rAF frames");
+
+            // Regression (Bug #5a): Single giant newly-mounted container yields mid-subtree after 4ms budget and resumes across frames
+            const giantRoot31 = mkNode31("div");
+            for (let i = 0; i < 40; i++) {
+                const btn = mkNode31("button", "Copy code");
+                btn.parentElement = giantRoot31;
+                giantRoot31.childNodes.push(btn);
+                giantRoot31.children.push(btn);
+            }
+            rafQueue31.length = 0;
+            moCb31([{ type: "childList", target: body31, addedNodes: [giantRoot31] }]);
+            assert.strictEqual(rafQueue31.length, 1);
+            rafQueue31.shift()();
+            const giantAfterF1 = giantRoot31.children.filter((b) => b.childNodes[0].nodeValue === "Копировать код").length;
+            assert(giantAfterF1 >= 1 && giantAfterF1 < 40, `Single large container must yield mid-subtree after 4ms budget (translated ${giantAfterF1}/40)`);
+            assert.strictEqual(rafQueue31.length, 1, "Unfinished TreeWalker must reschedule into next rAF frame");
+            let gSafety = 0;
+            while (rafQueue31.length > 0 && gSafety++ < 30) rafQueue31.shift()();
+            const giantAll = giantRoot31.children.filter((b) => b.childNodes[0].nodeValue === "Копировать код").length;
+            assert.strictEqual(giantAll, 40, "Yielded giant container must finish translating all 40 descendants across frames");
+
+            // Regression (Bug #5b): Switching to EN clears pending rAF batch cleanly
+            let cancelledRafCount31 = 0;
+            sb31.cancelAnimationFrame = () => { cancelledRafCount31++; };
+            const pendingWrap31 = mkNode31("div");
+            const pendingBtn31 = mkNode31("button", "Copy code");
+            pendingBtn31.parentElement = pendingWrap31;
+            pendingWrap31.childNodes.push(pendingBtn31);
+            pendingWrap31.children.push(pendingBtn31);
+            rafQueue31.length = 0;
+            moCb31([{ type: "childList", target: body31, addedNodes: [pendingWrap31] }]);
+            assert.strictEqual(rafQueue31.length, 1);
+            sb31.window.__agyI18n.setLang("en");
+            assert.strictEqual(cancelledRafCount31, 1, "setLang('en') must cancel any pending rAF i18n batch");
+        }
+
+        // [32/32] Recording #4 regressions: Welcome/login screen RU i18n fixes + agyScrolling flush deferral in i18nEngine & privacySpoiler
+        {
+            console.log("[32/32] Testing Recording #4 i18n auth screen fixes & agyScrolling rAF flush deferral in i18nEngine + privacySpoiler...");
+            const i18nPlugin32 = require(path.join(ROOT, "customization/agy/plugins/i18nPlugin.js"));
+            const i18nJs32 = i18nPlugin32.buildI18nClientJs("ru");
+            let moCb32 = null;
+            const rafQueue32 = [];
+            const mkNode32 = (tag, txt = "", attrs = {}) => {
+                const a = new Map(Object.entries(attrs || {}));
+                const el = {
+                    nodeType: 1, tagName: tag.toUpperCase(), id: "", className: "", isConnected: true, dataset: {},
+                    childNodes: [], children: [], parentElement: null,
+                    getAttribute: (k) => (a.has(k) ? a.get(k) : null),
+                    setAttribute: (k, v) => a.set(k, String(v)),
+                    hasAttribute: (k) => a.has(k),
+                    matches: (s) => String(s || "").split(",").some((p) => {
+                        const t = p.trim();
+                        return t === '[data-testid="conversation-list-sidebar"]' && el.getAttribute("data-testid") === "conversation-list-sidebar";
+                    }),
+                    closest: (s) => {
+                        for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+                            if (cur.getAttribute("data-testid") === "conversation-list-sidebar" && String(s).includes("conversation-list-sidebar")) return cur;
+                        }
+                        return null;
+                    },
+                    querySelectorAll: () => [],
+                };
+                if (txt) {
+                    const tn = { nodeType: 3, nodeValue: txt, isConnected: true, parentElement: el };
+                    el.childNodes.push(tn);
+                }
+                return el;
+            };
+            const root32 = mkNode32("html");
+            const body32 = mkNode32("body");
+            const sb32 = {
+                document: {
+                    documentElement: root32, body: body32, hidden: false,
+                    addEventListener() {}, removeEventListener() {},
+                    createTreeWalker(root) {
+                        const list = [];
+                        const walk = (n) => {
+                            if (!n || !n.childNodes) return;
+                            for (const c of n.childNodes) {
+                                if (c.nodeType === 3) list.push(c);
+                                else if (c.nodeType === 1) walk(c);
+                            }
+                        };
+                        walk(root);
+                        let i = 0;
+                        return { nextNode: () => (i < list.length ? list[i++] : null) };
+                    },
+                },
+                NodeFilter: { SHOW_TEXT: 4 },
+                CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+                localStorage: { getItem: () => null, setItem() {} },
+                performance: { now: () => 50 },
+                requestAnimationFrame: (fn) => { rafQueue32.push(fn); return rafQueue32.length; },
+                cancelAnimationFrame() {},
+                MutationObserver: function (cb) { moCb32 = cb; return { observe() {}, disconnect() {}, takeRecords: () => [] }; },
+                addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+                console, Math, Date, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise,
+            };
+            sb32.window = sb32; sb32.globalThis = sb32;
+            vm.runInNewContext(i18nJs32, sb32, { filename: "i18nLoginAndScroll32.test.js" });
+
+            const authSamples32 = [
+                ["Welcome to Antigravity!", "Добро пожаловать в Antigravity!"],
+                ["Welcome to Antigravity", "Добро пожаловать в Antigravity"],
+                ["Welcome, Alice!", "Добро пожаловать, Alice!"],
+                ["Continue with Google", "Войти через Google"],
+                ["Use Business Account", "Корпоративный аккаунт"],
+                ["Having trouble signing in?", "Проблемы со входом?"],
+            ];
+            for (const [srcTxt, expTxt] of authSamples32) {
+                const got32 = sb32.window.__agyI18n._translateTextForTest(srcTxt);
+                assert.strictEqual(got32, expTxt, `RU i18n for '${srcTxt}' mismatch`);
+                assert(!got32.includes("Добро пожаловать, to "), "Must never produce mixed 'Добро пожаловать, to Antigravity!'");
+            }
+
+            // While data-agy-scrolling="1", i18nEngine yields its batch rAF cleanly without touching DOM; draining resumes once cleared
+            root32.dataset.agyScrolling = "1";
+            const scrollDeferBtn = mkNode32("button", "Copy code");
+            const deferWrap = mkNode32("div");
+            scrollDeferBtn.parentElement = deferWrap;
+            deferWrap.childNodes.push(scrollDeferBtn); deferWrap.children.push(scrollDeferBtn);
+            rafQueue32.length = 0;
+            moCb32([{ type: "childList", target: body32, addedNodes: [deferWrap] }]);
+            assert.strictEqual(rafQueue32.length, 1);
+            rafQueue32.shift()();
+            assert.strictEqual(scrollDeferBtn.childNodes[0].nodeValue, "Copy code", "i18nEngine must defer batch translation during active data-agy-scrolling='1'");
+            assert.strictEqual(rafQueue32.length, 1, "i18nEngine must re-schedule rAF while agyScrolling='1'");
+            delete root32.dataset.agyScrolling;
+            while (rafQueue32.length > 0) rafQueue32.shift()();
+            assert.strictEqual(scrollDeferBtn.childNodes[0].nodeValue, "Копировать код", "After agyScrolling clears, deferred i18n batch must translate cleanly");
+
+            // Also verify privacySpoiler defers flushDeferredPrivacyNodes during data-agy-scrolling="1"
+            const privSrc32 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/privacySpoiler.js"), "utf8");
+            const privRafQueue32 = [];
+            let privObsCb32 = null;
+            const privRoot32 = mkNode32("html");
+            privRoot32.dataset = { agyPrivacy: "1", agyPrivacyStyle: "mask", agyPrivacyPaths: "1", agyScrolling: "1" };
+            const privSidebar32 = mkNode32("div", "", { "data-testid": "conversation-list-sidebar" });
+            const privRow32 = mkNode32("div", "", { "data-index": "7" });
+            const privRowP32 = mkNode32("p", "leaked.user@gmail.com");
+            privRow32.parentElement = privSidebar32; privSidebar32.childNodes.push(privRow32); privSidebar32.children.push(privRow32);
+            privRowP32.parentElement = privRow32; privRow32.childNodes.push(privRowP32); privRow32.children.push(privRowP32);
+            const privBody32 = mkNode32("body");
+            privBody32.childNodes.push(privSidebar32); privBody32.children.push(privSidebar32);
+            privRoot32.childNodes.push(privBody32);
+            const privSb32 = {
+                window: {
+                    innerWidth: 1280, innerHeight: 800,
+                    addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+                    CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+                },
+                document: {
+                    documentElement: privRoot32, body: privBody32, readyState: "complete", visibilityState: "visible", hidden: false,
+                    createElement: (t) => mkNode32(t),
+                    createTextNode: (v) => ({ nodeType: 3, nodeValue: v, isConnected: true, parentElement: null }),
+                    createTreeWalker(r) {
+                        const list = [];
+                        const walk = (n) => { for (const c of n.childNodes) { if (c.nodeType === 3) list.push(c); else walk(c); } };
+                        walk(r);
+                        let i = 0;
+                        return { nextNode: () => (i < list.length ? list[i++] : null) };
+                    },
+                    getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {},
+                },
+                NodeFilter: { SHOW_TEXT: 4 },
+                localStorage: { getItem: () => null, setItem() {} },
+                getComputedStyle: () => ({ getPropertyValue: () => "" }),
+                requestAnimationFrame: (fn) => { privRafQueue32.push(fn); return privRafQueue32.length; },
+                cancelAnimationFrame() {},
+                setTimeout() { return 1; }, clearTimeout() {}, setInterval() { return 1; }, clearInterval() {},
+                MutationObserver: function (cb) { privObsCb32 = cb; return { observe() {}, disconnect() {}, takeRecords: () => [] }; },
+                fetch: async () => ({ ok: true, json: async () => ({ accounts: [] }) }),
+                performance: { now: () => 50 },
+                console, Math, Date, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise,
+            };
+            privSb32.window.window = privSb32.window; privSb32.window.document = privSb32.document; privSb32.globalThis = privSb32;
+            const privPrefix = `const state = { privacyMode: true, privacyHideStyle: "mask", privacyRevealMode: "modifier", privacyHidePaths: true };
+                const BASE_THEME = {};
+                function getThemeCfg() { return state; }
+                let cachedKnownPrivacyNames = null;
+                function invalidatePrivacyNameCache() { cachedKnownPrivacyNames = null; }
+                function getPrivacyPrefs() { return { enabled: true, hideStyle: "mask", revealMode: "modifier", hidePaths: true }; }
+                function syncPrivacySpoilerDom() {}
+            `;
+            vm.runInNewContext(privPrefix + "\n" + privSrc32, privSb32, { filename: "privacyScrolling32.test.js" });
+            assert(typeof privObsCb32 === "function", "privacySpoiler must attach MutationObserver");
+            privRafQueue32.length = 0;
+            privObsCb32([{ type: "childList", target: privSidebar32, addedNodes: [privRow32] }]);
+            assert(privRafQueue32.length >= 1, "Virtualized sidebar mutation must queue deferred rAF in privacySpoiler");
+            privRafQueue32.shift()();
+            assert.strictEqual(privRowP32.childNodes[0].nodeValue, "leaked.user@gmail.com", "While data-agy-scrolling='1', privacySpoiler must yield without mutating DOM");
+            assert(privRafQueue32.length >= 1, "privacySpoiler must re-queue deferred flush until scroll stops");
+        }
+
+        // [33/33] Desktop recording audit: split greeting RU i18n, See all (N), virtualized sidebar row/heading i18n & Privacy PII token/email/greeting closure
+        {
+            console.log("[33/33] Testing split greeting RU i18n, sidebar virtualizer headings/buttons & multi-token/email Privacy closure (blur + mask)...");
+            const i18nPlugin33 = require(path.join(ROOT, "customization/agy/plugins/i18nPlugin.js"));
+            const i18nJs33 = i18nPlugin33.buildI18nClientJs("ru");
+            let i18nMoCb33 = null;
+            const i18nRafQ33 = [];
+            const mkEl33 = (tag, txt = "", attrs = {}) => {
+                const a = new Map(Object.entries(attrs || {}));
+                const ch = [];
+                const el = {
+                    nodeType: 1, tagName: String(tag || "DIV").toUpperCase(), id: a.get("id") || "", className: "", isConnected: true, dataset: {},
+                    childNodes: ch,
+                    get children() { return ch.filter((c) => c && c.nodeType === 1); },
+                    parentElement: null, parentNode: null,
+                    getAttribute: (k) => (a.has(k) ? a.get(k) : null),
+                    setAttribute: (k, v) => a.set(k, String(v)),
+                    hasAttribute: (k) => a.has(k),
+                    removeAttribute: (k) => a.delete(k),
+                    appendChild(c) {
+                        if (c) {
+                            if (c.parentNode && c.parentNode.childNodes) {
+                                const oldIdx = c.parentNode.childNodes.indexOf(c);
+                                if (oldIdx >= 0) c.parentNode.childNodes.splice(oldIdx, 1);
+                            }
+                            c.parentElement = el;
+                            c.parentNode = el;
+                            ch.push(c);
+                        }
+                        return c;
+                    },
+                    insertBefore(newNode, refNode) {
+                        if (!newNode) return newNode;
+                        if (newNode.parentNode && newNode.parentNode.childNodes) {
+                            const oldIdx = newNode.parentNode.childNodes.indexOf(newNode);
+                            if (oldIdx >= 0) newNode.parentNode.childNodes.splice(oldIdx, 1);
+                        }
+                        newNode.parentElement = el;
+                        newNode.parentNode = el;
+                        const idx = refNode ? ch.indexOf(refNode) : -1;
+                        if (idx >= 0) ch.splice(idx, 0, newNode);
+                        else ch.push(newNode);
+                        return newNode;
+                    },
+                    replaceChild(newNode, oldNode) {
+                        const idx = ch.indexOf(oldNode);
+                        if (idx >= 0) {
+                            newNode.parentElement = el;
+                            newNode.parentNode = el;
+                            ch[idx] = newNode;
+                        }
+                        return oldNode;
+                    },
+                    normalize() {
+                        for (let i = ch.length - 1; i > 0; i--) {
+                            if (ch[i].nodeType === 3 && ch[i - 1].nodeType === 3) {
+                                ch[i - 1].nodeValue += ch[i].nodeValue;
+                                ch.splice(i, 1);
+                            }
+                        }
+                    },
+                    get previousSibling() {
+                        if (!el.parentNode) return null;
+                        const arr = el.parentNode.childNodes;
+                        const i = arr.indexOf(el);
+                        return i > 0 ? arr[i - 1] : null;
+                    },
+                    get previousElementSibling() {
+                        if (!el.parentNode) return null;
+                        const arr = el.parentNode.childNodes;
+                        for (let i = arr.indexOf(el) - 1; i >= 0; i--) {
+                            if (arr[i].nodeType === 1) return arr[i];
+                        }
+                        return null;
+                    },
+                    get textContent() {
+                        return ch.map((c) => (c.nodeType === 3 ? c.nodeValue : c.textContent)).join("");
+                    },
+                    set textContent(v) {
+                        ch.length = 0;
+                        if (v !== "") el.appendChild(mkText33(String(v)));
+                    },
+                    matches: (s) => String(s || "").split(",").some((p) => {
+                        const t = p.trim();
+                        if (!t) return false;
+                        const tl = t.toLowerCase();
+                        if (tl === "button") return el.tagName === "BUTTON";
+                        if (t.startsWith("[") && t.endsWith("]")) {
+                            const inner = t.slice(1, -1).trim();
+                            const eq = inner.indexOf("=");
+                            if (eq === -1) return el.hasAttribute(inner);
+                            const k = inner.slice(0, eq).trim();
+                            const v = inner.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+                            return el.getAttribute(k) === v;
+                        }
+                        return false;
+                    }),
+                    closest: (s) => {
+                        const rawParts = String(s || "").split(",").map((x) => x.trim());
+                        for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+                            for (const p of rawParts) {
+                                if (p === '[data-testid="conversation-list-sidebar"] [data-index]') {
+                                    if (cur.hasAttribute("data-index") && cur.parentElement?.getAttribute("data-testid") === "conversation-list-sidebar") return cur;
+                                } else if (cur.matches(p)) {
+                                    return cur;
+                                }
+                            }
+                        }
+                        return null;
+                    },
+                    querySelectorAll: (s) => {
+                        const out = [];
+                        const walk = (node) => {
+                            for (const c of (node.children || [])) {
+                                if (c.nodeType === 1) {
+                                    if (c.matches(s)) out.push(c);
+                                    walk(c);
+                                }
+                            }
+                        };
+                        walk(el);
+                        return out;
+                    },
+                };
+                if (txt) el.appendChild(mkText33(txt));
+                return el;
+            };
+            const mkText33 = (v) => {
+                const tn = {
+                    nodeType: 3, nodeValue: String(v), isConnected: true, parentElement: null, parentNode: null,
+                    get previousSibling() {
+                        if (!tn.parentNode) return null;
+                        const arr = tn.parentNode.childNodes;
+                        const i = arr.indexOf(tn);
+                        return i > 0 ? arr[i - 1] : null;
+                    },
+                    splitText(offset) {
+                        const head = tn.nodeValue.slice(0, offset);
+                        const tail = tn.nodeValue.slice(offset);
+                        tn.nodeValue = head;
+                        const next = mkText33(tail);
+                        if (tn.parentNode) {
+                            const idx = tn.parentNode.childNodes.indexOf(tn);
+                            next.parentNode = tn.parentNode;
+                            next.parentElement = tn.parentElement;
+                            tn.parentNode.childNodes.splice(idx + 1, 0, next);
+                        }
+                        return next;
+                    },
+                };
+                return tn;
+            };
+
+            const iRoot33 = mkEl33("html");
+            const iBody33 = mkEl33("body");
+            const iH1 = mkEl33("h1");
+            const iGreetPre = mkText33("Good morning, ");
+            const iPrivSpan = mkEl33("span", "Faith", { "data-agy-spoiler-wrap": "1", "data-agy-spoiler": "1" });
+            const iGreetTail = mkText33(", what should we build today?");
+            iH1.appendChild(iGreetPre);
+            iH1.appendChild(iPrivSpan);
+            iH1.appendChild(iGreetTail);
+            const iH2 = mkEl33("h2", ". Where should we pick up?");
+            iBody33.appendChild(iH1);
+            iBody33.appendChild(iH2);
+
+            const iSb33 = {
+                document: {
+                    documentElement: iRoot33, body: iBody33, hidden: false,
+                    addEventListener() {}, removeEventListener() {},
+                    createTextNode: (v) => mkText33(v),
+                    createElement: (t) => mkEl33(t),
+                    createTreeWalker(root, _what, filter) {
+                        const list = [];
+                        const walk = (n) => {
+                            if (!n || !n.childNodes) return;
+                            for (const c of n.childNodes) {
+                                if (c.nodeType === 1) {
+                                    const dec = filter && typeof filter.acceptNode === "function" ? filter.acceptNode(c) : 3;
+                                    if (dec === 2) continue;
+                                    walk(c);
+                                } else if (c.nodeType === 3) {
+                                    list.push(c);
+                                }
+                            }
+                        };
+                        walk(root);
+                        let idx = 0;
+                        return { nextNode: () => (idx < list.length ? list[idx++] : null) };
+                    },
+                },
+                NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
+                CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+                localStorage: { getItem: () => null, setItem() {} },
+                performance: { now: () => 50 },
+                requestAnimationFrame: (fn) => { i18nRafQ33.push(fn); return i18nRafQ33.length; },
+                cancelAnimationFrame() {},
+                MutationObserver: function (cb) { i18nMoCb33 = cb; return { observe() {}, disconnect() {}, takeRecords: () => [] }; },
+                addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+                console, Math, Date, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise,
+            };
+            iSb33.window = iSb33; iSb33.globalThis = iSb33;
+            vm.runInNewContext(i18nJs33, iSb33, { filename: "i18nSplitAndSidebar33.test.js" });
+
+            assert.strictEqual(iSb33.window.__agyI18n._translateTextForTest("Good morning, Faith, what should we build today?"), "Доброе утро, Faith, что будем создавать сегодня?");
+            assert.strictEqual(iSb33.window.__agyI18n._translateTextForTest("See all (14)"), "Показать все (14)");
+            assert.strictEqual(iSb33.window.__agyI18n._translateTextForTest("Show 18 More"), "Показать ещё 18");
+            assert.strictEqual(iGreetPre.nodeValue, "Доброе утро, ", "Split greeting prefix must translate cleanly");
+            assert.strictEqual(iGreetTail.nodeValue, ", что будем создавать сегодня?", "Split comma-leading React greeting tail must translate cleanly");
+            assert.strictEqual(iH2.textContent, ". На чём мы остановились?", "Split period-leading greeting tail must translate cleanly");
+
+            // Sidebar virtualizer mutation: Projects + See all + Show N More MUST translate while user project/chat titles stay EN
+            const convList33 = mkEl33("div", "", { "data-testid": "conversation-list-sidebar" });
+            const vRow33 = mkEl33("div", "", { "data-index": "0" });
+            const secHdr33 = mkEl33("span", "Projects");
+            const seeAllBtn33 = mkEl33("button", "See all (12)");
+            const show18Btn33 = mkEl33("button", "Show 18 More");
+            const convRow33 = mkEl33("div", "", { "data-testid": "conversation-row-sidebar" });
+            const convTitle33 = mkEl33("span", "Projects"); // user chat named "Projects" must stay protected
+            convRow33.appendChild(convTitle33);
+            const projHdr33 = mkEl33("div", "", { "data-testid": "project-header" });
+            const projTitle33 = mkEl33("span", "Projects"); // project named "Projects" must stay protected
+            const projMore33 = mkEl33("button", "Show 3 More");
+            projHdr33.appendChild(projTitle33);
+            projHdr33.appendChild(projMore33);
+            vRow33.appendChild(secHdr33);
+            vRow33.appendChild(seeAllBtn33);
+            vRow33.appendChild(show18Btn33);
+            vRow33.appendChild(convRow33);
+            vRow33.appendChild(projHdr33);
+            convList33.appendChild(vRow33);
+            iBody33.appendChild(convList33);
+            i18nRafQ33.length = 0;
+            i18nMoCb33([{ type: "childList", target: convList33, addedNodes: [vRow33] }]);
+            while (i18nRafQ33.length > 0) i18nRafQ33.shift()();
+            assert.strictEqual(secHdr33.textContent, "Проекты", "Sidebar section heading 'Projects' inside virtualizer [data-index] must translate");
+            assert.strictEqual(seeAllBtn33.textContent, "Показать все (12)", "Sidebar 'See all (12)' inside [data-index] must translate");
+            assert.strictEqual(show18Btn33.textContent, "Показать ещё 18", "Sidebar 'Show 18 More' inside [data-index] must translate");
+            assert.strictEqual(projMore33.textContent, "Показать ещё 3", "Project 'Show 3 More' button must translate");
+            assert.strictEqual(convTitle33.textContent, "Projects", "User conversation title inside conversation-row-sidebar must remain protected");
+            assert.strictEqual(projTitle33.textContent, "Projects", "User project folder name inside project-header must remain protected");
+
+            // Privacy Mode: multi-word displayName ('Faith Chapman'), email local-part ('chapman.work@company.com'), split greeting nodes, blur + mask + __agyPrivacy.refresh()
+            const privSrc33 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/privacySpoiler.js"), "utf8");
+            const pRoot33 = mkEl33("html");
+            pRoot33.dataset = { agyPrivacy: "1", agyPrivacyStyle: "blur", agyPrivacyReveal: "modifier", agyPrivacyPaths: "1" };
+            const pBody33 = mkEl33("body");
+            const pHomeGreet33 = mkEl33("h1", "Доброе утро, Faith, что будем создавать сегодня?");
+            const pSplitGreet33 = mkEl33("div");
+            pSplitGreet33.appendChild(mkEl33("span", "Good morning, "));
+            const pSplitNameSpan33 = mkEl33("span", "Faith");
+            pSplitGreet33.appendChild(pSplitNameSpan33);
+            pSplitGreet33.appendChild(mkEl33("span", ", ready to work"));
+            const pLocalEl33 = mkEl33("div", "Signed in as chapman on workstation");
+            const pWelcomeApp33 = mkEl33("div", "Welcome to Antigravity!");
+            pBody33.appendChild(pHomeGreet33);
+            pBody33.appendChild(pSplitGreet33);
+            pBody33.appendChild(pLocalEl33);
+            pBody33.appendChild(pWelcomeApp33);
+            pRoot33.appendChild(pBody33);
+            const pListeners33 = new Map();
+            const pWin33 = {
+                innerWidth: 1280, innerHeight: 800,
+                addEventListener(ev, fn) { if (!pListeners33.has(ev)) pListeners33.set(ev, []); pListeners33.get(ev).push(fn); },
+                removeEventListener() {},
+                dispatchEvent(ev) { for (const fn of (pListeners33.get(ev?.type) || []).slice()) fn(ev); },
+                CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+            };
+            const pSb33 = {
+                window: pWin33,
+                document: {
+                    documentElement: pRoot33, body: pBody33, readyState: "complete", visibilityState: "visible", hidden: false,
+                    createElement: (t) => mkEl33(t),
+                    createTextNode: (v) => mkText33(v),
+                    createTreeWalker(root, _what, filter) {
+                        const list = [];
+                        const walk = (n) => {
+                            for (const c of (n.childNodes || [])) {
+                                if (c.nodeType === 1) {
+                                    const dec = filter && typeof filter.acceptNode === "function" ? filter.acceptNode(c) : 3;
+                                    if (dec === 2) continue;
+                                    walk(c);
+                                } else if (c.nodeType === 3) list.push(c);
+                            }
+                        };
+                        walk(root);
+                        let idx = 0;
+                        return { nextNode: () => (idx < list.length ? list[idx++] : null) };
+                    },
+                    getElementById: () => null, querySelector: () => null,
+                    querySelectorAll: (s) => pBody33.querySelectorAll(s),
+                    addEventListener() {}, removeEventListener() {},
+                },
+                NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
+                localStorage: { getItem: () => null, setItem() {} },
+                getComputedStyle: () => ({ getPropertyValue: () => "" }),
+                requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+                setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+                MutationObserver: function () { return { observe() {}, disconnect() {}, takeRecords: () => [] }; },
+                fetch: async () => ({ ok: true, json: async () => ({ accounts: [] }) }),
+                performance: { now: () => 50 },
+                console, Math, Date, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise,
+            };
+            pWin33.document = pSb33.document; pSb33.globalThis = pSb33;
+            const privPrefix33 = `
+                const accountsList = [{ id: "acc1", displayName: "Faith Chapman", email: "chapman.dev@example.com" }];
+                function updateAccountButtonUi() {}
+                function renderAccountsMenu() {}
+                function bootExtrasRuntime() {}
+            `;
+            vm.runInNewContext(privPrefix33 + "\n" + privSrc33, pSb33, { filename: "privacyClosure33.test.js" });
+            assert(pWin33.__agyPrivacy && typeof pWin33.__agyPrivacy.refresh === "function", "privacySpoiler must expose window.__agyPrivacy.refresh for zero-frame pre-reveal masking");
+            pWin33.__agyPrivacy.refresh();
+            const homeBlurWraps = pHomeGreet33.querySelectorAll('[data-agy-spoiler="1"]');
+            assert.strictEqual(homeBlurWraps.length, 1, "Blur mode must isolate & blur ONLY first name token 'Faith' in greeting");
+            assert.strictEqual(homeBlurWraps[0].textContent, "Faith");
+            assert.strictEqual(pSplitNameSpan33.getAttribute("data-agy-spoiler"), "1", "Split React greeting span 'Faith' must be blurred");
+            const chapmanBlurs = pLocalEl33.querySelectorAll('[data-agy-spoiler="1"]');
+            assert.strictEqual(chapmanBlurs.length, 1, "Email local-part token 'chapman' must be isolated & blurred in body text");
+            assert.strictEqual(chapmanBlurs[0].textContent, "chapman");
+            assert.strictEqual(pWelcomeApp33.querySelectorAll('[data-agy-spoiler="1"]').length, 0, "'Welcome to Antigravity!' must not trigger greeting name privacy false positive");
+
+            // Mask mode via agy-privacy-sync on existing blurred DOM -> unwraps blur spans and masks inline!
+            pRoot33.dataset.agyPrivacyStyle = "mask";
+            pWin33.dispatchEvent(new pSb33.window.CustomEvent("agy-privacy-sync", { detail: { privacyMode: true, privacyHideStyle: "mask", force: true } }));
+            assert.strictEqual(pHomeGreet33.textContent, "Доброе утро, F••••, что будем создавать сегодня?", "Switching blur->mask via agy-privacy-sync must unwrap blur & apply text masking");
+            assert.strictEqual(pLocalEl33.textContent, "Signed in as c•••• on workstation", "Switching blur->mask must mask email local-part token 'chapman'");
+
+            // Fresh VM run directly in mask mode with EMPTY accountsList (proving frame-0 greeting mask before /accounts/list resolves!)
+            const pMaskListeners33 = new Map();
+            const pMaskWin33 = { ...pWin33, addEventListener(ev, fn) { if (!pMaskListeners33.has(ev)) pMaskListeners33.set(ev, []); pMaskListeners33.get(ev).push(fn); }, dispatchEvent() {} };
+            const pMaskSb33 = { ...pSb33, window: pMaskWin33 };
+            pMaskSb33.document = { ...pSb33.document };
+            pMaskWin33.document = pMaskSb33.document;
+            pMaskSb33.globalThis = pMaskSb33;
+            pRoot33.dataset.agyPrivacyStyle = "mask";
+            const pHomeMask33 = mkEl33("h1", "Доброе утро, Faith, что будем создавать сегодня?");
+            const pSplitMask33 = mkEl33("div");
+            pSplitMask33.appendChild(mkEl33("span", "Welcome back, "));
+            const pSplitMaskName33 = mkEl33("span", "Chapman");
+            pSplitMask33.appendChild(pSplitMaskName33);
+            pBody33.childNodes.length = 0;
+            pBody33.appendChild(pHomeMask33);
+            pBody33.appendChild(pSplitMask33);
+            vm.runInNewContext(`
+                const accountsList = [];
+                function updateAccountButtonUi() {}
+                function renderAccountsMenu() {}
+                function bootExtrasRuntime() {}
+            ` + "\n" + privSrc33, pMaskSb33, { filename: "privacyMaskCold33.test.js" });
+            assert.strictEqual(pHomeMask33.textContent, "Доброе утро, F••••, что будем создавать сегодня?", "Mask mode must mask greeting name BEFORE accountsList finishes loading");
+            assert.strictEqual(pSplitMask33.textContent, "Welcome back, C••••", "Mask mode must mask split React greeting span before accountsList loads");
+        }
+
+        // ---- [34/34] Recording audit #1/#5/#6: i18n missing keys + wakeup flush, Comment/sibling greeting privacy + popover blur-skip ----
+        {
+            console.log("[34/34] Testing Select branch/Orchestrator/Show less i18n, Comment-node & comma-tail greeting privacy, and popover blur-skip...");
+            const dictJs34 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/i18nDict.js"), "utf8");
+            const engJs34 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/i18nEngine.js"), "utf8");
+            const i18nJs34 = dictJs34 + "\n" + engJs34;
+            const privSrc34 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/privacySpoiler.js"), "utf8");
+            const ctxSrc34 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/contextAndSidebar.js"), "utf8");
+
+            const mkNode34 = (nodeType, tagOrVal, attrsInit = {}) => {
+                const n = {
+                    nodeType,
+                    tagName: nodeType === 1 ? String(tagOrVal || "DIV").toUpperCase() : undefined,
+                    nodeValue: nodeType === 3 || nodeType === 8 ? String(tagOrVal || "") : undefined,
+                    childNodes: [],
+                    children: [],
+                    parentElement: null,
+                    parentNode: null,
+                    style: { cssText: "", backdropFilter: "", setProperty() {} },
+                    attrs: {},
+                    dataset: {},
+                    get previousSibling() {
+                        if (!this.parentNode) return null;
+                        const idx = this.parentNode.childNodes.indexOf(this);
+                        return idx > 0 ? this.parentNode.childNodes[idx - 1] : null;
+                    },
+                    get nextSibling() {
+                        if (!this.parentNode) return null;
+                        const idx = this.parentNode.childNodes.indexOf(this);
+                        return idx >= 0 && idx + 1 < this.parentNode.childNodes.length ? this.parentNode.childNodes[idx + 1] : null;
+                    },
+                    get firstChild() { return this.childNodes[0] || null; },
+                    splitText(offset) {
+                        if (this.nodeType !== 3) return null;
+                        const s = String(this.nodeValue || "");
+                        const idx = Math.max(0, Math.min(s.length, Number(offset) || 0));
+                        this.nodeValue = s.slice(0, idx);
+                        const tail = mkNode34(3, s.slice(idx));
+                        if (this.parentNode) {
+                            const ref = this.nextSibling;
+                            if (ref) this.parentNode.insertBefore(tail, ref);
+                            else this.parentNode.appendChild(tail);
+                        }
+                        return tail;
+                    },
+                    normalize() {
+                        const out = [];
+                        for (const c of this.childNodes) {
+                            if (c.nodeType === 3 && (!c.nodeValue || c.nodeValue.length === 0)) continue;
+                            if (c.nodeType === 3 && out.length > 0 && out[out.length - 1].nodeType === 3) {
+                                out[out.length - 1].nodeValue += c.nodeValue;
+                                c.parentNode = null; c.parentElement = null;
+                            } else {
+                                out.push(c);
+                            }
+                        }
+                        this.childNodes = out;
+                        this.children = out.filter((c) => c.nodeType === 1);
+                    },
+                    get textContent() { return this.nodeType === 3 ? this.nodeValue : (this.nodeType === 8 ? "" : this.childNodes.map((c) => c.textContent).join("")); },
+                    set textContent(v) {
+                        if (this.nodeType === 3) { this.nodeValue = String(v); return; }
+                        this.childNodes.length = 0; this.children.length = 0;
+                        if (v !== "" && v != null) this.appendChild(mkNode34(3, String(v)));
+                    },
+                    setAttribute(k, v) {
+                        this.attrs[k] = String(v);
+                        if (k.startsWith("data-")) {
+                            const ck = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+                            this.dataset[ck] = String(v);
+                        }
+                    },
+                    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+                    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); },
+                    removeAttribute(k) {
+                        delete this.attrs[k];
+                        if (k.startsWith("data-")) delete this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())];
+                    },
+                    appendChild(c) {
+                        if (c.parentNode && Array.isArray(c.parentNode.childNodes)) {
+                            const oldP = c.parentNode;
+                            const oIdx = oldP.childNodes.indexOf(c);
+                            if (oIdx >= 0) oldP.childNodes.splice(oIdx, 1);
+                            oldP.children = oldP.childNodes.filter((ch) => ch.nodeType === 1);
+                        }
+                        c.parentNode = this;
+                        c.parentElement = this.nodeType === 1 ? this : this.parentElement;
+                        this.childNodes.push(c);
+                        if (c.nodeType === 1) this.children.push(c);
+                        return c;
+                    },
+                    insertBefore(newN, refN) {
+                        if (!refN) return this.appendChild(newN);
+                        if (newN.parentNode && Array.isArray(newN.parentNode.childNodes)) {
+                            const oldP = newN.parentNode;
+                            const oIdx = oldP.childNodes.indexOf(newN);
+                            if (oIdx >= 0) oldP.childNodes.splice(oIdx, 1);
+                            oldP.children = oldP.childNodes.filter((ch) => ch.nodeType === 1);
+                        }
+                        const idx = this.childNodes.indexOf(refN);
+                        if (idx < 0) return this.appendChild(newN);
+                        newN.parentNode = this;
+                        newN.parentElement = this;
+                        this.childNodes.splice(idx, 0, newN);
+                        if (newN.nodeType === 1) {
+                            this.children.length = 0;
+                            for (const c of this.childNodes) if (c.nodeType === 1) this.children.push(c);
+                        }
+                        return newN;
+                    },
+                    replaceChild(newN, oldN) {
+                        const idx = this.childNodes.indexOf(oldN);
+                        if (idx >= 0) {
+                            newN.parentNode = this; newN.parentElement = this;
+                            this.childNodes[idx] = newN;
+                            oldN.parentNode = null; oldN.parentElement = null;
+                        }
+                        this.children.length = 0;
+                        for (const c of this.childNodes) if (c.nodeType === 1) this.children.push(c);
+                        return oldN;
+                    },
+                    matches(sel) {
+                        return sel.split(",").map((s) => s.trim()).some((p) => {
+                            const am = p.match(/^\[([^\]=]+)="([^"]+)"\]$/);
+                            if (am) return this.getAttribute(am[1]) === am[2];
+                            const am2 = p.match(/^\[([^\]]+)\]$/);
+                            if (am2) return this.hasAttribute(am2[1]);
+                            return this.tagName === p.toUpperCase();
+                        });
+                    },
+                    closest(sel) { let cur = this; while (cur && cur.nodeType === 1) { if (cur.matches(sel)) return cur; cur = cur.parentElement; } return null; },
+                    querySelectorAll(sel) {
+                        const out = [];
+                        const walk = (root) => { for (const c of root.childNodes) { if (c.nodeType === 1) { if (c.matches(sel)) out.push(c); walk(c); } } };
+                        walk(this);
+                        return out;
+                    },
+                    addEventListener() {}, removeEventListener() {},
+                };
+                for (const [k, v] of Object.entries(attrsInit || {})) n.setAttribute(k, v);
+                return n;
+            };
+            const mkEl34 = (t, txt, attrs) => { const e = mkNode34(1, t, attrs); if (txt != null) e.appendChild(mkNode34(3, txt)); return e; };
+
+            // 1. i18n keys + Sidebar "Show less" + agy-tab-visibility queued batch flush
+            const iRoot34 = mkEl34("html");
+            const iBody34 = mkEl34("body");
+            const sbAside34 = mkEl34("aside", null, { "aria-label": "Sidebar" });
+            const showLessBtn34 = mkEl34("button", "Show less");
+            sbAside34.appendChild(showLessBtn34);
+            iBody34.appendChild(sbAside34);
+            iRoot34.appendChild(iBody34);
+            const iListeners34 = new Map();
+            let iMoCb34 = null;
+            const iRafQ34 = [];
+            const iWin34 = {
+                addEventListener(ev, fn) { if (!iListeners34.has(ev)) iListeners34.set(ev, []); iListeners34.get(ev).push(fn); },
+                removeEventListener() {},
+                dispatchEvent(ev) { for (const fn of (iListeners34.get(ev?.type) || []).slice()) fn(ev); },
+                CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+            };
+            const iSb34 = {
+                window: iWin34,
+                document: {
+                    documentElement: iRoot34, body: iBody34, hidden: false,
+                    addEventListener() {}, removeEventListener() {},
+                    createTreeWalker(root, _w, filter) {
+                        const list = [];
+                        const walk = (n) => {
+                            for (const c of (n.childNodes || [])) {
+                                if (c.nodeType === 1) {
+                                    const dec = filter && typeof filter.acceptNode === "function" ? filter.acceptNode(c) : 3;
+                                    if (dec === 2) continue;
+                                    walk(c);
+                                } else if (c.nodeType === 3) list.push(c);
+                            }
+                        };
+                        walk(root);
+                        let idx = 0;
+                        return { nextNode: () => (idx < list.length ? list[idx++] : null) };
+                    },
+                },
+                NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
+                localStorage: { getItem: () => null, setItem() {} },
+                performance: { now: () => 50 },
+                requestAnimationFrame: (fn) => { iRafQ34.push(fn); return iRafQ34.length; },
+                cancelAnimationFrame() {},
+                MutationObserver: function (cb) { iMoCb34 = cb; return { observe() {}, disconnect() {}, takeRecords: () => [] }; },
+                console, Math, Date, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise,
+            };
+            iWin34.document = iSb34.document; iSb34.globalThis = iSb34;
+            vm.runInNewContext(i18nJs34, iSb34, { filename: "i18nAudit34.test.js" });
+            assert.strictEqual(iWin34.__agyI18n._translateTextForTest("Select branch"), "Выбрать ветку");
+            assert.strictEqual(iWin34.__agyI18n._translateTextForTest("Orchestrator (Neon)"), "Оркестратор (Неон)");
+            assert.strictEqual(iWin34.__agyI18n._translateTextForTest("Hey"), "Привет");
+            assert.strictEqual(iWin34.__agyI18n._translateTextForTest("Hey,"), "Привет,");
+            assert.strictEqual(showLessBtn34.textContent, "Свернуть", "Sidebar toggle button 'Show less' must translate inside [aria-label=\"Sidebar\"]");
+
+            const lazyBranchBtn34 = mkEl34("button", "Select branch");
+            iBody34.appendChild(lazyBranchBtn34);
+            iRafQ34.length = 0;
+            iMoCb34([{ type: "childList", target: iBody34, addedNodes: [lazyBranchBtn34] }]);
+            assert.strictEqual(lazyBranchBtn34.textContent, "Select branch", "MutationObserver queues into rAF batch initially");
+            iWin34.dispatchEvent(new iWin34.CustomEvent("agy-tab-visibility", { detail: { visible: true } }));
+            assert.strictEqual(lazyBranchBtn34.textContent, "Выбрать ветку", "agy-tab-visibility(visible:true) must flush queued pending batches without waiting another rAF");
+
+            // 2. privacySpoiler: Comment-separated greeting + leading comma sentence + delayed sibling greeting invalidation + 3-char email token + Unicode path
+            const pRoot34 = mkEl34("html");
+            pRoot34.dataset = { agyPrivacy: "1", agyPrivacyStyle: "blur", agyPrivacyReveal: "modifier", agyPrivacyPaths: "1" };
+            const pBody34 = mkEl34("body");
+            pRoot34.appendChild(pBody34);
+            const greetCommentBox34 = mkEl34("div");
+            greetCommentBox34.appendChild(mkEl34("span", "Привет, "));
+            greetCommentBox34.appendChild(mkNode34(8, "react-empty"));
+            const greetTailTn34 = mkNode34(3, "Faith, what should we build today?");
+            greetCommentBox34.appendChild(greetTailTn34);
+            const lateSibGreet34 = mkEl34("div");
+            const lateNameSpan34 = mkEl34("span", "Faith");
+            lateSibGreet34.appendChild(lateNameSpan34); // mounted BEFORE greeting prefix!
+            const shortTokenEl34 = mkEl34("div", "Signed in as ali (ivan_k)");
+            const uniPathEl34 = mkEl34("div", "Open C:\\Users\\Иван Иванов\\work\\secret.ts");
+            pBody34.appendChild(greetCommentBox34);
+            pBody34.appendChild(lateSibGreet34);
+            pBody34.appendChild(shortTokenEl34);
+            pBody34.appendChild(uniPathEl34);
+
+            let pMoCb34 = null;
+            const pWin34 = { addEventListener() {}, removeEventListener() {}, dispatchEvent() {}, CustomEvent: iWin34.CustomEvent };
+            const pSb34 = {
+                window: pWin34,
+                document: {
+                    documentElement: pRoot34, body: pBody34, readyState: "complete", visibilityState: "visible", hidden: false,
+                    createElement: (t) => mkNode34(1, t),
+                    createTextNode: (v) => mkNode34(3, v),
+                    createTreeWalker: iSb34.document.createTreeWalker,
+                    getElementById: () => null, querySelector: () => null, querySelectorAll: (s) => pBody34.querySelectorAll(s),
+                    addEventListener() {}, removeEventListener() {},
+                },
+                NodeFilter: iSb34.NodeFilter, localStorage: iSb34.localStorage, getComputedStyle: () => ({ getPropertyValue: () => "" }),
+                requestAnimationFrame: () => 1, cancelAnimationFrame() {}, setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+                MutationObserver: function (cb) { pMoCb34 = cb; return { observe() {}, disconnect() {}, takeRecords: () => [] }; },
+                fetch: async () => ({ ok: true, json: async () => ({ accounts: [] }) }),
+                performance: { now: () => 50 },
+                console, Math, Date, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise,
+            };
+            pWin34.document = pSb34.document; pSb34.globalThis = pSb34;
+            vm.runInNewContext(`
+                const accountsList = [{ id: "a34", winUser: "ivan_k", email: "ali.xu@corp.io" }];
+                function updateAccountButtonUi() {}
+                function renderAccountsMenu() {}
+                function bootExtrasRuntime() {}
+            ` + "\n" + privSrc34, pSb34, { filename: "privacyAudit34.test.js" });
+
+            const wrappedFaith34 = greetCommentBox34.querySelectorAll('[data-agy-spoiler-wrap="1"]');
+            assert.strictEqual(wrappedFaith34.length, 1, "Comment-separated React greeting must blur ONLY 'Faith' before comma tail");
+            assert.strictEqual(wrappedFaith34[0].textContent, "Faith");
+            assert.strictEqual(greetCommentBox34.textContent, "Привет, Faith, what should we build today?");
+            pWin34.__agyPrivacy.refresh();
+            assert.strictEqual(greetCommentBox34.querySelectorAll('[data-agy-spoiler="1"]').length, 1, "Re-scanning greeting container must NOT strip spoiler from wrapped 'Faith' when accountsList lacks 'Faith'");
+            assert.strictEqual(lateNameSpan34.getAttribute("data-agy-spoiler"), null, "Isolated 'Faith' before prefix arrives must not falsely blur");
+
+            const prePrefixSpan34 = mkEl34("span", "Welcome back, ");
+            lateSibGreet34.insertBefore(prePrefixSpan34, lateNameSpan34);
+            pMoCb34([{ type: "childList", target: lateSibGreet34, addedNodes: [prePrefixSpan34] }]);
+            assert.strictEqual(lateNameSpan34.getAttribute("data-agy-spoiler"), "1", "Sibling greeting arrival must invalidate stale PRIVACY_CLEAN and blur 'Faith'");
+
+            const shortBlur34 = shortTokenEl34.querySelectorAll('[data-agy-spoiler="1"]').map((n) => n.textContent);
+            assert(shortBlur34.includes("ali") && shortBlur34.includes("ivan_k"), "Must blur 3-char email token & non-synthetic winUser (" + JSON.stringify(shortBlur34) + ")");
+            pRoot34.dataset.agyPrivacyStyle = "mask";
+            pWin34.__agyPrivacy.refresh();
+            assert(uniPathEl34.textContent.includes("~\\work\\secret.ts"), "Unicode Windows user folder must mask cleanly: " + uniPathEl34.textContent);
+
+            // 3. contextAndSidebar popover blur-skip check
+            assert(ctxSrc34.includes('getAttribute("data-agy-blur-skip") === "1"'), "Context & sidebar account popovers must respect data-agy-blur-skip");
+        }
+        }
+
+        // ---- [35/35] 60 FPS Context/Sidebar/Vault Motion: Popover Closing Lifecycles, Vault scaleX Meter, EQ Zero-Height Transition & Hybrid Chat/Sidebar Enter ----
+        {
+            console.log("[35/35] Testing Context popover closing lifecycles, Vault Backdrop Root & meter scaleX, EQ height removal & Hybrid chat/sidebar enter...");
+            const ctxSrc35 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/contextAndSidebar.js"), "utf8");
+            assert(!/#agy-vault-modal\s*\{[^}]*backdrop-filter\s*:\s*blur\(/i.test(ctxSrc35), "#agy-vault-modal must NOT blur outer backdrop (zero Backdrop Root)");
+            assert(/#agy-composer-eq\s*\{[^}]*contain:\s*layout style paint;/.test(ctxSrc35) && !/#agy-composer-eq\s*\{[^}]*transition:[^;\n]*\bheight\b/.test(ctxSrc35), "#agy-composer-eq must not animate layout height");
+
+            const timers35 = [];
+            let tid35 = 1;
+            const winL35 = new Map();
+            const docL35 = new Map();
+            const mkEl35 = (tag, opts = {}) => {
+                const attrs = new Map(Object.entries(opts.attrs || {}));
+                const cls = new Set();
+                const styleProps = new Map();
+                const ch = [];
+                const el = {
+                    nodeType: 1, tagName: String(tag).toUpperCase(),
+                    get id() { return attrs.get("id") || ""; },
+                    set id(v) { if (v) attrs.set("id", String(v)); else attrs.delete("id"); },
+                    children: ch, childNodes: ch, parentElement: null, parentNode: null, isConnected: true, dataset: {},
+                    style: {
+                        display: "", left: "", bottom: "", right: "", opacity: "", transform: "",
+                        setProperty: (k, v) => styleProps.set(String(k), String(v)),
+                        getPropertyValue: (k) => styleProps.get(String(k)) || "",
+                        removeProperty: (k) => styleProps.delete(String(k)),
+                    },
+                    get className() { return Array.from(cls).join(" "); },
+                    set className(v) { cls.clear(); String(v || "").split(/\s+/).filter(Boolean).forEach((x) => cls.add(x)); },
+                    classList: {
+                        add: (...a) => a.forEach((x) => cls.add(x)),
+                        remove: (...a) => a.forEach((x) => cls.delete(x)),
+                        toggle: (c, f) => { const on = f === undefined ? !cls.has(c) : Boolean(f); if (on) cls.add(c); else cls.delete(c); return on; },
+                        contains: (c) => cls.has(c),
+                    },
+                    setAttribute: (k, v) => attrs.set(k, String(v)),
+                    getAttribute: (k) => attrs.get(k) ?? null,
+                    hasAttribute: (k) => attrs.has(k),
+                    removeAttribute: (k) => attrs.delete(k),
+                    appendChild(c) { c.parentElement = el; c.parentNode = el; ch.push(c); return c; },
+                    append(...ns) { ns.forEach((n) => el.appendChild(n)); },
+                    remove() { if (el.parentElement) { const idx = el.parentElement.children.indexOf(el); if (idx >= 0) el.parentElement.children.splice(idx, 1); el.parentElement = null; } },
+                    addEventListener(t, fn) { if (!el._ev) el._ev = new Map(); if (!el._ev.has(t)) el._ev.set(t, []); el._ev.get(t).push(fn); },
+                    attachShadow() { const sh = mkEl35("shadow"); sh.append = (...ns) => { ns.forEach((n) => sh.appendChild(n)); }; el.shadowRoot = sh; return sh; },
+                    fire(t) { const ev = { target: el, stopPropagation() {}, preventDefault() {} }; if (typeof el["on" + t] === "function") el["on" + t](ev); for (const fn of (el._ev?.get(t) || []).slice()) fn(ev); },
+                    getBoundingClientRect: () => ({ left: 12, top: 700, right: 180, bottom: 730, width: 168, height: 30 }),
+                    matches: (sel) => String(sel || "").split(",").some((s) => {
+                        const t = s.trim();
+                        if (!t) return false;
+                        if (t.startsWith("#")) return el.id === t.slice(1);
+                        if (t.startsWith(".")) return cls.has(t.slice(1));
+                        if (t === ".surface-composer") return cls.has("surface-composer");
+                        if (t === "[data-main-content-body]") return attrs.has("data-main-content-body");
+                        if (t.includes('[aria-label="Sidebar"]')) return attrs.get("aria-label") === "Sidebar";
+                        if (t === 'button[data-testid="send-button"]') return el.tagName === "BUTTON" && attrs.get("data-testid") === "send-button";
+                        if (t.includes("conversation-row-sidebar")) return attrs.get("data-testid") === "conversation-row-sidebar";
+                        if (t.includes("agy-user-bubble") && cls.has("agy-user-bubble")) return true;
+                        if (t.includes("data-message-id") && attrs.has("data-message-id")) return true;
+                        if (t.toUpperCase() === el.tagName) return true;
+                        return false;
+                    }),
+                    closest: (sel) => {
+                        let c = el;
+                        while (c && c.nodeType === 1) { if (c.matches(sel)) return c; c = c.parentElement; }
+                        return null;
+                    },
+                    insertBefore(node, ref) {
+                        node.parentElement = el; node.parentNode = el;
+                        const prev = ch.indexOf(node); if (prev >= 0) ch.splice(prev, 1);
+                        const idx = ref ? ch.indexOf(ref) : -1;
+                        if (idx >= 0) ch.splice(idx, 0, node); else ch.push(node);
+                        return node;
+                    },
+                    querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+                    querySelectorAll(sel) {
+                        const out = [];
+                        const parts = String(sel || "").split(",").map((s) => s.trim()).filter(Boolean);
+                        const walk = (n) => {
+                            for (const c of n.children || []) {
+                                for (const p of parts) {
+                                    if (p.includes(" ")) {
+                                        const [anc, desc] = p.split(/\s+/, 2);
+                                        if (c.matches(desc) && c.parentElement?.closest(anc)) { out.push(c); break; }
+                                    } else if (c.matches(p)) {
+                                        out.push(c); break;
+                                    }
+                                }
+                                walk(c);
+                            }
+                        };
+                        walk(el);
+                        return out;
+                    },
+                };
+                if (opts.id) el.id = opts.id;
+                if (opts.text) el.textContent = opts.text;
+                return el;
+            };
+            const root35 = mkEl35("html");
+            root35.setAttribute("data-agy-boot", "ready");
+            const head35 = mkEl35("head");
+            const body35 = mkEl35("body");
+            const sidebar35 = mkEl35("aside", { attrs: { "aria-label": "Sidebar" } });
+            const sw35 = mkEl35("div");
+            sw35.appendChild(mkEl35("button", { text: "Настройки" }));
+            sidebar35.appendChild(sw35);
+            const main35 = mkEl35("div", { attrs: { "data-main-content-body": "1" } });
+            const comp35 = mkEl35("div");
+            comp35.className = "surface-composer";
+            comp35.appendChild(mkEl35("button", { attrs: { "data-testid": "send-button" } }));
+            body35.append(sidebar35, main35, comp35);
+            let moCb35 = null;
+            const sb35 = vm.createContext({
+                window: {
+                    __agyShowTopTabBar: false,
+                    innerWidth: 1280, innerHeight: 800,
+                    addEventListener(t, fn) { if (!winL35.has(t)) winL35.set(t, []); winL35.get(t).push(fn); },
+                    dispatchEvent(ev) { for (const fn of winL35.get(ev?.type) || []) fn(ev); },
+                    matchMedia: () => ({ matches: false, addEventListener() {} }),
+                },
+                document: {
+                    documentElement: root35, head: head35, body: body35, hidden: false, visibilityState: "visible",
+                    createElement: (t) => mkEl35(t),
+                    getElementById: (id) => body35.querySelector("#" + id) || head35.querySelector("#" + id) || root35.querySelector("#" + id),
+                    querySelector: (s) => (s === "[data-main-content-body]" ? main35 : (s === ".surface-composer" ? comp35 : body35.querySelector(s))),
+                    querySelectorAll: (s) => s.split(",").flatMap((p) => body35.querySelectorAll(p.trim())),
+                    addEventListener(t, fn) { if (!docL35.has(t)) docL35.set(t, []); docL35.get(t).push(fn); },
+                    removeEventListener() {}, createTreeWalker: () => ({ nextNode: () => null }),
+                },
+                getComputedStyle: () => ({ getPropertyValue: () => "", columnGap: "6px", gap: "6px", marginLeft: "0px", marginRight: "0px" }),
+                localStorage: { getItem: () => null, setItem() {} },
+                fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({ accounts: [] }) }),
+                EventSource: function () { return { addEventListener() {}, close() {} }; },
+                MutationObserver: function (cb) { moCb35 = cb; return { observe() {}, disconnect() {}, takeRecords() { return []; } }; },
+                NodeFilter: { SHOW_TEXT: 4 },
+                CustomEvent: function (t, o) { this.type = t; this.detail = o && o.detail; },
+                setTimeout: (fn, ms) => { const e = { id: tid35++, fn, ms, cleared: false }; timers35.push(e); return e.id; },
+                clearTimeout: (id) => { const f = timers35.find((x) => x.id === id); if (f) f.cleared = true; },
+                setInterval: () => 1, clearInterval() {},
+                requestAnimationFrame: (fn) => { fn(); return 1; }, cancelAnimationFrame() {},
+                Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, Promise, RegExp, encodeURIComponent, parseInt, parseFloat,
+            });
+            sb35.window.document = sb35.document;
+            sb35.self = sb35.window;
+            const exJs35 = extrasMod.buildExtrasClientJs("default", 19035, "tok_35", { includeWallpaper: false, includeMedia: false, includeAccounts: true, includeContext: true, includePrivacy: true });
+            vm.runInNewContext(exJs35, sb35, { filename: "context.motion35.test.js" });
+            timers35.splice(0, timers35.length);
+
+            const ring35 = sb35.document.getElementById("agy-ctx-ring");
+            const ctxPop35 = sb35.document.getElementById("agy-ctx-pop");
+            ring35.fire("click");
+            assert.strictEqual(ctxPop35.style.display, "block");
+            ring35.fire("click");
+            assert.strictEqual(ctxPop35.style.display, "none", "#agy-ctx-pop must set display:none synchronously on close");
+            assert.strictEqual(ctxPop35.getAttribute("data-agy-closing"), "1", "#agy-ctx-pop must keep transient data-agy-closing='1' for exit transition");
+
+            const accBtn35 = sb35.document.getElementById("agy-accounts-side-btn");
+            accBtn35.fire("click");
+            const accPop35 = sb35.document.getElementById("agy-acc-side-popover");
+            assert(accPop35 && accPop35.classList.contains("agy-acc-side-popover"), "Accounts popover must mount with .agy-acc-side-popover class");
+            accBtn35.fire("click");
+            assert.strictEqual(sb35.document.getElementById("agy-acc-side-popover"), null, "Closing accounts popover must clear ID immediately synchronously");
+            assert(accPop35.classList.contains("closing") && body35.children.includes(accPop35), "Accounts popover must hold .closing node transiently until exit finishes");
+            for (const t of timers35) if (!t.cleared) t.fn();
+            assert(!body35.children.includes(accPop35) && ctxPop35.getAttribute("data-agy-closing") === null, "Exit timers must clean up popover nodes and closing attributes");
+
+            // Chat/Sidebar observer regression: must NOT attach bounce/enter animation markers to chat messages or sidebar rows
+            const newMsg35 = mkEl35("div", { attrs: { "data-message-id": "m1" } });
+            const newRow35 = mkEl35("div", { attrs: { "data-testid": "conversation-row-sidebar" } });
+            main35.appendChild(newMsg35);
+            sidebar35.appendChild(newRow35);
+            moCb35([
+                { type: "childList", target: main35, addedNodes: [newMsg35], removedNodes: [] },
+                { type: "childList", target: sidebar35, addedNodes: [newRow35], removedNodes: [] },
+            ]);
+            assert.strictEqual(newMsg35.getAttribute("data-agy-msg-enter"), null, "Chat message must NOT get data-agy-msg-enter animation attribute");
+            assert.strictEqual(newRow35.getAttribute("data-agy-row-enter"), null, "Sidebar row must NOT get data-agy-row-enter animation attribute");
+            assert.strictEqual(newMsg35.getAttribute("data-agy-seen"), null, "Chat message must NOT be tagged with data-agy-seen");
+        }
+
+        // [36/36] i18nEngine boot-veil budget escalation (14ms while agyBootVeil='1'), lastRuTextMap early exit before .closest() & .markdown vs .prose button skipping
+        {
+            console.log("[36/36] Testing i18nEngine boot-veil 14ms budget, already-RU .closest() bypass & markdown/prose skipping...");
+            const i18nPlugin36 = require(path.join(ROOT, "customization/agy/plugins/i18nPlugin.js"));
+            const i18nJs36 = i18nPlugin36.buildI18nClientJs("ru");
+            let moCb36 = null;
+            let nowMs36 = 100;
+            let closestCalls36 = 0;
+            const rafQueue36 = [];
+            const mkNode36 = (tag, txt = "", className = "", attrs = {}) => {
+                const a = new Map(Object.entries(attrs || {}));
+                const el = {
+                    nodeType: 1, tagName: tag.toUpperCase(), id: "", className, isConnected: true, dataset: {},
+                    childNodes: [], children: [], parentElement: null,
+                    getAttribute: (k) => (a.has(k) ? a.get(k) : null),
+                    setAttribute: (k, v) => a.set(k, String(v)),
+                    hasAttribute: (k) => a.has(k),
+                    matches: (s) => {
+                        const clsSet = new Set(String(el.className || "").split(/\s+/).filter(Boolean));
+                        return String(s || "").split(",").some((part) => {
+                            const p = part.trim();
+                            if (!p) return false;
+                            if (p === "pre" || p === "code" || p === "button") return el.tagName === p.toUpperCase();
+                            if (p.startsWith(".")) return clsSet.has(p.slice(1));
+                            const am = p.match(/^\[([^\]=]+)(?:="([^"]*)")?\]$/);
+                            if (am) return am[2] === undefined ? el.hasAttribute(am[1]) : el.getAttribute(am[1]) === am[2];
+                            return false;
+                        });
+                    },
+                    closest: (s) => {
+                        closestCalls36++;
+                        for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+                            if (cur.matches(s)) return cur;
+                        }
+                        return null;
+                    },
+                    querySelectorAll: () => [],
+                };
+                if (txt !== "") {
+                    const tn = { nodeType: 3, nodeValue: txt, isConnected: true, parentElement: el };
+                    el.childNodes.push(tn);
+                }
+                return el;
+            };
+            const html36 = mkNode36("html");
+            html36.dataset.agyBoot = "ready";
+            html36.dataset.agyBootVeil = "1";
+            const body36 = mkNode36("body");
+            const sb36 = {
+                document: {
+                    documentElement: html36, body: body36, hidden: false,
+                    addEventListener() {}, removeEventListener() {},
+                    createTreeWalker(root) {
+                        const list = [];
+                        const walk = (n) => {
+                            if (!n || !n.childNodes) return;
+                            for (const c of n.childNodes) {
+                                if (c.nodeType === 3) list.push(c);
+                                else if (c.nodeType === 1) walk(c);
+                            }
+                        };
+                        walk(root);
+                        let i = 0;
+                        return { nextNode: () => { nowMs36 += 3; return i < list.length ? list[i++] : null; } };
+                    },
+                },
+                NodeFilter: { SHOW_TEXT: 4 },
+                CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+                localStorage: { getItem: () => null, setItem() {} },
+                performance: { now: () => nowMs36 },
+                requestAnimationFrame: (fn) => { rafQueue36.push(fn); return rafQueue36.length; },
+                cancelAnimationFrame() {},
+                MutationObserver: function (cb) { moCb36 = cb; return { observe() {}, disconnect() {}, takeRecords: () => [] }; },
+                addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+                console, Math, Date, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, Promise,
+            };
+            sb36.window = sb36; sb36.globalThis = sb36;
+            vm.runInNewContext(i18nJs36, sb36, { filename: "i18nBootVeil36.test.js" });
+
+            const panel36 = mkNode36("div");
+            panel36.parentElement = body36;
+            body36.childNodes.push(panel36); body36.children.push(panel36);
+            const btnLabels36 = ["Settings", "Plugins", "Conversations", "Automations"];
+            const btns36 = btnLabels36.map((lbl) => {
+                const b = mkNode36("button", lbl);
+                b.parentElement = panel36; panel36.childNodes.push(b); panel36.children.push(b);
+                return b;
+            });
+            const mdBox36 = mkNode36("div", "", "", { "data-markdown-root": "" });
+            const mdBtn36 = mkNode36("button", "Settings");
+            mdBtn36.parentElement = mdBox36; mdBox36.parentElement = panel36;
+            mdBox36.childNodes.push(mdBtn36); mdBox36.children.push(mdBtn36);
+            panel36.childNodes.push(mdBox36); panel36.children.push(mdBox36);
+
+            const proseBox36 = mkNode36("div", "", "prose");
+            const proseBtn36 = mkNode36("button", "Copy code");
+            proseBtn36.parentElement = proseBox36; proseBox36.parentElement = panel36;
+            proseBox36.childNodes.push(proseBtn36); proseBox36.children.push(proseBtn36);
+            panel36.childNodes.push(proseBox36); panel36.children.push(proseBox36);
+
+            const extraBtns36 = [];
+            for (let k = 0; k < 26; k++) {
+                const eb = mkNode36("button", "Settings");
+                eb.parentElement = panel36; panel36.childNodes.push(eb); panel36.children.push(eb);
+                extraBtns36.push(eb);
+            }
+
+            while (rafQueue36.length > 0) rafQueue36.shift()();
+            nowMs36 = 200;
+            // Under data-agy-boot-veil="1", isBootPendingI18n() is active -> MO synchronously translates first chunk under 14ms boot budget and yields remainder cleanly to rAF!
+            moCb36([{ type: "childList", target: body36, addedNodes: [panel36] }]);
+            assert.strictEqual(btns36[0].childNodes[0].nodeValue, "Настройки");
+            assert.strictEqual(btns36[1].childNodes[0].nodeValue, "Плагины");
+            assert.strictEqual(btns36[2].childNodes[0].nodeValue, "Диалоги");
+            assert.strictEqual(btns36[3].childNodes[0].nodeValue, "Автоматизации", "data-agy-boot-veil='1' must flush core sidebar/titlebar buttons cleanly on first pass");
+            const syncedExtrasVeil = extraBtns36.filter((b) => b.childNodes[0].nodeValue === "Настройки").length;
+            assert(syncedExtrasVeil < extraBtns36.length, `Boot-veil flush must still stay time-budgeted and yield large batches (translated ${syncedExtrasVeil}/${extraBtns36.length} extras synchronously)`);
+            assert.strictEqual(rafQueue36.length, 1, "Remaining boot-veil batch must queue next rAF frame");
+            let guard36 = 0;
+            while (rafQueue36.length > 0 && guard36++ < 30) rafQueue36.shift()();
+            assert.strictEqual(mdBtn36.childNodes[0].nodeValue, "Settings", "Prose/mention elements inside [data-markdown-root] must remain untranslated after skip unification");
+            assert.strictEqual(proseBtn36.childNodes[0].nodeValue, "Копировать код", "UI <button> inside .prose must still translate to Russian");
+            assert(extraBtns36.every((b) => b.childNodes[0].nodeValue === "Настройки"), "Yielded buttons must finish translating cleanly");
+
+            // Once boot veil clears, warm MO calls defer to rAF instead of running synchronously in MO
+            delete html36.dataset.agyBootVeil;
+            const warmBtn36 = mkNode36("button", "Plugins");
+            warmBtn36.parentElement = panel36; panel36.childNodes.push(warmBtn36); panel36.children.push(warmBtn36);
+            moCb36([{ type: "childList", target: panel36, addedNodes: [warmBtn36] }]);
+            assert.strictEqual(warmBtn36.childNodes[0].nodeValue, "Plugins", "After boot veil drops, warm mutations must defer back to rAF");
+            assert.strictEqual(rafQueue36.length, 1);
+            while (rafQueue36.length > 0) rafQueue36.shift()();
+            assert.strictEqual(warmBtn36.childNodes[0].nodeValue, "Плагины");
+
+            // Already-translated RU nodes & whitespace nodes inside TreeWalker must add ZERO marginal .closest() walks (early exit before shouldSkipElement)
+            const ruSpanOne36 = mkNode36("span", "Plugins");
+            const tnRuSeed36 = ruSpanOne36.childNodes[0];
+            ruSpanOne36.parentElement = panel36; panel36.childNodes.push(ruSpanOne36);
+            moCb36([{ type: "childList", target: panel36, addedNodes: [ruSpanOne36] }]);
+            while (rafQueue36.length > 0) rafQueue36.shift()();
+            assert.strictEqual(tnRuSeed36.nodeValue, "Плагины");
+
+            const wsOne36 = mkNode36("div", "   ");
+            wsOne36.parentElement = panel36;
+            closestCalls36 = 0;
+            moCb36([{ type: "childList", target: panel36, addedNodes: [wsOne36] }]);
+            while (rafQueue36.length > 0) rafQueue36.shift()();
+            const baseClosest36 = closestCalls36;
+
+            const wsMany36 = mkNode36("div");
+            wsMany36.parentElement = panel36;
+            for (let m = 0; m < 25; m++) {
+                wsMany36.childNodes.push({ nodeType: 3, nodeValue: "   \n  ", isConnected: true, parentElement: wsMany36 });
+            }
+            // Also re-attach 15 already-translated RU text nodes inside wsMany36
+            const ruBtn36 = mkNode36("button", "Settings");
+            ruBtn36.parentElement = panel36; panel36.childNodes.push(ruBtn36);
+            moCb36([{ type: "childList", target: panel36, addedNodes: [ruBtn36] }]);
+            while (rafQueue36.length > 0) rafQueue36.shift()();
+            assert.strictEqual(ruBtn36.childNodes[0].nodeValue, "Настройки");
+            wsMany36.childNodes.push(ruBtn36.childNodes[0], tnRuSeed36);
+
+            closestCalls36 = 0;
+            moCb36([{ type: "childList", target: panel36, addedNodes: [wsMany36] }]);
+            while (rafQueue36.length > 0) rafQueue36.shift()();
+            assert.strictEqual(
+                closestCalls36,
+                baseClosest36,
+                `25 blank whitespace + already-RU text nodes must incur 0 extra .closest() calls (base=${baseClosest36}, many=${closestCalls36})`
+            );
+
+            // "Good to see you" RU greeting (compound with tail, name-only, standalone)
+            assert.strictEqual(
+                sb36.window.__agyI18n._translateTextForTest("Good to see you, Alice. What's next?"),
+                "Рады видеть вас, Alice. Что дальше?"
+            );
+            assert.strictEqual(
+                sb36.window.__agyI18n._translateTextForTest("Good to see you, Bob!"),
+                "Рады видеть вас, Bob!"
+            );
+            assert.strictEqual(
+                sb36.window.__agyI18n._translateTextForTest("Good to see you."),
+                "Рады видеть вас."
+            );
         }
     } finally {
         Module._load = origLoad;

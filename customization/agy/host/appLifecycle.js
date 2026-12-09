@@ -11,7 +11,33 @@ const schemeAndIpc = require("./schemeAndIpc");
 const windowRegistry = require("./windowRegistry");
 const lsPool = require("./lsPool");
 
+function applyEarlyChromiumPerfSwitches(app) {
+    if (process.env.AGY_DISABLE_GPU_SWITCHES === "1") return [];
+    const cl = app?.commandLine;
+    if (!cl || typeof cl.appendSwitch !== "function") return [];
+    const hasSwitch = (name) => typeof cl.hasSwitch === "function" && cl.hasSwitch(name);
+    if (hasSwitch("headless") || hasSwitch("disable-gpu")) return [];
+    const applied = [];
+    const setIfMissing = (name, val) => {
+        if (hasSwitch(name)) return;
+        try {
+            if (val === undefined) cl.appendSwitch(name);
+            else cl.appendSwitch(name, String(val));
+            applied.push(val === undefined ? name : `${name}=${val}`);
+        } catch {}
+    };
+    // Cap Skia/Viz MSAA, raster thread count, and tile/transfer VRAM pool so 2-CU / 485 MB iGPU never hoards 350+ MB
+    // Note: keep --enable-zero-copy OFF on 485 MB iGPU (moving raster tiles into Dedicated VRAM adds ~56 MB DedVRAM)
+    setIfMissing("gpu-rasterization-msaa-sample-count", "0");
+    setIfMissing("num-raster-threads", "2");
+    setIfMissing("force-gpu-mem-available-mb", "128");
+    setIfMissing("enable-gpu-memory-buffer-video-frames");
+    setIfMissing("max-active-webgl-contexts", "2");
+    return applied;
+}
+
 function applyEarlyCliProfileIsolation(app, pathsMod) {
+    applyEarlyChromiumPerfSwitches(app);
     const cliProfile = (app?.commandLine?.getSwitchValue?.("agy-profile") || "")
         .trim()
         .toLowerCase()
@@ -27,6 +53,9 @@ function applyEarlyCliProfileIsolation(app, pathsMod) {
 
 let _activeStorageManager = null;
 let _storageSyncSub = null;
+let _traySettingSub = null;
+let _trayCreated = false;
+let _traySyncSeq = 0;
 const _pendingDeepLinksByAccount = new Map();
 
 function enqueuePendingDeepLink(accountId, entry) {
@@ -124,22 +153,30 @@ function handleSecondInstanceDeepLink(url, { app, protocol, isOAuthSuccessLink, 
     return true;
 }
 
-function resolveStartupAccountPlan() {
+function resolveStartupAccountPlan(hostDeps = null) {
     let initialAccountId = null;
     let restoreSessionPlan = null;
     try {
-        const wpCfg = mediaScanner.readAppearanceConfig();
-        const startupMode = wpCfg.accountStartupMode || "picker";
-        const accounts = accountsStore.loadAccounts();
+        const wpReader = hostDeps?.wallpaperEngine?.readAppearanceConfig || mediaScanner.readAppearanceConfig;
+        const wpCfg = (typeof wpReader === "function" ? wpReader() : null) || {};
+        const snap = typeof hostDeps?.accounts?.getAccountsSnapshot === "function"
+            ? hostDeps.accounts.getAccountsSnapshot()
+            : null;
+        const startupMode = wpCfg.accountStartupMode || snap?.accountStartupMode || "picker";
+        const accountsLoader = hostDeps?.accounts?.loadAccounts || accountsStore.loadAccounts;
+        const accounts = Array.isArray(accountsLoader?.())
+            ? accountsLoader()
+            : (Array.isArray(snap?.accounts) ? snap.accounts : []);
         if (startupMode === "primary") {
-            const primaryId = String(wpCfg.primaryAccountId || "default").trim().toLowerCase();
+            const primaryId = String(wpCfg.primaryAccountId || snap?.primaryAccountId || "default").trim().toLowerCase();
             const target = accounts.find((a) => a.id === primaryId) || accounts.find((a) => a.id === "default") || accounts[0];
             if (target?.id) initialAccountId = target.id;
         } else if (startupMode === "last" && accounts.length > 0) {
             const sorted = [...accounts].sort((a, b) => (b.lastUsedAt || 0) - (a.lastUsedAt || 0));
             if (sorted[0]?.id) initialAccountId = sorted[0].id;
         } else if (startupMode === "all_open" && accounts.length > 0) {
-            const sess = accountsStore.readTabSessionState?.();
+            const readSessionFn = hostDeps?.accounts?.readTabSessionState || hostDeps?.accounts?.loadTabSessionState || accountsStore.readTabSessionState;
+            const sess = typeof readSessionFn === "function" ? readSessionFn() : null;
             const validIds = new Set(accounts.map((a) => a.id));
             const seen = new Set();
             const restoreIds = [];
@@ -339,6 +376,7 @@ async function bootTabbedApplication(ctx) {
         storageManager,
         computerUseOn,
         registerComputerUse,
+        computerMod,
         mendelFlagSyncMod,
         browserViewerHandlerMod,
         captureWindowMod,
@@ -350,6 +388,8 @@ async function bootTabbedApplication(ctx) {
         pendingDeepLink,
         plugins,
         hostDeps,
+        settingsService,
+        settingsServiceMod,
         isQuitting,
         getBrowserViewerRegistered,
         setBrowserViewerRegistered,
@@ -388,8 +428,22 @@ async function bootTabbedApplication(ctx) {
 
     getBrowserViewerStorageSub?.()?.dispose?.();
     setBrowserViewerStorageSub(storageManager.onDidChange?.((changes) => {
+        if (!changes || typeof changes !== "object") return;
         if (constants.RC_BROWSER_STREAM_FLAG in changes || constants.CUSTOM_FLAG_OVERRIDES_STORAGE_KEY in changes) {
             syncBrowserViewerRegistration(true);
+        }
+        if ((constants.CUA_BG_PASSTHROUGH_FLAG && constants.CUA_BG_PASSTHROUGH_FLAG in changes) ||
+            (constants.CUA_BG_PERMISSIVE_FLAG && constants.CUA_BG_PERMISSIVE_FLAG in changes) ||
+            (constants.CUA_FG_STAGE_MODE_FLAG && constants.CUA_FG_STAGE_MODE_FLAG in changes) ||
+            (constants.CUA_FG_SCREEN_INDICATOR_FLAG && constants.CUA_FG_SCREEN_INDICATOR_FLAG in changes) ||
+            (constants.CUSTOM_FLAG_OVERRIDES_STORAGE_KEY && constants.CUSTOM_FLAG_OVERRIDES_STORAGE_KEY in changes)) {
+            try { computerMod?.refreshComputerAppLocks?.(); } catch {}
+        }
+        if ((constants.CUA_BG_INPUT_FLAG && constants.CUA_BG_INPUT_FLAG in changes) ||
+            (constants.CUA_AX_DIFF_FLAG && constants.CUA_AX_DIFF_FLAG in changes) ||
+            (constants.CUA_TRAY_FLAG && constants.CUA_TRAY_FLAG in changes) ||
+            (constants.CUSTOM_FLAG_OVERRIDES_STORAGE_KEY && constants.CUSTOM_FLAG_OVERRIDES_STORAGE_KEY in changes)) {
+            try { computerMod?.refreshComputerSubFlags?.(); } catch {}
         }
     }));
 
@@ -440,6 +494,48 @@ async function bootTabbedApplication(ctx) {
     console.log(`  Electron Logs: ${electronLogFile}`);
     console.log("=".repeat(60) + "\n");
 
+    let initialAccountId = null;
+    let restoreSessionPlan = null;
+    if (cliProfile) {
+        initialAccountId = cliProfile;
+    } else if (pendingDeepLink) {
+        initialAccountId = (typeof pendingDeepLink === "object" && pendingDeepLink.accountId) ? pendingDeepLink.accountId : "default";
+    } else {
+        ({ initialAccountId, restoreSessionPlan } = resolveStartupAccountPlan(hostDeps));
+    }
+
+    const initialOpenIds = restoreSessionPlan?.openIds?.length
+        ? restoreSessionPlan.openIds
+        : (initialAccountId ? [initialAccountId] : []);
+
+    // Parallel cold-launch optimization: pre-spawn the active profile's Language Server concurrently
+    // with BaseWindow + Shell creation (lsPool deduplicates the in-flight promise safely).
+    if (initialAccountId && typeof lsTarget?.ensureProfileServer === "function") {
+        try {
+            const accountsTarget = hostDeps?.accounts || accountsStore;
+            const initAcc = accountsTarget.getAccountById?.(initialAccountId);
+            const isolated = initialAccountId === "default"
+                ? Boolean(hostDeps?.paths?.isDefaultProfileIsolated?.() ?? schemeAndIpc.isDefaultProfileIsolated?.())
+                : true;
+            const needsWinProvision = isolated && initAcc?.isolationMode !== "legacy" && process.platform === "win32" && !initAcc?.isolationReady;
+            if (initAcc && !needsWinProvision) {
+                try { lsTarget.setActiveProfileServer?.(initialAccountId); } catch {}
+                void Promise.resolve(lsTarget.ensureProfileServer(initialAccountId, {
+                    winUser: initAcc.winUser || "",
+                    geminiDir: initAcc.geminiDir || "",
+                    isolated,
+                })).catch(() => {});
+            }
+        } catch {}
+    }
+
+    await tabManager.createMainTabWindow(storageManager, { initialAccountId, initialOpenIds });
+    if (restoreSessionPlan && typeof tabManager.restoreAccountTabs === "function") {
+        void tabManager.restoreAccountTabs(restoreSessionPlan.openIds, { activeId: restoreSessionPlan.activeId });
+    } else if (initialAccountId) {
+        void tabManager.openOrActivateAccount(initialAccountId);
+    }
+
     const triggerUpdateMenuAction = () => {
         const curType = updaterMod?.getLastState?.()?.type;
         if (curType === "ready") {
@@ -469,22 +565,6 @@ async function bootTabbedApplication(ctx) {
             }
         }
     } catch {}
-    let initialAccountId = null;
-    let restoreSessionPlan = null;
-    if (cliProfile) {
-        initialAccountId = cliProfile;
-    } else if (pendingDeepLink) {
-        initialAccountId = (typeof pendingDeepLink === "object" && pendingDeepLink.accountId) ? pendingDeepLink.accountId : "default";
-    } else {
-        ({ initialAccountId, restoreSessionPlan } = resolveStartupAccountPlan());
-    }
-
-    await tabManager.createMainTabWindow(storageManager, { initialAccountId });
-    if (restoreSessionPlan && typeof tabManager.restoreAccountTabs === "function") {
-        void tabManager.restoreAccountTabs(restoreSessionPlan.openIds, { activeId: restoreSessionPlan.activeId });
-    } else if (initialAccountId) {
-        void tabManager.openOrActivateAccount(initialAccountId);
-    }
 
     if (app.dock && Menu) {
         const dockMenu = Menu.buildFromTemplate([{
@@ -500,35 +580,69 @@ async function bootTabbedApplication(ctx) {
         }
     };
 
-    trayMod.createTray([
-        { id: "running-agents", label: "No agents running", enabled: false },
-        { type: "separator" },
-        { label: `Open ${app.getName()}`, click: () => focusMainTabbedWindow() },
-        {
-            label: "Account Picker",
-            click: () => {
+    const syncTray = (enabled) => {
+        if (isQuitting()) return;
+        if (enabled) {
+            if (_trayCreated) return;
+            _trayCreated = true;
+            const seq = ++_traySyncSeq;
+            trayMod?.createTray?.([
+                { id: "running-agents", label: "No agents running", enabled: false },
+                { type: "separator" },
+                { label: `Open ${app.getName()}`, click: () => focusMainTabbedWindow() },
+                {
+                    label: "Account Picker",
+                    click: () => {
+                        focusMainTabbedWindow();
+                        tabManager.showPicker();
+                    },
+                },
+                {
+                    id: "check-for-updates",
+                    label: "Check for Updates",
+                    click: triggerUpdateMenuAction,
+                },
+                { label: "Quit", click: () => app.quit() },
+            ], () => {
                 focusMainTabbedWindow();
-                tabManager.showPicker();
-            },
-        },
-        {
-            id: "check-for-updates",
-            label: "Check for Updates",
-            click: triggerUpdateMenuAction,
-        },
-        { label: "Quit", click: () => app.quit() },
-    ], () => {
-        focusMainTabbedWindow();
-        app.focus({ steal: true });
-    });
+                app.focus({ steal: true });
+            });
 
-    void menuMod.wslConnectMenuTemplate().then((wslItem) => {
-        if (wslItem) {
-            trayMod.insertTrayMenuItem(2, wslItem);
-            const reopen = menuMod.wslReopenLocallyTemplate();
-            if (reopen) trayMod.insertTrayMenuItem(3, reopen);
+            void Promise.resolve(menuMod?.wslConnectMenuTemplate?.()).then((wslItem) => {
+                if (seq !== _traySyncSeq || !_trayCreated) return;
+                if (wslItem) {
+                    trayMod?.insertTrayMenuItem?.(2, wslItem);
+                    const reopen = menuMod?.wslReopenLocallyTemplate?.();
+                    if (reopen) trayMod?.insertTrayMenuItem?.(3, reopen);
+                }
+            }).catch(() => {});
+        } else if (_trayCreated) {
+            _trayCreated = false;
+            ++_traySyncSeq;
+            try { trayMod?.destroyTray?.(); } catch {}
         }
-    });
+    };
+
+    _traySettingSub?.dispose?.();
+    _traySettingSub = null;
+    const runInBgKey = settingsServiceMod?.SettingKey?.RUN_IN_BACKGROUND;
+    if (runInBgKey && typeof settingsService?.onSettingChanged === "function" && typeof settingsService?.getSetting === "function") {
+        let traySettingChangedDuringInit = false;
+        _traySettingSub = settingsService.onSettingChanged(runInBgKey, (enabled) => {
+            traySettingChangedDuringInit = true;
+            syncTray(Boolean(enabled));
+        }) || null;
+        try {
+            const initialRunInBackground = await settingsService.getSetting(runInBgKey);
+            if (!traySettingChangedDuringInit) {
+                syncTray(Boolean(initialRunInBackground));
+            }
+        } catch {
+            if (!traySettingChangedDuringInit) syncTray(true);
+        }
+    } else {
+        syncTray(true);
+    }
 
     openStartupSshWindows?.();
     wireUpdaterMultiTabAndMenuSync({ updaterMod, hostDeps, Menu, autoUpdater: ctx.autoUpdater });
@@ -542,6 +656,8 @@ async function handleBeforeQuitCleanup({
     utils,
     windowState,
     captureWindow,
+    computerMod,
+    trayMod,
     sshWindows,
     remoteManager,
     mainClient,
@@ -551,9 +667,17 @@ async function handleBeforeQuitCleanup({
     browserViewerHandler,
     browserViewerRegistered,
 }) {
+    _traySettingSub?.dispose?.();
+    _traySettingSub = null;
+    if (_trayCreated) {
+        _trayCreated = false;
+        ++_traySyncSeq;
+        try { trayMod?.destroyTray?.(); } catch {}
+    }
     _storageSyncSub?.dispose?.();
     _storageSyncSub = null;
     captureWindow?.disposeCaptureWindow?.();
+    try { computerMod?.exitComputerFgStage?.(); } catch {}
     try { windowState?.flushTrackedWindowState?.(utils?.getFocusedHubWindow?.()); } catch {}
     sshWindows?.freeze?.();
     const sshClosed = remoteManager?.disposeAll?.().catch((err) => {
@@ -595,6 +719,7 @@ async function handleBeforeQuitCleanup({
 }
 
 const appLifecycleApi = {
+    applyEarlyChromiumPerfSwitches,
     applyEarlyCliProfileIsolation,
     handleSecondInstanceFocus,
     handleSecondInstanceDeepLink,

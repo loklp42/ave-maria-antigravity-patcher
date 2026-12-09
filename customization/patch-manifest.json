@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "patcherName": "Ave Maria Antigravity Patcher",
-  "targetAntigravityVersion": "2.38.x",
+  "targetAntigravityVersion": "2.39.x",
   "hooksFile": "hooks/host-hooks.json",
   "modulesStateFile": "agy_modules_state.json",
   "sourceRoot": "agy",
