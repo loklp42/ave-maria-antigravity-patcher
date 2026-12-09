@@ -9879,7 +9879,7 @@ async function run() {
         // 59) Weather rendering smoothness (cached canvas/fog gradient, precomputed rain vectors, 128x64 fog tile) & cross-account FX parity
         {
             console.log("[59/59] Testing weather gradient/canvas caching, precomputed rain vectors, Sidebar ResizeObserver & cross-account FX parity...");
-            const themeRt59 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8");
+            const themeRt59 = fs.readFileSync(path.join(ROOT, "customization/agy/renderer/scripts/themeRuntime.js"), "utf8").replace(/\r\n/g, "\n");
             assert(
                 themeRt59.includes("let cachedWeatherCanvasInfo =") &&
                 themeRt59.includes("let cachedFogVeilGrad = null;") &&
